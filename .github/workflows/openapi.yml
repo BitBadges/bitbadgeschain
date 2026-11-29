@@ -135,7 +135,12 @@ jobs:
           fi
           rm -rf .openapi-out
           mkdir -p .openapi-out
-          buf generate --template .github/openapi/buf.gen.openapiv2.yaml -o .openapi-out proto
+          # The */module/ protos are depinject app-config messages with no
+          # services and no go_package, which openapiv2 rejects ("unable to
+          # determine Go import path"). They carry no API surface, so skip them.
+          EXCLUDES=()
+          while IFS= read -r f; do EXCLUDES+=(--exclude-path "$f"); done < <(find proto -path '*/module/*' -name '*.proto' | sort)
+          buf generate --template .github/openapi/buf.gen.openapiv2.yaml -o .openapi-out "${EXCLUDES[@]}" proto
 
           MERGED=$(find .openapi-out -name '*.swagger.json' | head -1)
           if [ -z "$MERGED" ]; then
