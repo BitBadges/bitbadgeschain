@@ -15,6 +15,10 @@
 version: v1
 plugins:
   - name: openapiv2
+    # One plugin call over every file. The default per-directory strategy
+    # makes allow_merge write one openapi.swagger.json per package, and buf
+    # keeps only the first of those duplicates.
+    strategy: all
     out: .
     opt:
       - logtostderr=true
