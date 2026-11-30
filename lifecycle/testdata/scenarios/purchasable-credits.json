@@ -82,7 +82,7 @@
                     "coins": [
                       {
                         "amount": "1",
-                        "denom": "ubadge"
+                        "denom": "abadge"
                       }
                     ],
                     "overrideFromWithApproverAddress": false,

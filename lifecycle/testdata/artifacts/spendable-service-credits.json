@@ -257,7 +257,7 @@
               "to": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
               "coins": [
                 {
-                  "denom": "ubadge",
+                  "denom": "abadge",
                   "amount": "1000000"
                 }
               ],
