@@ -1,0 +1,157 @@
+name: Bump install.sh SDK pin
+
+# Keeps the SDK_VERSION pin in install.sh (served at install.bitbadges.io)
+# aligned with the published bitbadges npm package.
+#
+# Triggers:
+# - repository_dispatch type sdk-version-bump: fired by the bitbadgesjs
+#   "Publish to npm" workflow after a successful publish (requires
+#   INSTALL_SH_BUMP_PAT on that repo). Payload: {"version": "X.Y.Z"}.
+# - schedule: hourly backup if the dispatch secret is not configured.
+# - workflow_dispatch: manual run or dry-run (default).
+# - pull_request: unit tests + dry-run only, never commits.
+#
+# Idempotent: no-op when the pin already matches the target. The scheduled
+# path also refuses to lower the pin.
+
+on:
+  repository_dispatch:
+    types: [sdk-version-bump]
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'bitbadges version to pin (empty = npm latest)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Show the change only; do not commit or open a PR'
+        required: false
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - 'install.sh'
+      - 'scripts/bump-install-sdk-version.sh'
+      - 'scripts/bump-install-sdk-version_test.sh'
+      - '.github/workflows/bump-install-sdk.yml'
+
+concurrency:
+  group: bump-install-sdk
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    if: github.repository == 'BitBadges/bitbadgeschain'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run pin-bump unit tests
+        run: sh scripts/bump-install-sdk-version_test.sh
+
+      - name: Resolve target version
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_VERSION: ${{ github.event.client_payload.version }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          version=""
+          require_newer=0
+          case "$EVENT_NAME" in
+            repository_dispatch)
+              version="${DISPATCH_VERSION:-}"
+              ;;
+            workflow_dispatch)
+              version="${INPUT_VERSION:-}"
+              ;;
+            schedule)
+              require_newer=1
+              ;;
+            pull_request)
+              require_newer=1
+              ;;
+          esac
+          if [ -z "$version" ]; then
+            version="$(curl -fsSL https://registry.npmjs.org/bitbadges/latest | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          fi
+          version="${version#v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Refusing to pin non-X.Y.Z version: ${version}"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "require_newer=${require_newer}" >> "$GITHUB_OUTPUT"
+          echo "Target pin: bitbadges@${version}"
+
+      - name: Apply pin (working tree only)
+        id: bump
+        run: |
+          set -euo pipefail
+          args=""
+          if [ "${{ steps.target.outputs.require_newer }}" = "1" ]; then
+            args="--require-newer"
+          fi
+          # shellcheck disable=SC2086
+          result="$(sh scripts/bump-install-sdk-version.sh $args install.sh "${{ steps.target.outputs.version }}")"
+          echo "$result"
+          echo "result=${result}" >> "$GITHUB_OUTPUT"
+          case "$result" in
+            updated*) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            *)        echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Dry-run summary
+        if: >-
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true')
+        run: |
+          set -euo pipefail
+          echo "Dry-run: ${{ steps.bump.outputs.result }}"
+          git diff -- install.sh || true
+          # Discard any working-tree change so a later step cannot commit it.
+          git checkout -- install.sh
+
+      - name: Commit and open PR
+        if: >-
+          steps.bump.outputs.changed == 'true' &&
+          github.event_name != 'pull_request' &&
+          (github.event_name != 'workflow_dispatch' || github.event.inputs.dry_run != 'true')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.target.outputs.version }}
+          RESULT: ${{ steps.bump.outputs.result }}
+        run: |
+          set -euo pipefail
+          branch="chore/bump-install-sdk-${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add install.sh
+          git commit -m "chore(installer): bump pinned SDK_VERSION to ${VERSION}"
+          git push -u origin "$branch"
+          existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            echo "Updated existing PR #${existing}"
+          else
+            gh pr create \
+              --title "chore(installer): bump pinned SDK_VERSION to ${VERSION}" \
+              --body "$(printf '%s\n' \
+                "Automated bump of the \`SDK_VERSION\` pin in \`install.sh\` so \`install.bitbadges.io\` installs \`bitbadges@${VERSION}\`." \
+                "" \
+                "Result: \`${RESULT}\`." \
+                "" \
+                "This is a tooling pin only. No chain binary or consensus change." \
+                "Idempotent: re-running is a no-op once the pin matches.")"
+          fi
