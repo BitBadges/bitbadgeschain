@@ -261,17 +261,30 @@ MINT_PROV=$(curl -s --max-time 5 "$API0/cosmos/mint/v1beta1/annual_provisions" |
 ylw "  post-upgrade mint annual_provisions: $MINT_PROV"
 check "mint annual_provisions is positive post-upgrade" python3 -c 'import sys; from decimal import Decimal; sys.exit(0 if Decimal(sys.argv[1]) > 0 else 1)' "$MINT_PROV"
 
-for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+for p in "${PIDS[@]}"; do kill -TERM "$p" 2>/dev/null || true; done
+# Cosmovisor spawns bitbadgeschaind as a child process that holds the LevelDB LOCK.
+pkill -TERM -f bitbadgeschaind 2>/dev/null || true
 wait 2>/dev/null || true
+for _ in $(seq 1 30); do
+  pgrep -f bitbadgeschaind >/dev/null 2>&1 || break
+  sleep 1
+done
+pkill -KILL -f bitbadgeschaind 2>/dev/null || true
+sleep 1
 
 # Full exported genesis audit for v37: confirm 0 legacy ubadge outside historical gov proposals
+# and verify key migrated module invariants across the exported state.
 if [ "$UPGRADE_NAME" = "v37" ]; then
   step "10. Full post-upgrade state export sweep (node0)"
   EXPORT_FILE="$LOG_DIR/mv-node0-post-v37-export.json"
-  "$TO_BIN" export --home "$(home 0)" > "$EXPORT_FILE" 2>/dev/null
+  "$TO_BIN" export --home "$(home 0)" --output-document "$EXPORT_FILE" 2>"$LOG_DIR/mv-node0-export.err" || {
+    tail -20 "$LOG_DIR/mv-node0-export.err"
+    die "post-v37 state export failed"
+  }
   LEFTOVER=$(python3 - "$EXPORT_FILE" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
+app = doc["app_state"]
 hits = []
 def walk(obj, path):
     if isinstance(obj, dict):
@@ -286,12 +299,17 @@ def walk(obj, path):
     elif isinstance(obj, str) and "ubadge" in obj:
         hits.append(f"{path}={obj[:80]}")
 walk(doc, "")
+assert app["staking"]["params"]["bond_denom"] == "abadge", f"bad bond_denom: {app['staking']['params']['bond_denom']}"
+assert app["mint"]["params"]["mint_denom"] == "abadge", f"bad mint_denom: {app['mint']['params']['mint_denom']}"
+assert "precisebank" not in app, "precisebank module should be retired from exported state"
+assert any(c["denom"] == "abadge" and int(c["amount"]) > 0 for c in app["bank"]["supply"]), "missing positive abadge supply"
+assert not any(c["denom"] == "ubadge" for c in app["bank"]["supply"]), "ubadge supply still present"
 print(len(hits))
 for h in hits[:20]:
     sys.stderr.write("  LEFTOVER: " + h + "\n")
 PY
 )
-  check "post-v37 full state export has 0 legacy ubadge references outside gov proposals (got $LEFTOVER)" [ "$LEFTOVER" = "0" ]
+  check "post-v37 full state export has 0 legacy ubadge references outside gov proposals & valid module invariants (got $LEFTOVER)" [ "$LEFTOVER" = "0" ]
 fi
 
 summary "ALL CHECKS PASSED - $N validators agreed on every app hash through the upgrade"
