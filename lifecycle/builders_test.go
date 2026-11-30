@@ -43,7 +43,7 @@ func balance(amount, from, to string) any {
 	return []any{map[string]any{"amount": amount, "tokenIds": []any{map[string]string{"start": "1", "end": "1"}}, "ownershipTimes": []any{map[string]string{"start": from, "end": to}}}}
 }
 func aCoins(address, amount string) Assertion {
-	return Assertion{Kind: "coins", Address: address, Denom: "ubadge", Expected: raw(amount)}
+	return Assertion{Kind: "coins", Address: address, Denom: "abadge", Expected: raw(amount)}
 }
 func aBalances(address string, v any) Assertion {
 	return Assertion{Kind: "balances", CollectionID: "1", Address: address, Expected: raw(v)}
@@ -99,12 +99,12 @@ func TestSubscriptionLifecycle(t *testing.T) {
 func fund(s *Scenario, address, amount string) {
 	for i := range s.Actors {
 		if s.Actors[i].Address == address {
-			s.Actors[i].Coins = sdk.NewCoins(sdk.NewCoin("ubadge", sdkmath.NewIntFromUint64(1)))
+			s.Actors[i].Coins = sdk.NewCoins(sdk.NewCoin("abadge", sdkmath.NewIntFromUint64(1)))
 			n, ok := sdkmath.NewIntFromString(amount)
 			if !ok {
 				panic("amount")
 			}
-			s.Actors[i].Coins = sdk.NewCoins(sdk.NewCoin("ubadge", n))
+			s.Actors[i].Coins = sdk.NewCoins(sdk.NewCoin("abadge", n))
 		}
 	}
 }
@@ -120,7 +120,7 @@ func TestSubscriptionPaidLifecycle(t *testing.T) {
 }
 
 const burn = "bb1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqs7gvmv"
-const backing = "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9"
+const backing = "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n"
 
 func TestInvoiceLifecycle(t *testing.T) {
 	s := scenario("invoice", msgStep("create", "manager", artifact(t, "invoice-direct-payment"), true, aManager()),

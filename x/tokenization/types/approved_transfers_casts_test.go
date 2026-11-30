@@ -68,7 +68,7 @@ func TestApprovalCriteriaCastReflectionRoundTrip(t *testing.T) {
 	}
 
 	// Build a fully populated ApprovalCriteria where EVERY SINGLE exported field is non-zero.
-	coin := sdk.NewInt64Coin("ubadge", 42)
+	coin := sdk.NewInt64Coin("abadge", 42)
 	fullCollection := &types.ApprovalCriteria{
 		MerkleChallenges: []*types.MerkleChallenge{{Root: "0xabc", ExpectedProofLength: sdkmath.NewUint(2), MaxUsesPerLeaf: sdkmath.NewUint(1), ChallengeTrackerId: "mc1"}},
 		PredeterminedBalances: &types.PredeterminedBalances{

@@ -28,9 +28,23 @@ rm -rf "$DH"
 "$FROM_BIN" keys add alice "${KR[@]}" --home "$DH" >/dev/null 2>&1
 
 G="$DH/config/genesis.json"
+if [ "$UPGRADE_NAME" = "v37" ]; then
+  # Match mainnet v36 genesis: bond/mint/gov/evm all use 9-decimal ubadge.
+  genesis_json_set "$G" '.app_state.staking.params.bond_denom="ubadge"
+    | .app_state.staking.params.key_rotation_fee.denom="ubadge"
+    | .app_state.mint.params.mint_denom="ubadge"
+    | .app_state.gov.params.min_deposit[0].denom="ubadge"
+    | .app_state.gov.params.expedited_min_deposit[0].denom="ubadge"
+    | .app_state.evm.params.evm_denom="ubadge"
+    | .app_state.evm.params.extended_denom_options.extended_denom="abadge"
+    | .app_state.feemarket.params.base_fee="10.000000000000000000"
+    | .app_state.feemarket.params.min_gas_price="10.000000000000000000"
+    | .app_state.bank.denom_metadata=[{"description":"The native token of BitBadges Chain","denom_units":[{"denom":"ubadge","exponent":0,"aliases":[]},{"denom":"badge","exponent":9,"aliases":[]}],"base":"ubadge","display":"badge","name":"Badge","symbol":"BADGE","uri":"","uri_hash":""}]'
+fi
 BOND_DENOM=$(jq -r '.app_state.staking.params.bond_denom' "$G")
 DEPOSIT_DENOM=$(jq -r '.app_state.gov.params.min_deposit[0].denom' "$G")
-FUNDS="100000000000000${BOND_DENOM},100000000000000ubadge"
+FUNDS="100000000000000${BOND_DENOM}"
+[ "$BOND_DENOM" = ubadge ] || FUNDS="$FUNDS,100000000000000ubadge"
 [ "$DEPOSIT_DENOM" = "$BOND_DENOM" ] || [ "$DEPOSIT_DENOM" = ubadge ] || FUNDS="$FUNDS,100000000000000${DEPOSIT_DENOM}"
 "$FROM_BIN" genesis add-genesis-account validator "$FUNDS" "${KR[@]}" --home "$DH" >/dev/null 2>&1
 "$FROM_BIN" genesis add-genesis-account alice "$FUNDS" "${KR[@]}" --home "$DH" >/dev/null 2>&1
@@ -42,7 +56,7 @@ genesis_json_set "$G" '.app_state.gov.params.voting_period="15s"
   | .app_state.gov.params.min_deposit[0].amount="1"
   | .app_state.gov.params.expedited_min_deposit[0].amount="2"'
 
-"$FROM_BIN" genesis gentx validator "50000000000${BOND_DENOM}" --chain-id "$CHAIN_ID" "${KR[@]}" --home "$DH" >/dev/null 2>&1
+"$FROM_BIN" genesis gentx validator "50000000000${BOND_DENOM}" --fees "2000000${BOND_DENOM}" --chain-id "$CHAIN_ID" "${KR[@]}" --home "$DH" >/dev/null 2>&1
 "$FROM_BIN" genesis collect-gentxs --home "$DH" >/dev/null 2>&1
 "$FROM_BIN" genesis validate-genesis --home "$DH" >/dev/null 2>&1 || die "genesis did not validate"
 grn "chain initialised (bond denom $BOND_DENOM, deposit denom $DEPOSIT_DENOM)"
@@ -52,6 +66,7 @@ grn "chain initialised (bond denom $BOND_DENOM, deposit denom $DEPOSIT_DENOM)"
 # exercise EVM transfers on the upgraded node. This is the only app.toml
 # edit, and it happens before the snapshot below.
 enable_rpc_and_api "$DH/config/app.toml"
+sed -i 's|^minimum-gas-prices = .*|minimum-gas-prices = "10ubadge"|' "$DH/config/app.toml"
 API_URL=http://127.0.0.1:1317
 RPC_URL=http://127.0.0.1:8545
 
@@ -69,7 +84,7 @@ export DAEMON_NAME=bitbadgeschaind DAEMON_HOME=$DH DAEMON_ALLOW_DOWNLOAD_BINARIE
 grn "cosmovisor laid out: genesis=FROM, upgrades/$UPGRADE_NAME=TO"
 
 step "3. Start cosmovisor (FROM) - nothing after this point is hands-on"
-"$CV" run start --home "$DH" --minimum-gas-prices 10ubadge > "$LOG" 2>&1 &
+"$CV" run start --home "$DH" > "$LOG" 2>&1 &
 CV_PID=$!
 wait_for_height "$FROM_BIN" 2 120 --home "$DH" || { tail -30 "$LOG"; die "node never produced a block"; }
 grn "FROM node is producing blocks (height $H)"

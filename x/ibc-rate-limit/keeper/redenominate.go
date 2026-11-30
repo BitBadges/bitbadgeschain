@@ -65,6 +65,8 @@ func (k Keeper) RedenominateFlows(
 	}{
 		{types.KeyPrefixChannelFlow, 1, "channel_flow"},
 		{types.KeyPrefixChannelFlowWindow, 1, ""},
+		{types.KeyPrefixUniqueSenders, 1, ""},
+		{types.KeyPrefixUniqueSendersWindow, 1, ""},
 		{types.KeyPrefixAddressTransferData, 2, "address_transfer"},
 		{types.KeyPrefixAddressTransferWindow, 2, ""},
 	}
