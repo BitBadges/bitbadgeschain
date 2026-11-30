@@ -154,7 +154,11 @@ jobs:
           # ignite's existing convention and docs.go serves it as-is; do not
           # "fix" it to real YAML without checking the console template.
           mkdir -p docs/static
-          cp "$MERGED" docs/static/openapi.yml
+          # Write it minified, as the committed file always has been (one line,
+          # ~1 MB). buf pretty-prints, and docs/static is //go:embed-ed into
+          # every release binary, so copying it verbatim adds ~350 KB and
+          # ~35k lines of PR diff for no change in content.
+          jq -c . "$MERGED" > docs/static/openapi.yml
 
       - name: Convert to OpenAPI 3.1 and retag by module
         run: |
