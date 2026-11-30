@@ -410,8 +410,8 @@ create_accounts_for_ignite() {
 }
 
 # Patch local genesis.json and app.toml for BitBadges local development:
-# - Align staking/mint/gov/crisis denominations with ustake/ubadge
-# - Seed ubadge bank denom_metadata required by x/vm LoadEvmCoinInfo
+# - Align staking/mint/gov/crisis denominations with ustake/abadge
+# - Seed abadge bank denom_metadata required by x/vm LoadEvmCoinInfo
 # - Activate default Cosmos + custom BitBadges EVM static precompiles
 # - Align app.toml evm-chain-id with local EVM_CHAIN_ID (default 90123) so
 #   eth_chainId and net_version agree
@@ -460,19 +460,19 @@ if "gov" in app_state:
 
 # Crisis params (if module is present)
 if "crisis" in app_state and isinstance(app_state["crisis"].get("constant_fee"), dict):
-    app_state["crisis"]["constant_fee"]["denom"] = "ubadge"
+    app_state["crisis"]["constant_fee"]["denom"] = "abadge"
 
-# Bank denom metadata for ubadge (required by x/vm InitGenesis -> LoadEvmCoinInfo)
+# Bank denom metadata for abadge (required by x/vm InitGenesis -> LoadEvmCoinInfo)
 bank = app_state.setdefault("bank", {})
 denom_metadata = bank.setdefault("denom_metadata", [])
-if not any(isinstance(m, dict) and m.get("base") == "ubadge" for m in denom_metadata):
+if not any(isinstance(m, dict) and m.get("base") == "abadge" for m in denom_metadata):
     denom_metadata.append({
         "description": "The native token of BitBadges Chain",
         "denom_units": [
-            {"denom": "ubadge", "exponent": 0, "aliases": []},
-            {"denom": "badge", "exponent": 9, "aliases": []},
+            {"denom": "abadge", "exponent": 0, "aliases": []},
+            {"denom": "badge", "exponent": 18, "aliases": []},
         ],
-        "base": "ubadge",
+        "base": "abadge",
         "display": "badge",
         "name": "Badge",
         "symbol": "BADGE",
@@ -482,7 +482,7 @@ if not any(isinstance(m, dict) and m.get("base") == "ubadge" for m in denom_meta
 
 # EVM params: denom, extended denom, and sorted static precompiles (default Cosmos + custom BitBadges)
 evm_params = app_state.setdefault("evm", {}).setdefault("params", {})
-evm_params["evm_denom"] = "ubadge"
+evm_params["evm_denom"] = "abadge"
 evm_params["extended_denom_options"] = {"extended_denom": "abadge"}
 if isinstance(evm_params.get("chain_config"), dict):
     evm_params["chain_config"]["chain_id"] = str(evm_chain_id)

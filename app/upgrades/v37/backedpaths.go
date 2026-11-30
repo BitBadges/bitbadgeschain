@@ -2,6 +2,7 @@ package v37
 
 import (
 	"fmt"
+	"strings"
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -9,6 +10,7 @@ import (
 	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
 
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
+	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
 // BackedPathMigrationResult reports what RescaleTokenizationBackedPaths moved.
@@ -128,6 +130,11 @@ func RescaleTokenizationBackedPaths(
 		path.Conversion.SideA.Denom = newDenom()
 		path.Address = newAddr.String()
 
+		// Also repoint any collection/default approval list IDs or CoinTransfers.To
+		// that explicitly reference the retired backed-path escrow address so
+		// smart tokens with explicit backing/unbacking approvals keep working.
+		repointBackedAddressInCollection(collection, oldAddr.String(), newAddr.String())
+
 		// skipInvariants for the same reason RescaleTokenizationCoinTransfers
 		// does: the checks validate supply and approval shape against a chain
 		// that is only half migrated at this point.
@@ -139,6 +146,36 @@ func RescaleTokenizationBackedPaths(
 		if !seen[oldAddr.String()] {
 			seen[oldAddr.String()] = true
 			moves = append(moves, move{from: oldAddr, to: newAddr})
+		}
+	}
+
+	// Also repoint user-level approvals and on-chain address lists referencing
+	// any migrated backed-path escrow address.
+	if len(moves) > 0 {
+		addrMap := make(map[string]string, len(moves))
+		for _, m := range moves {
+			if !m.from.Equals(m.to) {
+				addrMap[m.from.String()] = m.to.String()
+			}
+		}
+		if len(addrMap) > 0 {
+			balances, _, _, err := tk.GetUserBalancesFromStore(ctx)
+			if err != nil {
+				return res, fmt.Errorf("reading user balances for backed-path repoint: %w", err)
+			}
+			balanceKeys := tk.GetUserBalanceIdsFromStore(ctx)
+			if len(balances) == len(balanceKeys) {
+				for i, bal := range balances {
+					if bal == nil {
+						continue
+					}
+					if repointBackedAddressInUserStore(bal, addrMap) {
+						if err := tk.SetUserBalanceInStore(ctx, balanceKeys[i], bal, true); err != nil {
+							return res, fmt.Errorf("writing user balance %s after backed-path repoint: %w", balanceKeys[i], err)
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -190,4 +227,91 @@ func RescaleTokenizationBackedPaths(
 	)
 
 	return res, nil
+}
+
+func repointBackedAddressInCollection(collection *tokenizationtypes.TokenCollection, oldAddr, newAddr string) {
+	if collection == nil || oldAddr == "" || oldAddr == newAddr {
+		return
+	}
+	addrMap := map[string]string{oldAddr: newAddr}
+	for _, a := range collection.CollectionApprovals {
+		if a == nil {
+			continue
+		}
+		a.FromListId = replaceAddrInListExpr(a.FromListId, addrMap)
+		a.ToListId = replaceAddrInListExpr(a.ToListId, addrMap)
+		a.InitiatedByListId = replaceAddrInListExpr(a.InitiatedByListId, addrMap)
+		if a.ApprovalCriteria != nil {
+			for _, ct := range a.ApprovalCriteria.CoinTransfers {
+				if ct != nil && ct.To == oldAddr {
+					ct.To = newAddr
+				}
+			}
+		}
+	}
+	repointBackedAddressInUserStore(collection.DefaultBalances, addrMap)
+}
+
+func repointBackedAddressInUserStore(store *tokenizationtypes.UserBalanceStore, addrMap map[string]string) bool {
+	if store == nil || len(addrMap) == 0 {
+		return false
+	}
+	changed := false
+	for _, a := range store.IncomingApprovals {
+		if a == nil {
+			continue
+		}
+		if next := replaceAddrInListExpr(a.FromListId, addrMap); next != a.FromListId {
+			a.FromListId = next
+			changed = true
+		}
+		if next := replaceAddrInListExpr(a.InitiatedByListId, addrMap); next != a.InitiatedByListId {
+			a.InitiatedByListId = next
+			changed = true
+		}
+		if a.ApprovalCriteria != nil {
+			for _, ct := range a.ApprovalCriteria.CoinTransfers {
+				if ct != nil {
+					if repl, ok := addrMap[ct.To]; ok {
+						ct.To = repl
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	for _, a := range store.OutgoingApprovals {
+		if a == nil {
+			continue
+		}
+		if next := replaceAddrInListExpr(a.ToListId, addrMap); next != a.ToListId {
+			a.ToListId = next
+			changed = true
+		}
+		if next := replaceAddrInListExpr(a.InitiatedByListId, addrMap); next != a.InitiatedByListId {
+			a.InitiatedByListId = next
+			changed = true
+		}
+		if a.ApprovalCriteria != nil {
+			for _, ct := range a.ApprovalCriteria.CoinTransfers {
+				if ct != nil {
+					if repl, ok := addrMap[ct.To]; ok {
+						ct.To = repl
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func replaceAddrInListExpr(expr string, addrMap map[string]string) string {
+	out := expr
+	for oldAddr, newAddr := range addrMap {
+		if strings.Contains(out, oldAddr) {
+			out = strings.ReplaceAll(out, oldAddr, newAddr)
+		}
+	}
+	return out
 }

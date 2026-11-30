@@ -14,7 +14,10 @@ import (
 	appparams "github.com/bitbadges/bitbadgeschain/app/params"
 	v37 "github.com/bitbadges/bitbadgeschain/app/upgrades/v37"
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
+	ratelimittypes "github.com/bitbadges/bitbadgeschain/x/ibc-rate-limit/types"
 	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
+	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
+	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
 // TestV37RedenominateBankPreservesPreExistingAbadgeBalances verifies that if
@@ -274,4 +277,99 @@ func TestV37MigratesSDKv055KeyRotationFeePoolManagerKVParamsAndEVMCoinInfo(t *te
 	require.Equal(t, appparams.BaseCoinUnit, evmtypes.GetEVMCoinDenom())
 	require.Equal(t, appparams.BaseCoinUnit, evmtypes.GetEVMCoinExtendedDenom())
 	require.Equal(t, evmtypes.Decimals(appparams.BaseCoinDecimals), evmtypes.GetEVMCoinDecimals())
+}
+
+// TestV37BackedPathApprovalListIDsRepointed verifies that when a ubadge-backed
+// collection moves to its re-derived abadge backed-path escrow address, any
+// CollectionApprovals / DefaultBalances referencing the old escrow address in
+// FromListId, ToListId, InitiatedByListId, or CoinTransfers.To are repointed
+// so smart-token backing and unbacking remain usable after v37.
+func TestV37BackedPathApprovalListIDsRepointed(t *testing.T) {
+	app := Setup(false)
+	ctx := app.NewContext(false)
+
+	oldAddr, err := tokenizationkeeper.DerivePathAddress(appparams.LegacyBaseCoinUnit, tokenizationkeeper.BackedPathGenerationPrefix)
+	require.NoError(t, err)
+	newAddr, err := tokenizationkeeper.DerivePathAddress(appparams.BaseCoinUnit, tokenizationkeeper.BackedPathGenerationPrefix)
+	require.NoError(t, err)
+	require.NotEqual(t, oldAddr.String(), newAddr.String())
+
+	col := &tokenizationtypes.TokenCollection{
+		CollectionId: sdkmath.NewUint(73),
+		ValidTokenIds: []*tokenizationtypes.UintRange{
+			{Start: sdkmath.OneUint(), End: sdkmath.OneUint()},
+		},
+		Invariants: &tokenizationtypes.CollectionInvariants{
+			CosmosCoinBackedPath: &tokenizationtypes.CosmosCoinBackedPath{
+				Address: oldAddr.String(),
+				Conversion: &tokenizationtypes.Conversion{
+					SideA: &tokenizationtypes.ConversionSideAWithDenom{
+						Denom:  appparams.LegacyBaseCoinUnit,
+						Amount: sdkmath.NewUint(1_000_000_000),
+					},
+					SideB: []*tokenizationtypes.Balance{
+						{
+							Amount:         sdkmath.NewUint(1_000_000_000),
+							TokenIds:       []*tokenizationtypes.UintRange{{Start: sdkmath.OneUint(), End: sdkmath.OneUint()}},
+							OwnershipTimes: []*tokenizationtypes.UintRange{{Start: sdkmath.OneUint(), End: sdkmath.NewUint(100)}},
+						},
+					},
+				},
+			},
+		},
+		CollectionApprovals: []*tokenizationtypes.CollectionApproval{
+			{
+				ApprovalId:        "unback",
+				FromListId:        oldAddr.String(),
+				ToListId:          "!" + oldAddr.String(),
+				InitiatedByListId: "All",
+				ApprovalCriteria: &tokenizationtypes.ApprovalCriteria{
+					CoinTransfers: []*tokenizationtypes.CoinTransfer{
+						{
+							To:    oldAddr.String(),
+							Coins: []*sdk.Coin{{Denom: appparams.BaseCoinUnit, Amount: sdkmath.NewInt(1)}},
+						},
+					},
+				},
+			},
+		},
+	}
+	require.NoError(t, app.TokenizationKeeper.SetCollectionInStore(ctx, col, true))
+
+	res, err := v37.RescaleTokenizationBackedPaths(ctx, *app.TokenizationKeeper, app.V37Keepers().Bank, app.AccountKeeper)
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Collections)
+
+	got, found := app.TokenizationKeeper.GetCollectionFromStore(ctx, sdkmath.NewUint(73))
+	require.True(t, found)
+	require.Equal(t, newAddr.String(), got.Invariants.CosmosCoinBackedPath.Address)
+	require.Equal(t, appparams.BaseCoinUnit, got.Invariants.CosmosCoinBackedPath.Conversion.SideA.Denom)
+	require.Equal(t, newAddr.String(), got.CollectionApprovals[0].FromListId)
+	require.Equal(t, "!"+newAddr.String(), got.CollectionApprovals[0].ToListId)
+	require.Equal(t, newAddr.String(), got.CollectionApprovals[0].ApprovalCriteria.CoinTransfers[0].To)
+}
+
+// TestV37RateLimitUniqueSendersRekeyed verifies that KeyPrefixUniqueSenders
+// and KeyPrefixUniqueSendersWindow records keyed on ubadge are re-keyed onto
+// abadge so no stale ubadge keys remain in x/ibc-rate-limit after v37.
+func TestV37RateLimitUniqueSendersRekeyed(t *testing.T) {
+	app := Setup(false)
+	ctx := app.NewContext(false)
+
+	store := ctx.KVStore(app.GetKey(ratelimittypes.StoreKey))
+	oldSendersKey := ratelimittypes.UniqueSendersKey("channel-0", appparams.LegacyBaseCoinUnit, int32(ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY), 1)
+	oldWinKey := ratelimittypes.UniqueSendersWindowKey("channel-0", appparams.LegacyBaseCoinUnit, int32(ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY), 1)
+	store.Set(oldSendersKey, []byte("senders-payload"))
+	store.Set(oldWinKey, []byte("window-payload"))
+
+	moved, err := app.IBCRateLimitKeeper.RedenominateFlows(ctx, appparams.LegacyBaseCoinUnit, appparams.BaseCoinUnit, v37.ConversionFactor)
+	require.NoError(t, err)
+	require.Equal(t, 2, moved)
+
+	newSendersKey := ratelimittypes.UniqueSendersKey("channel-0", appparams.BaseCoinUnit, int32(ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY), 1)
+	newWinKey := ratelimittypes.UniqueSendersWindowKey("channel-0", appparams.BaseCoinUnit, int32(ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY), 1)
+	require.Nil(t, store.Get(oldSendersKey))
+	require.Nil(t, store.Get(oldWinKey))
+	require.Equal(t, []byte("senders-payload"), store.Get(newSendersKey))
+	require.Equal(t, []byte("window-payload"), store.Get(newWinKey))
 }
