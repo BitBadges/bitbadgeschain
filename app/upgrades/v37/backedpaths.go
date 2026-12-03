@@ -159,6 +159,24 @@ func RescaleTokenizationBackedPaths(
 			}
 		}
 		if len(addrMap) > 0 {
+			for _, list := range tk.GetAddressListsFromStore(ctx) {
+				if list == nil {
+					continue
+				}
+				listChanged := false
+				for i, a := range list.Addresses {
+					if repl, ok := addrMap[a]; ok {
+						list.Addresses[i] = repl
+						listChanged = true
+					}
+				}
+				if listChanged {
+					if err := tk.SetAddressListInStore(ctx, *list); err != nil {
+						return res, fmt.Errorf("writing address list %s after backed-path repoint: %w", list.ListId, err)
+					}
+				}
+			}
+
 			balances, _, _, err := tk.GetUserBalancesFromStore(ctx)
 			if err != nil {
 				return res, fmt.Errorf("reading user balances for backed-path repoint: %w", err)
