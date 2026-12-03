@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strings"
 
 	sdkmath "cosmossdk.io/math"
@@ -201,10 +202,13 @@ func rewriteLegacyInboundPacket(ctx sdk.Context, packet channeltypes.Packet) (ch
 		return packet, false
 	}
 
-	scaledAmt := amt.Mul(v37.ConversionFactor)
-	if scaledAmt.BigInt().BitLen() > sdkmath.MaxBitLen {
+	// Multiply in math/big before constructing sdkmath.Int so a crafted
+	// near-256-bit packet amount cannot panic sdkmath.Int.Mul.
+	bigScaled := new(big.Int).Mul(amt.BigInt(), v37.ConversionFactor.BigInt())
+	if bigScaled.BitLen() > sdkmath.MaxBitLen {
 		return packet, false
 	}
+	scaledAmt := sdkmath.NewIntFromBigInt(bigScaled)
 
 	data.Denom = prefix + appparams.BaseCoinUnit
 	data.Amount = scaledAmt.String()
@@ -250,10 +254,13 @@ func rewriteLegacyOutboundPacket(ctx sdk.Context, packet channeltypes.Packet) (c
 		return packet, false
 	}
 
-	scaledAmt := amt.Mul(v37.ConversionFactor)
-	if scaledAmt.BigInt().BitLen() > sdkmath.MaxBitLen {
+	// Multiply in math/big before constructing sdkmath.Int so a crafted
+	// near-256-bit packet amount cannot panic sdkmath.Int.Mul.
+	bigScaled := new(big.Int).Mul(amt.BigInt(), v37.ConversionFactor.BigInt())
+	if bigScaled.BitLen() > sdkmath.MaxBitLen {
 		return packet, false
 	}
+	scaledAmt := sdkmath.NewIntFromBigInt(bigScaled)
 
 	data.Denom = appparams.BaseCoinUnit
 	data.Amount = scaledAmt.String()
