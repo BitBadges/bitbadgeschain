@@ -99,7 +99,7 @@ func FlagSetExitPool() *flag.FlagSet {
 
 	fs.Uint64(FlagPoolId, 0, "The id of pool")
 	fs.String(FlagShareAmountIn, "", "Amount of pool shares to redeem")
-	fs.StringArray(FlagMinAmountsOut, []string{""}, "Minimum amount of each denom to receive from the pool (specify multiple denoms with: --min-amounts-out=1ubadge --min-amounts-out=1uusdc)")
+	fs.StringArray(FlagMinAmountsOut, []string{""}, "Minimum amount of each denom to receive from the pool (specify multiple denoms with: --min-amounts-out=1abadge --min-amounts-out=1uusdc)")
 
 	return fs
 }

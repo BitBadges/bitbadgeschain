@@ -79,7 +79,7 @@ var (
 		// delivers the genesis txs, and those run through the EVM ante handler,
 		// which needs the process-global EVM coin config that x/vm InitGenesis
 		// installs. They also come after banktypes because x/vm resolves its
-		// coin info from the bank denom metadata for ubadge.
+		// coin info from the bank denom metadata for abadge.
 		//
 		// Order within the group: feemarket, then vm, then erc20 (erc20 depends
 		// on the EVM keeper). This matches the intent the comments always
