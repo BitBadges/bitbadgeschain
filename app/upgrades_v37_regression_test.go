@@ -335,6 +335,11 @@ func TestV37BackedPathApprovalListIDsRepointed(t *testing.T) {
 		},
 	}
 	require.NoError(t, app.TokenizationKeeper.SetCollectionInStore(ctx, col, true))
+	require.NoError(t, app.TokenizationKeeper.SetAddressListInStore(ctx, tokenizationtypes.AddressList{
+		ListId:    "custom-backed-list",
+		Addresses: []string{oldAddr.String()},
+		Whitelist: true,
+	}))
 
 	res, err := v37.RescaleTokenizationBackedPaths(ctx, *app.TokenizationKeeper, app.V37Keepers().Bank, app.AccountKeeper)
 	require.NoError(t, err)
@@ -347,6 +352,10 @@ func TestV37BackedPathApprovalListIDsRepointed(t *testing.T) {
 	require.Equal(t, newAddr.String(), got.CollectionApprovals[0].FromListId)
 	require.Equal(t, "!"+newAddr.String(), got.CollectionApprovals[0].ToListId)
 	require.Equal(t, newAddr.String(), got.CollectionApprovals[0].ApprovalCriteria.CoinTransfers[0].To)
+
+	gotList, listFound := app.TokenizationKeeper.GetAddressListFromStore(ctx, "custom-backed-list")
+	require.True(t, listFound)
+	require.Equal(t, []string{newAddr.String()}, gotList.Addresses)
 }
 
 // TestV37RateLimitUniqueSendersRekeyed verifies that KeyPrefixUniqueSenders

@@ -252,4 +252,15 @@ func TestLegacyDenomIBCMiddleware_EndToEndEscrowRedemptionAndRateLimit(t *testin
 	require.NoError(t, transferMod.OnTimeoutPacket(ctx, transfertypes.V1, outPkt, relayer))
 	expectedRefund := sdkmath.NewInt(2_000_000_000).Mul(v37.ConversionFactor)
 	require.Equal(t, expectedRefund, testApp.BankKeeper.GetBalance(ctx, sender, appparams.BaseCoinUnit).Amount)
+
+	// E. Crafted near-256-bit amount must NOT panic sdkmath.Int.Mul (returns clean error ack).
+	hugeAmt := "10000000000000000000000000000000000000000000000000000000000000000000000000000" // 77 digits (~255 bits)
+	hugeData := transfertypes.NewFungibleTokenPacketData("transfer/channel-104311/ubadge", hugeAmt, "osmo1attacker", receiver.String(), "")
+	hugePkt := pkt1
+	hugePkt.Sequence = 10
+	hugePkt.Data = hugeData.GetBytes()
+	require.NotPanics(t, func() {
+		ack := transferMod.OnRecvPacket(ctx, transfertypes.V1, hugePkt, relayer)
+		require.False(t, ack.Success(), "overflowing legacy voucher amount must fail closed without panicking")
+	})
 }
