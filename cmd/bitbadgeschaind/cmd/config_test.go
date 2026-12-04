@@ -131,3 +131,18 @@ func TestInitCometBFTConfigPassesCometBFTValidation(t *testing.T) {
 			cfg.Mempool.ReapInterval, cfg.Mempool.Type)
 	}
 }
+
+// TestInitAppConfigUses18DecimalMinGasPrices pins that freshly initialized nodes
+// write the 18-decimal fee-market floor (10000000000abadge = 10 gwei), matching
+// what `pre-upgrade` migrates existing v36 nodes' `10ubadge` to.
+func TestInitAppConfigUses18DecimalMinGasPrices(t *testing.T) {
+	_, rawAppConfig := initAppConfig()
+	appConfig, ok := rawAppConfig.(EVMAppConfig)
+	if !ok {
+		t.Fatalf("initAppConfig returned %T, want EVMAppConfig", rawAppConfig)
+	}
+	const want = "10000000000abadge"
+	if appConfig.MinGasPrices != want {
+		t.Fatalf("initAppConfig().MinGasPrices = %q, want %q", appConfig.MinGasPrices, want)
+	}
+}
