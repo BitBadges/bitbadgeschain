@@ -63,10 +63,10 @@ func initAppConfig() (string, interface{}) {
 	// - if you set srvCfg.MinGasPrices non-empty, validators CAN tweak their
 	//   own app.toml to override, or use this default value.
 	//
-	// v35 aligns the node default with the fee-market floor the v35 upgrade
-	// sets on chain (see app/upgrades/v35), so a fresh app.toml and the
-	// chain agree. Validators may still override it.
-	srvCfg.MinGasPrices = "10" + appparams.BaseCoinUnit
+	// v35 aligned the node default with the on-chain fee-market floor (10ubadge);
+	// v37 scales the native denom 9 -> 18 decimals (x10^9), so the matching floor
+	// is 10000000000abadge (10 gwei). Validators may still override it.
+	srvCfg.MinGasPrices = "10000000000" + appparams.BaseCoinUnit
 
 	// 0 ("enabled, unbounded") rather than the SDK default of -1 ("disabled").
 	// The runtime enables the EVM mempool regardless of this file (see

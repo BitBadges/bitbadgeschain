@@ -13,7 +13,7 @@
       "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
       "coins": [
         {
-          "denom": "ubadge",
+          "denom": "abadge",
           "amount": "100"
         }
       ]
@@ -87,7 +87,7 @@
               },
               "approvalId": "smart-token-deposit",
               "customData": "{\"name\":\"Deposit\",\"description\":\"Allows deposits by sending tokens to the backing address.\"}",
-              "fromListId": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+              "fromListId": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
               "initiatedByListId": "All",
               "ownershipTimes": [
                 {
@@ -95,7 +95,7 @@
                   "start": "1"
                 }
               ],
-              "toListId": "!bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+              "toListId": "!bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
               "tokenIds": [
                 {
                   "end": "18446744073709551615",
@@ -117,7 +117,7 @@
               },
               "approvalId": "smart-token-withdraw",
               "customData": "{\"name\":\"Withdraw\",\"description\":\"Allows withdrawals by receiving tokens from the backing address.\"}",
-              "fromListId": "!Mint:bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+              "fromListId": "!Mint:bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
               "initiatedByListId": "All",
               "ownershipTimes": [
                 {
@@ -125,7 +125,7 @@
                   "start": "1"
                 }
               ],
-              "toListId": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+              "toListId": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
               "tokenIds": [
                 {
                   "end": "18446744073709551615",
@@ -289,7 +289,7 @@
               "conversion": {
                 "sideA": {
                   "amount": "1",
-                  "denom": "ubadge"
+                  "denom": "abadge"
                 },
                 "sideB": [
                   {
@@ -379,7 +379,7 @@
                   ]
                 }
               ],
-              "from": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+              "from": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
               "prioritizedApprovals": [
                 {
                   "approvalId": "smart-token-deposit",
@@ -402,13 +402,13 @@
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "90"
         },
         {
           "kind": "coins",
-          "address": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
-          "denom": "ubadge",
+          "address": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
+          "denom": "abadge",
           "expected": "10"
         },
         {
@@ -472,7 +472,7 @@
                 }
               ],
               "toAddresses": [
-                "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9"
+                "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n"
               ]
             }
           ]
@@ -485,13 +485,13 @@
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "94"
         },
         {
           "kind": "coins",
-          "address": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
-          "denom": "ubadge",
+          "address": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
+          "denom": "abadge",
           "expected": "6"
         },
         {
@@ -555,7 +555,7 @@
                 }
               ],
               "toAddresses": [
-                "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9"
+                "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n"
               ]
             }
           ]
@@ -568,13 +568,13 @@
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "94"
         },
         {
           "kind": "coins",
-          "address": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
-          "denom": "ubadge",
+          "address": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
+          "denom": "abadge",
           "expected": "6"
         },
         {
@@ -628,7 +628,7 @@
                   ]
                 }
               ],
-              "from": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+              "from": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
               "prioritizedApprovals": [
                 {
                   "approvalId": "smart-token-deposit",

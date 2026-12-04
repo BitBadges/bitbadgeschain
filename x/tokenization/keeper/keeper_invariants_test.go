@@ -337,7 +337,7 @@ func (suite *TestSuite) TestBackedCollectionMaxSupplyPerIdInvariant() {
 				Address: alice,
 				Conversion: &types.Conversion{
 					SideA: &types.ConversionSideAWithDenom{
-						Denom:  "ubadge",
+						Denom:  "abadge",
 						Amount: sdkmath.OneUint(),
 					},
 					SideB: []*types.Balance{{
