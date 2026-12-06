@@ -28,7 +28,11 @@ func (k Keeper) GetBalance(goCtx context.Context, req *types.QueryGetBalanceRequ
 	}
 	// All collections now use Standard balances
 	// We technically want to apply versions here, but it doesn't actually set them in store (due to queries)
-	balances, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, req.Address)
+	address, err := normalizeQueryAddress(req.Address)
+	if err != nil {
+		return nil, err
+	}
+	balances, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, address)
 	if err != nil {
 		return nil, err
 	}
