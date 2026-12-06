@@ -30,10 +30,10 @@ require (
 	cosmossdk.io/depinject v1.2.1
 	cosmossdk.io/tools/confix v0.1.2
 	github.com/bufbuild/buf v1.75.0
-	github.com/cometbft/cometbft v0.40.0
+	github.com/cometbft/cometbft v0.40.1
 	github.com/cosmos/cosmos-db v1.1.3
 	github.com/cosmos/cosmos-proto v1.0.0-beta.5
-	github.com/cosmos/cosmos-sdk v0.55.1
+	github.com/cosmos/cosmos-sdk v0.55.2
 	github.com/cosmos/gogoproto v1.7.2
 	github.com/cosmos/ibc-go/modules/capability v1.0.1
 	github.com/gorilla/mux v1.8.1
@@ -591,12 +591,5 @@ tool (
 	google.golang.org/protobuf/cmd/protoc-gen-go
 )
 
-// Private module pins. Building from source requires read access to these
-// repositories; the released binaries are the supported path for node
-// operators. Revert to the public modules once these pins are no longer
-// needed.
-replace (
-	github.com/cometbft/cometbft => github.com/sec-cosmos/cosmos-cometbft-priv-dec-1-2026 v0.40.1-rc2
-	github.com/cosmos/cosmos-sdk => github.com/sec-cosmos/cosmos-sdk-priv-dec-1-2026 v0.55.2-rc1
-	github.com/cosmos/evm => github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.1
-)
+// Use the BitBadges cosmos/evm fork.
+replace github.com/cosmos/evm => github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.1
