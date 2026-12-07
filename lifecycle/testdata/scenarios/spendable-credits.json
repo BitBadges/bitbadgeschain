@@ -23,7 +23,7 @@
       "address": "bb1jmjfq0tplp9tmx4v9uemw72y4d2wa5nrjmmk3q",
       "coins": [
         {
-          "denom": "ubadge",
+          "denom": "abadge",
           "amount": "10000000"
         }
       ]
@@ -45,7 +45,7 @@
                     "coins": [
                       {
                         "amount": "1000000",
-                        "denom": "ubadge"
+                        "denom": "abadge"
                       }
                     ],
                     "overrideFromWithApproverAddress": false,
@@ -447,7 +447,7 @@
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "3000000"
         }
       ]
@@ -524,7 +524,7 @@
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "3000000"
         }
       ]
@@ -820,7 +820,7 @@
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "3000000"
         }
       ]

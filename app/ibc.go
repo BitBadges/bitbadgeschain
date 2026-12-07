@@ -348,7 +348,7 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 	// Take the address: the v11 porttypes.IBCModule interface includes
 	// SetICS4Wrapper, which IBCMiddleware implements on a pointer receiver.
 	hooksTransferModule := ibchooks.NewIBCMiddleware(transferStack, &app.HooksICS4Wrapper)
-	transferStack = &hooksTransferModule
+	transferStack = NewLegacyDenomIBCMiddleware(&hooksTransferModule, &app.HooksICS4Wrapper)
 	app.TransferKeeper.WithICS4Wrapper(cbStack)
 
 	// Add the transfer stack (with hooks) to the router

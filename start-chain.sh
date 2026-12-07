@@ -294,10 +294,10 @@ create_genesis_from_config() {
     
     # Get bonded amount from config.yml
     local bonded_amount
-    bonded_amount=$(grep -A 2 "name: ${validator_name}" "${SCRIPT_DIR}/config.yml" | grep "bonded:" | awk '{print $2}' || echo "1000000000000000ustake")
+    bonded_amount=$(grep -A 2 "name: ${validator_name}" "${SCRIPT_DIR}/config.yml" | grep "bonded:" | awk '{print $2}' || echo "1000000000000000000000000ustake")
     
     # Get coins for validator from config.yml (simplified extraction)
-    local validator_coins="1ubadge,1000000000000000ustake"
+    local validator_coins="1000000000abadge,1000000000000000000000000ustake"
     # Try to extract from config, but use defaults if it fails
     local extracted_coins
     extracted_coins=$(awk "/name: ${validator_name}/,/^    - name:/" "${SCRIPT_DIR}/config.yml" | grep "^- " | awk '{print $2}' | tr '\n' ',' | sed 's/,$//' 2>/dev/null || echo "")
@@ -410,8 +410,8 @@ create_accounts_for_ignite() {
 }
 
 # Patch local genesis.json and app.toml for BitBadges local development:
-# - Align staking/mint/gov/crisis denominations with ustake/ubadge
-# - Seed ubadge bank denom_metadata required by x/vm LoadEvmCoinInfo
+# - Align staking/mint/gov/crisis denominations with ustake/abadge
+# - Seed abadge bank denom_metadata required by x/vm LoadEvmCoinInfo
 # - Activate default Cosmos + custom BitBadges EVM static precompiles
 # - Align app.toml evm-chain-id with local EVM_CHAIN_ID (default 90123) so
 #   eth_chainId and net_version agree
@@ -460,19 +460,19 @@ if "gov" in app_state:
 
 # Crisis params (if module is present)
 if "crisis" in app_state and isinstance(app_state["crisis"].get("constant_fee"), dict):
-    app_state["crisis"]["constant_fee"]["denom"] = "ubadge"
+    app_state["crisis"]["constant_fee"]["denom"] = "abadge"
 
-# Bank denom metadata for ubadge (required by x/vm InitGenesis -> LoadEvmCoinInfo)
+# Bank denom metadata for abadge (required by x/vm InitGenesis -> LoadEvmCoinInfo)
 bank = app_state.setdefault("bank", {})
 denom_metadata = bank.setdefault("denom_metadata", [])
-if not any(isinstance(m, dict) and m.get("base") == "ubadge" for m in denom_metadata):
+if not any(isinstance(m, dict) and m.get("base") == "abadge" for m in denom_metadata):
     denom_metadata.append({
         "description": "The native token of BitBadges Chain",
         "denom_units": [
-            {"denom": "ubadge", "exponent": 0, "aliases": []},
-            {"denom": "badge", "exponent": 9, "aliases": []},
+            {"denom": "abadge", "exponent": 0, "aliases": []},
+            {"denom": "badge", "exponent": 18, "aliases": []},
         ],
-        "base": "ubadge",
+        "base": "abadge",
         "display": "badge",
         "name": "Badge",
         "symbol": "BADGE",
@@ -482,7 +482,7 @@ if not any(isinstance(m, dict) and m.get("base") == "ubadge" for m in denom_meta
 
 # EVM params: denom, extended denom, and sorted static precompiles (default Cosmos + custom BitBadges)
 evm_params = app_state.setdefault("evm", {}).setdefault("params", {})
-evm_params["evm_denom"] = "ubadge"
+evm_params["evm_denom"] = "abadge"
 evm_params["extended_denom_options"] = {"extended_denom": "abadge"}
 if isinstance(evm_params.get("chain_config"), dict):
     evm_params["chain_config"]["chain_id"] = str(evm_chain_id)
@@ -566,14 +566,14 @@ add_validator_to_genesis() {
     log_info "Adding validator ${val_addr} to genesis..."
     
     # Add genesis account with coins
-    if ! "${BINARY_PATH}" genesis add-genesis-account "${val_addr}" "1000000000000ustake,1000000000000ubadge" --keyring-backend test --home "${NODE_HOME}" > /dev/null 2>&1; then
+    if ! "${BINARY_PATH}" genesis add-genesis-account "${val_addr}" "1000000000000000000000ustake,1000000000000000000000abadge" --keyring-backend test --home "${NODE_HOME}" > /dev/null 2>&1; then
         log_error "Failed to add genesis account"
         return 1
     fi
     
     # Create validator gentx
     log_info "Creating validator gentx..."
-    if ! (printf 'test1234\n' | "${BINARY_PATH}" genesis gentx "${validator_key}" "1000000000000ustake" --chain-id "${CHAIN_ID}" --keyring-backend test --home "${NODE_HOME}" > /dev/null 2>&1); then
+    if ! (printf 'test1234\n' | "${BINARY_PATH}" genesis gentx "${validator_key}" "1000000000000000000000ustake" --chain-id "${CHAIN_ID}" --keyring-backend test --home "${NODE_HOME}" > /dev/null 2>&1); then
         log_error "Failed to create gentx"
         return 1
     fi

@@ -13,7 +13,7 @@
       "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
       "coins": [
         {
-          "denom": "ubadge",
+          "denom": "abadge",
           "amount": "20000000000"
         }
       ]
@@ -28,7 +28,7 @@
       "address": "bb1jmjfq0tplp9tmx4v9uemw72y4d2wa5nrjmmk3q",
       "coins": [
         {
-          "denom": "ubadge",
+          "denom": "abadge",
           "amount": "20000000000"
         }
       ]
@@ -50,7 +50,7 @@
                     "coins": [
                       {
                         "amount": "7000000000",
-                        "denom": "ubadge"
+                        "denom": "abadge"
                       }
                     ],
                     "overrideFromWithApproverAddress": false,
@@ -495,7 +495,7 @@
         {
           "kind": "coins",
           "address": "bb1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zql3w7",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "0"
         }
       ]
@@ -550,7 +550,7 @@
         {
           "kind": "coins",
           "address": "bb1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zql3w7",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "0"
         }
       ]
@@ -605,13 +605,13 @@
         {
           "kind": "coins",
           "address": "bb1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zql3w7",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "7000000000"
         },
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "12993000000"
         }
       ]
@@ -666,13 +666,13 @@
         {
           "kind": "coins",
           "address": "bb1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zql3w7",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "7000000000"
         },
         {
           "kind": "coins",
           "address": "bb1xvenxvenxvenxvenxvenxvenxvenxvenlrd2nm",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "12993000000"
         }
       ]

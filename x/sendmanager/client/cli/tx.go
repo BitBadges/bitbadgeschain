@@ -44,11 +44,11 @@ Two equivalent forms are accepted:
   Flags (backward compatible):
     %s tx sendmanager send-with-alias-routing --from <from_key_or_address> --to-address <to_address> --amount <coin> [--amount <coin> ...]
 
-<amount> may be a comma-separated coins string (1000ubadge,7uqa) or space-separated coins (1000ubadge 7uqa). Repeat --amount once per coin. --from is also the signing key.
+<amount> may be a comma-separated coins string (1000abadge,7uqa) or space-separated coins (1000abadge 7uqa). Repeat --amount once per coin. --from is also the signing key.
 
 Fields may be mixed (some positional, some flags). If the same field is given both as a positional argument and as a flag, the values must match (amounts are compared after normalization); otherwise the command errors.`, "bitbadgeschaind", "bitbadgeschaind"),
-		Example: fmt.Sprintf(`%s tx sendmanager send-with-alias-routing alice bb1... 1000ubadge 5badgeslp:1:utoken
-%s tx sendmanager send-with-alias-routing --from alice --to-address bb1... --amount 1000ubadge --amount 5badgeslp:1:utoken`, "bitbadgeschaind", "bitbadgeschaind"),
+		Example: fmt.Sprintf(`%s tx sendmanager send-with-alias-routing alice bb1... 1000abadge 5badgeslp:1:utoken
+%s tx sendmanager send-with-alias-routing --from alice --to-address bb1... --amount 1000abadge --amount 5badgeslp:1:utoken`, "bitbadgeschaind", "bitbadgeschaind"),
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			toAddress, err := cmd.Flags().GetString(flagToAddress)
@@ -110,7 +110,7 @@ Fields may be mixed (some positional, some flags). If the same field is given bo
 	}
 
 	cmd.Flags().String(flagToAddress, "", "Recipient address or key name")
-	cmd.Flags().StringArray(flagAmount, nil, "Amount to send (repeat the flag for multiple coins, e.g. --amount 1000ubadge --amount 7uqa)")
+	cmd.Flags().StringArray(flagAmount, nil, "Amount to send (repeat the flag for multiple coins, e.g. --amount 1000abadge --amount 7uqa)")
 	flags.AddTxFlagsToCmd(cmd)
 
 	return cmd

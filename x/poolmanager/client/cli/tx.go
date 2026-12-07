@@ -47,7 +47,7 @@ func NewSwapExactAmountInCmd() (*osmocli.TxCliDesc, *types.MsgSwapExactAmountIn)
 	return &osmocli.TxCliDesc{
 		Use:     "swap-exact-amount-in",
 		Short:   "swap exact amount in",
-		Example: "bitbadgeschaind tx poolmanager swap-exact-amount-in 2000000ubadge 1 --swap-route-pool-ids 5 --swap-route-denoms uusdc --from val --keyring-backend test -b=block --chain-id=localbitbadges --fees 10000ubadge",
+		Example: "bitbadgeschaind tx poolmanager swap-exact-amount-in 2000000000000000abadge 1 --swap-route-pool-ids 5 --swap-route-denoms uusdc --from val --keyring-backend test -b=block --chain-id=localbitbadges --gas-prices 10000000000abadge",
 		CustomFieldParsers: map[string]osmocli.CustomFieldParserFn{
 			"Routes": osmocli.FlagOnlyParser(swapAmountInRoutes),
 		},
@@ -60,7 +60,7 @@ func NewSwapExactAmountOutCmd() (*osmocli.TxCliDesc, *types.MsgSwapExactAmountOu
 	return &osmocli.TxCliDesc{
 		Use:              "swap-exact-amount-out [token-out] [token-in-max-amount]",
 		Short:            "swap exact amount out",
-		Example:          "bitbadgeschaind tx poolmanager swap-exact-amount-out 100uusdc 1000000 --swap-route-pool-ids 1 --swap-route-denoms ubadge --from val --keyring-backend test -b=block --chain-id=localbitbadges --fees 10000ubadge",
+		Example:          "bitbadgeschaind tx poolmanager swap-exact-amount-out 100uusdc 1000000000000000 --swap-route-pool-ids 1 --swap-route-denoms abadge --from val --keyring-backend test -b=block --chain-id=localbitbadges --gas-prices 10000000000abadge",
 		NumArgs:          2,
 		ParseAndBuildMsg: NewBuildSwapExactAmountOutMsg,
 		Flags:            osmocli.FlagDesc{RequiredFlags: []*flag.FlagSet{FlagSetMultihopSwapRoutes()}},
@@ -71,7 +71,7 @@ func NewSplitRouteSwapExactAmountIn() (*osmocli.TxCliDesc, *types.MsgSplitRouteS
 	return &osmocli.TxCliDesc{
 		Use:   "split-route-swap-exact-amount-in",
 		Short: "split route swap exact amount in",
-		Example: `bitbadgeschaind tx poolmanager split-route-swap-exact-amount-in ubadge 1 --routes-file="./routes.json" --from val --keyring-backend test -b=block --chain-id=localbitbadges --fees 10000ubadge
+		Example: `bitbadgeschaind tx poolmanager split-route-swap-exact-amount-in abadge 1 --routes-file="./routes.json" --from val --keyring-backend test -b=block --chain-id=localbitbadges --gas-prices 10000000000abadge
 		- routes.json
 		{
 			"Route": [
@@ -83,7 +83,7 @@ func NewSplitRouteSwapExactAmountIn() (*osmocli.TxCliDesc, *types.MsgSplitRouteS
 				},
 				{
 				"pool_id": 2,
-				"token_out_denom": "ubadge"
+				"token_out_denom": "abadge"
 				}
 			  ],
 			  "token_in_amount": 1000
@@ -96,7 +96,7 @@ func NewSplitRouteSwapExactAmountIn() (*osmocli.TxCliDesc, *types.MsgSplitRouteS
 				},
 				{
 				"pool_id": 4,
-				"token_out_denom": "ubadge"
+				"token_out_denom": "abadge"
 				}
 			  ],
 			  "token_in_amount": 999
@@ -117,7 +117,7 @@ func NewSplitRouteSwapExactAmountOut() (*osmocli.TxCliDesc, *types.MsgSplitRoute
 	return &osmocli.TxCliDesc{
 		Use:   "split-route-swap-exact-amount-out",
 		Short: "split route swap exact amount out",
-		Example: `bitbadgeschaind tx poolmanager split-route-swap-exact-amount-out ubadge 1 --routes-file="./routes.json" --from val --keyring-backend test -b=block --chain-id=localbitbadges --fees 10000ubadge
+		Example: `bitbadgeschaind tx poolmanager split-route-swap-exact-amount-out abadge 1 --routes-file="./routes.json" --from val --keyring-backend test -b=block --chain-id=localbitbadges --gas-prices 10000000000abadge
 		- routes.json
 		{
 			"route": [
@@ -129,7 +129,7 @@ func NewSplitRouteSwapExactAmountOut() (*osmocli.TxCliDesc, *types.MsgSplitRoute
 					},
 					{
 					"pool_id": 2,
-					"token_in_denom": "ubadge"
+					"token_in_denom": "abadge"
 					}
 				],
 				"token_out_amount": 1000
@@ -142,7 +142,7 @@ func NewSplitRouteSwapExactAmountOut() (*osmocli.TxCliDesc, *types.MsgSplitRoute
 					},
 					{
 					"pool_id": 4,
-					"token_in_denom": "ubadge"
+					"token_in_denom": "abadge"
 					}
 				],
 				"token_out_amount": 999

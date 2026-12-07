@@ -278,7 +278,7 @@ func (s *KeeperTestSuite) TestRouteGetPoolDenoms() {
 		"valid balancer pool": {
 			preCreatePoolType: types.Balancer,
 			poolId:            1,
-			expectedDenoms:    []string{"bar", "baz", "foo", appparams.BaseCoinUnit},
+			expectedDenoms:    []string{appparams.BaseCoinUnit, "bar", "baz", "foo"},
 		},
 		"valid stableswap pool": {
 			preCreatePoolType: types.Stableswap,
@@ -3931,4 +3931,38 @@ func (s *KeeperTestSuite) TestRouteExactAmountOutRespectsTokenInMaxIncludingTake
 	paid, err := k.RouteExactAmountOut(s.Ctx, s.TestAccs[0], routes, preFeeIn.Amount, tokenOut)
 	s.Require().NoError(err)
 	s.Require().True(paid.LTE(preFeeIn.Amount))
+}
+
+func (s *KeeperTestSuite) TestEstimateTradeBasedOnPriceImpact_18DecimalAmountsAboveMaxInt64() {
+	// 100 BADGE at 18 decimals (1e20 abadge) exceeds math.MaxInt64 (~9.22e18);
+	// previously calculatePriceDeviation panicked via currFromCoin.Amount.Int64().
+	s.SetupTest()
+
+	poolAbadge, ok := osmomath.NewIntFromString("100000000000000000000000") // 100,000 BADGE (1e23)
+	s.Require().True(ok)
+	poolUsdc, ok := osmomath.NewIntFromString("100000000000") // 100,000 USDC (1e11)
+	s.Require().True(ok)
+
+	poolCoins := sdk.NewCoins(sdk.NewCoin("abadge", poolAbadge), sdk.NewCoin("uusdc", poolUsdc))
+	s.FundAcc(s.TestAccs[0], poolCoins)
+	poolId := s.CreatePoolFromTypeWithCoinsAndSpreadFactor(types.Balancer, poolCoins, osmomath.MustNewDecFromStr("0.003"))
+
+	tradeAmt, ok := osmomath.NewIntFromString("100000000000000000000") // 100 BADGE (1e20 > MaxInt64)
+	s.Require().True(ok)
+
+	poolmanagerQuerier := client.NewQuerier(&s.App.PoolManagerKeeper)
+	var resp *queryproto.EstimateTradeBasedOnPriceImpactResponse
+	var err error
+	s.Require().NotPanics(func() {
+		resp, err = poolmanagerQuerier.EstimateTradeBasedOnPriceImpact(s.Ctx, queryproto.EstimateTradeBasedOnPriceImpactRequest{
+			FromCoin:       sdk.NewCoin("abadge", tradeAmt),
+			ToCoinDenom:    "uusdc",
+			PoolId:         poolId,
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+			ExternalPrice:  osmomath.ZeroDec(),
+		})
+	})
+	s.Require().NoError(err)
+	s.Require().True(resp.InputCoin.Amount.IsPositive())
+	s.Require().True(resp.OutputCoin.Amount.IsPositive())
 }

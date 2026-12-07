@@ -23,14 +23,14 @@ func TestFullTransactionConformance(t *testing.T) {
 	ctx := application.NewContext(false)
 	key := secp256k1.GenPrivKeyFromSecret([]byte("lifecycle-conformance-public-fixture"))
 	addr := sdk.AccAddress(key.PubKey().Address())
-	funds := sdk.NewCoins(sdk.NewCoin("ubadge", sdkmath.NewInt(1000000000)))
+	funds := sdk.NewCoins(sdk.NewCoin("abadge", sdkmath.NewInt(1000000000)))
 	require.NoError(t, application.BankKeeper.MintCoins(ctx, "mint", funds))
 	require.NoError(t, application.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", addr, funds))
 	config := application.GetTxConfig()
-	fee := sdk.NewCoins(sdk.NewCoin("ubadge", sdkmath.NewInt(3000000)))
+	fee := sdk.NewCoins(sdk.NewCoin("abadge", sdkmath.NewInt(3000000)))
 	build := func(sequence uint64, wrongSignature bool, msgs ...sdk.Msg) sdk.Tx {
 		if len(msgs) == 0 {
-			msgs = []sdk.Msg{&banktypes.MsgSend{FromAddress: addr.String(), ToAddress: bob, Amount: sdk.NewCoins(sdk.NewCoin("ubadge", sdkmath.NewInt(4)))}}
+			msgs = []sdk.Msg{&banktypes.MsgSend{FromAddress: addr.String(), ToAddress: bob, Amount: sdk.NewCoins(sdk.NewCoin("abadge", sdkmath.NewInt(4)))}}
 		}
 		builder := config.NewTxBuilder()
 		require.NoError(t, builder.SetMsgs(msgs...))
@@ -52,14 +52,14 @@ func TestFullTransactionConformance(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, gas.GasUsed)
 	require.NotEmpty(t, result.Events)
-	require.Equal(t, "4", application.BankKeeper.GetBalance(ctx, sdk.MustAccAddressFromBech32(bob), "ubadge").Amount.String())
-	require.Equal(t, "996999996", application.BankKeeper.GetBalance(ctx, addr, "ubadge").Amount.String())
+	require.Equal(t, "4", application.BankKeeper.GetBalance(ctx, sdk.MustAccAddressFromBech32(bob), "abadge").Amount.String())
+	require.Equal(t, "996999996", application.BankKeeper.GetBalance(ctx, addr, "abadge").Amount.String())
 	require.Equal(t, uint64(1), application.AccountKeeper.GetAccount(ctx, addr).GetSequence())
 	_, _, err = application.SimDeliver(config.TxEncoder(), signed)
 	require.Error(t, err, "replayed sequence rejected")
 	_, _, err = application.SimDeliver(config.TxEncoder(), build(1, true))
 	require.ErrorContains(t, err, "signature")
-	require.Equal(t, "4", application.BankKeeper.GetBalance(ctx, sdk.MustAccAddressFromBech32(bob), "ubadge").Amount.String())
+	require.Equal(t, "4", application.BankKeeper.GetBalance(ctx, sdk.MustAccAddressFromBech32(bob), "abadge").Amount.String())
 	m := artifact(t, "subscription-fixed-price")
 	var value map[string]any
 	require.NoError(t, json.Unmarshal(m.Value, &value))
@@ -81,13 +81,13 @@ func TestFullTransactionConformance(t *testing.T) {
 	require.True(t, found)
 	require.Equal(t, expected, actual)
 	require.Equal(t, uint64(2), application.AccountKeeper.GetAccount(ctx, addr).GetSequence())
-	before := application.BankKeeper.GetBalance(ctx, addr, "ubadge").Amount
+	before := application.BankKeeper.GetBalance(ctx, addr, "abadge").Amount
 	missing := &tokenization.MsgUpdateCollection{Creator: addr.String(), CollectionId: sdkmath.NewUint(999), UpdateManager: true, Manager: bob}
 	_, _, err = application.SimDeliver(config.TxEncoder(), build(2, false, missing))
 	require.Error(t, err)
-	require.Equal(t, before.Sub(sdkmath.NewInt(3000000)).String(), application.BankKeeper.GetBalance(ctx, addr, "ubadge").Amount.String())
+	require.Equal(t, before.Sub(sdkmath.NewInt(3000000)).String(), application.BankKeeper.GetBalance(ctx, addr, "abadge").Amount.String())
 	require.Equal(t, uint64(3), application.AccountKeeper.GetAccount(ctx, addr).GetSequence())
-	fee = sdk.NewCoins(sdk.NewCoin("ubadge", sdkmath.NewInt(2000000000)))
+	fee = sdk.NewCoins(sdk.NewCoin("abadge", sdkmath.NewInt(2000000000)))
 	_, _, err = application.SimDeliver(config.TxEncoder(), build(3, false))
 	require.ErrorContains(t, err, "insufficient funds")
 	require.Equal(t, uint64(3), application.AccountKeeper.GetAccount(ctx, addr).GetSequence())
