@@ -42,7 +42,11 @@ func (k Keeper) GetBalanceForToken(goCtx context.Context, req *types.QueryGetBal
 	}
 
 	// Fetch the full balance store for this address
-	balanceStore, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, req.Address)
+	address, err := normalizeQueryAddress(req.Address)
+	if err != nil {
+		return nil, err
+	}
+	balanceStore, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, address)
 	if err != nil {
 		return nil, err
 	}
