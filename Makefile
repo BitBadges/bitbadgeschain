@@ -353,21 +353,28 @@ QUINT_SPECS := \
 	specs/quint/tokenization/amount_limits.qnt \
 	specs/quint/tokenization/replay_protection.qnt \
 	specs/quint/tokenization/supply_and_escrow_conservation.qnt \
+	specs/quint/tokenization/primitives/range_algebra.qnt \
+	specs/quint/tokenization/primitives/balance_matrix.qnt \
+	specs/quint/tokenization/primitives/approval_engine.qnt \
+	specs/quint/tokenization/primitives/tracker_ledger.qnt \
+	specs/quint/tokenization/primitives/permission_lattice.qnt \
+	specs/quint/tokenization/primitives/escrow_bridge.qnt \
+	specs/quint/tokenization/primitives/composed_tokenization.qnt \
 	specs/quint/gamm/balancer_amm_invariants.qnt \
 	specs/quint/ibc_rate_limit/rate_limit_accounting.qnt \
 	specs/quint/managersplitter/role_delegation.qnt \
 	specs/quint/evm/precompile_atomicity.qnt
 
-.PHONY: quint-check quint-run quint-verify quint-run-all
+.PHONY: quint-check quint-run quint-verify quint-run-all quint-conformance
 
 # Type-check all Quint specs
 quint-check:
-	@echo "Type-checking all 8 Quint formal specifications..."
+	@echo "Type-checking all 15 Quint formal specifications..."
 	@for spec in $(QUINT_SPECS); do \
 		echo "  typecheck $$spec"; \
 		$(QUINT) typecheck "$$spec" || exit 1; \
 	done
-	@echo "All 8 Quint specifications type-checked successfully"
+	@echo "All 15 Quint specifications type-checked successfully"
 
 # Run simulation on approval hierarchy (quick check)
 quint-run:
@@ -378,34 +385,61 @@ quint-run:
 		--max-steps=50 \
 		--verbosity=1
 
-# Run invariant simulations across all 8 Quint specifications
+# Run invariant simulations across all 15 Quint specifications
 quint-run-all:
-	@echo "Running all 8 Quint formal simulations (samples=$(QUINT_SAMPLES), steps=$(QUINT_STEPS))..."
-	@echo "=== [1/8] Tokenization: Approval Hierarchy ===" && \
+	@echo "Running all 15 Quint formal simulations (samples=$(QUINT_SAMPLES), steps=$(QUINT_STEPS))..."
+	@echo "=== [1/15] Tokenization: Approval Hierarchy ===" && \
 	$(QUINT) run specs/quint/tokenization/approval_hierarchy.qnt \
 		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "=== [2/8] Tokenization: Amount Limits ===" && \
+	@echo "=== [2/15] Tokenization: Amount Limits ===" && \
 	$(QUINT) run specs/quint/tokenization/amount_limits.qnt \
 		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "=== [3/8] Tokenization: Replay Protection ===" && \
+	@echo "=== [3/15] Tokenization: Replay Protection ===" && \
 	$(QUINT) run specs/quint/tokenization/replay_protection.qnt \
 		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "=== [4/8] Tokenization: Supply & Escrow Conservation ===" && \
+	@echo "=== [4/15] Tokenization: Supply & Escrow Conservation ===" && \
 	$(QUINT) run specs/quint/tokenization/supply_and_escrow_conservation.qnt \
 		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "=== [5/8] GAMM: Balancer AMM Invariants ===" && \
+	@echo "=== [5/15] Tokenization Primitive: Range Algebra ===" && \
+	$(QUINT) run specs/quint/tokenization/primitives/range_algebra.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [6/15] Tokenization Primitive: Balance Matrix ===" && \
+	$(QUINT) run specs/quint/tokenization/primitives/balance_matrix.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [7/15] Tokenization Primitive: Approval Engine ===" && \
+	$(QUINT) run specs/quint/tokenization/primitives/approval_engine.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [8/15] Tokenization Primitive: Tracker Ledger ===" && \
+	$(QUINT) run specs/quint/tokenization/primitives/tracker_ledger.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [9/15] Tokenization Primitive: Permission Lattice ===" && \
+	$(QUINT) run specs/quint/tokenization/primitives/permission_lattice.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [10/15] Tokenization Primitive: Escrow Bridge ===" && \
+	$(QUINT) run specs/quint/tokenization/primitives/escrow_bridge.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [11/15] Tokenization Composed: All 6 Primitives ===" && \
+	$(QUINT) run specs/quint/tokenization/primitives/composed_tokenization.qnt \
+		--invariant=inv_composed_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [12/15] GAMM: Balancer AMM Invariants ===" && \
 	$(QUINT) run specs/quint/gamm/balancer_amm_invariants.qnt \
 		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "=== [6/8] IBC Rate Limit: Rate Limit Accounting ===" && \
+	@echo "=== [13/15] IBC Rate Limit: Rate Limit Accounting ===" && \
 	$(QUINT) run specs/quint/ibc_rate_limit/rate_limit_accounting.qnt \
 		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "=== [7/8] Manager Splitter: Role Delegation ===" && \
+	@echo "=== [14/15] Manager Splitter: Role Delegation ===" && \
 	$(QUINT) run specs/quint/managersplitter/role_delegation.qnt \
 		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "=== [8/8] EVM: Precompile Atomicity & PreciseBank Parity ===" && \
+	@echo "=== [15/15] EVM: Precompile Atomicity & PreciseBank Parity ===" && \
 	$(QUINT) run specs/quint/evm/precompile_atomicity.qnt \
 		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
-	@echo "All 8 Quint simulations passed with 0 invariant violations"
+	@echo "All 15 Quint simulations passed with 0 invariant violations"
+
+# Replay Quint ITF traces step-by-step against real Go x/tokenization & x/bank keepers
+# Set QUINT_LIVE=1 to also generate fresh random traces on the fly.
+quint-conformance:
+	@echo "Running Go <-> Quint ITF trace conformance bridge..."
+	@GOTOOLCHAIN=auto go test -tags=test -v -count=1 ./testing/quint_conformance/...
 
 # Full verification (requires JDK 17+)
 quint-verify:
