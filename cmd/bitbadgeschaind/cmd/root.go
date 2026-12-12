@@ -21,7 +21,6 @@ import (
 	txsigning "github.com/cosmos/cosmos-sdk/x/tx/signing"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 
-	evmhd "github.com/cosmos/evm/crypto/hd"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
@@ -59,8 +58,8 @@ func NewRootCmd() *cobra.Command {
 	}
 	// Apply keyring options to the initial client context BEFORE creating root command
 	// This ensures keyring options are available when keys.Commands() is called in initRootCmd
-	// Use Cosmos EVM's keyring option directly
-	clientCtx = clientCtx.WithKeyringOptions(evmhd.EthSecp256k1Option())
+	// Supports eth_secp256k1, secp256k1, and ml_dsa_65 account keys.
+	clientCtx = clientCtx.WithKeyringOptions(BitBadgesKeyringOption())
 
 	var rootCmd *cobra.Command
 	rootCmd = &cobra.Command{
@@ -103,10 +102,9 @@ func NewRootCmd() *cobra.Command {
 				return err
 			}
 
-			// Apply keyring options to support eth_secp256k1
+			// Apply keyring options to support eth_secp256k1, secp256k1, and ml_dsa_65
 			// This must be done after ReadFromClientConfig to ensure they're not overwritten
-			// Use Cosmos EVM's keyring option directly
-			clientCtx = clientCtx.WithKeyringOptions(evmhd.EthSecp256k1Option())
+			clientCtx = clientCtx.WithKeyringOptions(BitBadgesKeyringOption())
 
 			if err := client.SetCmdClientContextHandler(clientCtx, cmd); err != nil {
 				return err
@@ -229,8 +227,8 @@ func ProvideClientContext(
 		WithInput(os.Stdin).
 		WithAccountRetriever(types.AccountRetriever{}).
 		WithHomeDir(app.DefaultNodeHome).
-		WithViper(app.Name).                           // env variable prefix
-		WithKeyringOptions(evmhd.EthSecp256k1Option()) // Set keyring options BEFORE ReadFromClientConfig
+		WithViper(app.Name).                         // env variable prefix
+		WithKeyringOptions(BitBadgesKeyringOption()) // Set keyring options BEFORE ReadFromClientConfig
 
 	// Read the config again to overwrite the default values with the values from the config file
 	// Note: ReadFromClientConfig should preserve keyring options

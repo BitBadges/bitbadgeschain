@@ -1,0 +1,859 @@
+package app
+
+import (
+	"math"
+	"strings"
+	"testing"
+	"time"
+
+	sdkmath "cosmossdk.io/math"
+	abci "github.com/cometbft/cometbft/abci/types"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	"github.com/cosmos/cosmos-sdk/codec"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
+	"github.com/cosmos/cosmos-sdk/crypto/hd"
+	"github.com/cosmos/cosmos-sdk/crypto/keyring"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
+	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
+	multisigtypes "github.com/cosmos/cosmos-sdk/crypto/types/multisig"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	signingtypes "github.com/cosmos/cosmos-sdk/types/tx/signing"
+	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	evmante "github.com/cosmos/evm/ante"
+	evmcryptocodec "github.com/cosmos/evm/crypto/codec"
+	"github.com/cosmos/evm/crypto/ethsecp256k1"
+	evmhd "github.com/cosmos/evm/crypto/hd"
+	ethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"github.com/stretchr/testify/require"
+
+	appparams "github.com/bitbadges/bitbadgeschain/app/params"
+	bitbadgesclient "github.com/bitbadges/bitbadgeschain/client"
+	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
+)
+
+// ============================================================================
+// Unit tests for BitBadgesSigVerificationGasConsumer
+// ============================================================================
+
+func TestBitBadgesSigVerificationGasConsumer_MlDsa65(t *testing.T) {
+	priv, err := mldsa65.GenPrivKey()
+	require.NoError(t, err)
+	pub := priv.PubKey()
+
+	sig := signingtypes.SignatureV2{
+		PubKey: pub,
+		Data: &signingtypes.SingleSignatureData{
+			SignMode: signingtypes.SignMode_SIGN_MODE_DIRECT,
+		},
+	}
+
+	t.Run("configured_default_cost", func(t *testing.T) {
+		meter := storetypes.NewInfiniteGasMeter()
+		params := authtypes.DefaultParams()
+
+		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
+		require.NoError(t, err)
+		require.Equal(t, authtypes.DefaultSigVerifyCostMlDsa65, meter.GasConsumed())
+	})
+
+	t.Run("custom_nonzero_param_cost", func(t *testing.T) {
+		meter := storetypes.NewInfiniteGasMeter()
+		params := authtypes.DefaultParams()
+		params.SigVerifyCostMlDsa65 = 1234
+
+		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
+		require.NoError(t, err)
+		require.Equal(t, uint64(1234), meter.GasConsumed())
+	})
+
+	t.Run("zero_param_falls_back_to_default_cost", func(t *testing.T) {
+		// Pre-upgrade chains whose x/auth params predate SigVerifyCostMlDsa65
+		// have SigVerifyCostMlDsa65 == 0 in store; we must never charge 0 gas.
+		meter := storetypes.NewInfiniteGasMeter()
+		params := authtypes.DefaultParams()
+		params.SigVerifyCostMlDsa65 = 0
+
+		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
+		require.NoError(t, err)
+		require.Equal(t, authtypes.DefaultSigVerifyCostMlDsa65, meter.GasConsumed())
+		require.NotZero(t, meter.GasConsumed())
+	})
+}
+
+func TestBitBadgesSigVerificationGasConsumer_Multisig(t *testing.T) {
+	mlPriv, err := mldsa65.GenPrivKey()
+	require.NoError(t, err)
+	ethPriv, err := ethsecp256k1.GenerateKey()
+	require.NoError(t, err)
+	secpPriv := secp256k1.GenPrivKey()
+
+	multiPK := kmultisig.NewLegacyAminoPubKey(2, []cryptotypes.PubKey{
+		mlPriv.PubKey(),
+		ethPriv.PubKey(),
+		secpPriv.PubKey(),
+	})
+
+	t.Run("mldsa65_plus_ethsecp256k1_exact_sum", func(t *testing.T) {
+		params := authtypes.DefaultParams()
+		params.SigVerifyCostMlDsa65 = 900
+
+		bitArray := cryptotypes.NewCompactBitArray(3)
+		bitArray.SetIndex(0, true)  // mldsa65 -> 900
+		bitArray.SetIndex(1, true)  // eth_secp256k1 -> 21000
+		bitArray.SetIndex(2, false) // secp256k1 -> not signed
+
+		sig := signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data: &signingtypes.MultiSignatureData{
+				BitArray: bitArray,
+				Signatures: []signingtypes.SignatureData{
+					&signingtypes.SingleSignatureData{SignMode: signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON},
+					&signingtypes.SingleSignatureData{SignMode: signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON},
+				},
+			},
+		}
+
+		meter := storetypes.NewInfiniteGasMeter()
+		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
+		require.NoError(t, err)
+		require.Equal(t, uint64(900)+evmante.Secp256k1VerifyCost, meter.GasConsumed())
+	})
+
+	t.Run("all_three_subkeys_with_zero_mldsa65_param_fallback", func(t *testing.T) {
+		params := authtypes.DefaultParams()
+		params.SigVerifyCostMlDsa65 = 0
+
+		bitArray := cryptotypes.NewCompactBitArray(3)
+		bitArray.SetIndex(0, true) // mldsa65 -> DefaultSigVerifyCostMlDsa65 (750)
+		bitArray.SetIndex(1, true) // eth_secp256k1 -> 21000
+		bitArray.SetIndex(2, true) // secp256k1 -> 1000
+
+		sig := signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data: &signingtypes.MultiSignatureData{
+				BitArray: bitArray,
+				Signatures: []signingtypes.SignatureData{
+					&signingtypes.SingleSignatureData{SignMode: signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON},
+					&signingtypes.SingleSignatureData{SignMode: signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON},
+					&signingtypes.SingleSignatureData{SignMode: signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON},
+				},
+			},
+		}
+
+		meter := storetypes.NewInfiniteGasMeter()
+		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
+		require.NoError(t, err)
+		expected := authtypes.DefaultSigVerifyCostMlDsa65 + evmante.Secp256k1VerifyCost + params.SigVerifyCostSecp256k1
+		require.Equal(t, expected, meter.GasConsumed())
+	})
+
+	t.Run("rejects_malformed_multisig_inputs_without_panic", func(t *testing.T) {
+		params := authtypes.DefaultParams()
+
+		// Non-multisig SignatureData
+		err := BitBadgesSigVerificationGasConsumer(storetypes.NewInfiniteGasMeter(), signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data:   &signingtypes.SingleSignatureData{},
+		}, params)
+		require.Error(t, err)
+
+		// Nil BitArray
+		err = BitBadgesSigVerificationGasConsumer(storetypes.NewInfiniteGasMeter(), signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data:   &signingtypes.MultiSignatureData{BitArray: nil},
+		}, params)
+		require.Error(t, err)
+
+		// Wrong BitArray size
+		badBits := cryptotypes.NewCompactBitArray(5)
+		badBits.SetIndex(0, true)
+		err = BitBadgesSigVerificationGasConsumer(storetypes.NewInfiniteGasMeter(), signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data:   &signingtypes.MultiSignatureData{BitArray: badBits},
+		}, params)
+		require.ErrorContains(t, err, "bit array size is incorrect")
+
+		// More set bits than signatures
+		shortBits := cryptotypes.NewCompactBitArray(3)
+		shortBits.SetIndex(0, true)
+		shortBits.SetIndex(1, true)
+		err = BitBadgesSigVerificationGasConsumer(storetypes.NewInfiniteGasMeter(), signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data: &signingtypes.MultiSignatureData{
+				BitArray:   shortBits,
+				Signatures: []signingtypes.SignatureData{&signingtypes.SingleSignatureData{}},
+			},
+		}, params)
+		require.ErrorContains(t, err, "signature size is incorrect")
+	})
+}
+
+func TestBitBadgesSigVerificationGasConsumer_DelegatedKeyTypes(t *testing.T) {
+	params := authtypes.DefaultParams()
+
+	t.Run("eth_secp256k1_unchanged", func(t *testing.T) {
+		ethPriv, err := ethsecp256k1.GenerateKey()
+		require.NoError(t, err)
+		meter := storetypes.NewInfiniteGasMeter()
+		err = BitBadgesSigVerificationGasConsumer(meter, signingtypes.SignatureV2{PubKey: ethPriv.PubKey()}, params)
+		require.NoError(t, err)
+		require.Equal(t, evmante.Secp256k1VerifyCost, meter.GasConsumed())
+	})
+
+	t.Run("secp256k1_unchanged", func(t *testing.T) {
+		secpPriv := secp256k1.GenPrivKey()
+		meter := storetypes.NewInfiniteGasMeter()
+		err := BitBadgesSigVerificationGasConsumer(meter, signingtypes.SignatureV2{PubKey: secpPriv.PubKey()}, params)
+		require.NoError(t, err)
+		require.Equal(t, params.SigVerifyCostSecp256k1, meter.GasConsumed())
+	})
+
+	t.Run("ed25519_rejected_after_consuming_gas", func(t *testing.T) {
+		edPriv := ed25519.GenPrivKey()
+		meter := storetypes.NewInfiniteGasMeter()
+		err := BitBadgesSigVerificationGasConsumer(meter, signingtypes.SignatureV2{PubKey: edPriv.PubKey()}, params)
+		require.ErrorIs(t, err, sdkerrors.ErrInvalidPubKey)
+		require.Equal(t, params.SigVerifyCostED25519, meter.GasConsumed())
+	})
+
+	t.Run("nil_pubkey_rejected", func(t *testing.T) {
+		meter := storetypes.NewInfiniteGasMeter()
+		err := BitBadgesSigVerificationGasConsumer(meter, signingtypes.SignatureV2{PubKey: nil}, params)
+		require.ErrorIs(t, err, sdkerrors.ErrInvalidPubKey)
+	})
+}
+
+// ============================================================================
+// End-to-End Chain Execution Tests (AnteHandler + FinalizeBlock + Commit)
+// ============================================================================
+
+func newTestKeyring(t *testing.T) keyring.Keyring {
+	t.Helper()
+	registry := codectypes.NewInterfaceRegistry()
+	cryptocodec.RegisterInterfaces(registry)
+	evmcryptocodec.RegisterInterfaces(registry)
+	cdc := codec.NewProtoCodec(registry)
+	return keyring.NewInMemory(cdc, bitbadgesclient.BitBadgesKeyringOption())
+}
+
+func fundCosmosAccount(t *testing.T, bbApp *App, ctx sdk.Context, addr sdk.AccAddress, amount int64) {
+	t.Helper()
+	funds := sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(amount)))
+	require.NoError(t, bbApp.BankKeeper.MintCoins(ctx, "mint", funds))
+	require.NoError(t, bbApp.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", addr, funds))
+}
+
+func buildAndSignDirectTxWithKeyring(
+	t *testing.T,
+	bbApp *App,
+	ctx sdk.Context,
+	kr keyring.Keyring,
+	signerAddr sdk.AccAddress,
+	pub cryptotypes.PubKey,
+	chainID string,
+	accNum, seq uint64,
+	gasLimit uint64,
+	feeAmt int64,
+	msgs ...sdk.Msg,
+) (sdk.Tx, []byte) {
+	t.Helper()
+
+	builder := bbApp.txConfig.NewTxBuilder()
+	require.NoError(t, builder.SetMsgs(msgs...))
+	builder.SetGasLimit(gasLimit)
+	builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(feeAmt))))
+
+	sigV2 := signingtypes.SignatureV2{
+		PubKey: pub,
+		Data: &signingtypes.SingleSignatureData{
+			SignMode: signingtypes.SignMode_SIGN_MODE_DIRECT,
+		},
+		Sequence: seq,
+	}
+	require.NoError(t, builder.SetSignatures(sigV2))
+
+	signerData := authsigning.SignerData{
+		Address:       signerAddr.String(),
+		ChainID:       chainID,
+		AccountNumber: accNum,
+		Sequence:      seq,
+		PubKey:        pub,
+	}
+	signBytes, err := authsigning.GetSignBytesAdapter(
+		ctx,
+		bbApp.txConfig.SignModeHandler(),
+		signingtypes.SignMode_SIGN_MODE_DIRECT,
+		signerData,
+		builder.GetTx(),
+	)
+	require.NoError(t, err)
+
+	sigBytes, _, err := kr.SignByAddress(signerAddr, signBytes, signingtypes.SignMode_SIGN_MODE_DIRECT)
+	require.NoError(t, err)
+
+	sigV2.Data = &signingtypes.SingleSignatureData{
+		SignMode:  signingtypes.SignMode_SIGN_MODE_DIRECT,
+		Signature: sigBytes,
+	}
+	require.NoError(t, builder.SetSignatures(sigV2))
+
+	tx := builder.GetTx()
+	raw, err := bbApp.txConfig.TxEncoder()(tx)
+	require.NoError(t, err)
+	return tx, raw
+}
+
+func deliverCosmosBlock(t *testing.T, bbApp *App, height int64, blockTime time.Time, txBytes ...[]byte) []*abci.ExecTxResult {
+	t.Helper()
+	res, err := bbApp.FinalizeBlock(&abci.RequestFinalizeBlock{
+		Height: height,
+		Time:   blockTime,
+		Txs:    txBytes,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.TxResults, len(txBytes))
+	_, err = bbApp.Commit()
+	require.NoError(t, err)
+	return res.TxResults
+}
+
+func TestMLDSA65AccountEndToEnd(t *testing.T) {
+	bbApp := Setup(false)
+	blockTime := time.Unix(1_700_000_000, 0).UTC()
+	ctx := bbApp.NewContext(false)
+
+	kr := newTestKeyring(t)
+
+	// 1. Generate ML-DSA-65 key via BitBadgesKeyringOption() and verify bb1... address
+	rec, _, err := kr.NewMnemonic(
+		"pq-alice",
+		keyring.English,
+		hd.CreateHDPath(sdk.GetConfig().GetCoinType(), 0, 0).String(),
+		"",
+		hd.MlDsa65,
+	)
+	require.NoError(t, err)
+
+	aliceAddr, err := rec.GetAddress()
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(aliceAddr.String(), AccountAddressPrefix+"1"),
+		"expected %s1... bech32 address, got %s", AccountAddressPrefix, aliceAddr.String())
+
+	alicePub, err := rec.GetPubKey()
+	require.NoError(t, err)
+	require.IsType(t, &mldsa65.PubKey{}, alicePub)
+
+	// Recipient (also ML-DSA-65 to verify ML-DSA-65 -> ML-DSA-65 transfers)
+	bobRec, _, err := kr.NewMnemonic(
+		"pq-bob",
+		keyring.English,
+		hd.CreateHDPath(sdk.GetConfig().GetCoinType(), 0, 1).String(),
+		"",
+		hd.MlDsa65,
+	)
+	require.NoError(t, err)
+	bobAddr, err := bobRec.GetAddress()
+	require.NoError(t, err)
+
+	// Fund Alice with ubadge (9-decimal native denom)
+	const initialFunding = int64(5_000_000_000_000)
+	fundCosmosAccount(t, bbApp, ctx, aliceAddr, initialFunding)
+
+	aliceAcc := bbApp.AccountKeeper.GetAccount(ctx, aliceAddr)
+	require.NotNil(t, aliceAcc)
+	require.Nil(t, aliceAcc.GetPubKey(), "freshly funded account should have nil pubkey before first tx")
+
+	// 2. Execute x/bank MsgSend signed by ML-DSA-65 through FULL AnteHandler + FinalizeBlock
+	const sendAmount = int64(123_456_789)
+	const gasLimit = uint64(400_000)
+	const feeAmount = int64(10 * 400_000)
+
+	sendMsg := banktypes.NewMsgSend(
+		aliceAddr,
+		bobAddr,
+		sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(sendAmount))),
+	)
+	_, sendTxBytes := buildAndSignDirectTxWithKeyring(
+		t, bbApp, ctx, kr, aliceAddr, alicePub,
+		bbApp.ChainID(), aliceAcc.GetAccountNumber(), aliceAcc.GetSequence(),
+		gasLimit, feeAmount, sendMsg,
+	)
+
+	res := deliverCosmosBlock(t, bbApp, 1, blockTime, sendTxBytes)
+	require.Equal(t, uint32(0), res[0].Code, "ML-DSA-65 bank MsgSend failed: %s", res[0].Log)
+
+	// Verify state mutations: balances, persisted ML-DSA-65 pubkey, incremented sequence
+	postBlock1Ctx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
+	bobBal := bbApp.BankKeeper.GetBalance(postBlock1Ctx, bobAddr, appparams.BaseCoinUnit)
+	require.Equal(t, sdkmath.NewInt(sendAmount), bobBal.Amount)
+
+	aliceAccAfter1 := bbApp.AccountKeeper.GetAccount(postBlock1Ctx, aliceAddr)
+	require.NotNil(t, aliceAccAfter1)
+	require.IsType(t, &mldsa65.PubKey{}, aliceAccAfter1.GetPubKey(), "SetPubKeyDecorator must persist *mldsa65.PubKey")
+	require.True(t, alicePub.Equals(aliceAccAfter1.GetPubKey()))
+	require.Equal(t, uint64(1), aliceAccAfter1.GetSequence())
+
+	// 3. Execute x/tokenization MsgUniversalUpdateCollection (create collection #1)
+	createCollMsg := &tokenizationtypes.MsgUniversalUpdateCollection{
+		Creator:             aliceAddr.String(),
+		CollectionId:        sdkmath.ZeroUint(),
+		UpdateValidTokenIds: true,
+		ValidTokenIds: []*tokenizationtypes.UintRange{
+			{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(10)},
+		},
+		UpdateManager:               true,
+		Manager:                     aliceAddr.String(),
+		UpdateCollectionPermissions: true,
+		CollectionPermissions:       &tokenizationtypes.CollectionPermissions{},
+		UpdateCollectionMetadata:    true,
+		CollectionMetadata:          &tokenizationtypes.CollectionMetadata{Uri: "ipfs://mldsa65-test"},
+		UpdateCustomData:            true,
+		CustomData:                  "mldsa65-collection",
+		DefaultBalances: &tokenizationtypes.UserBalanceStore{
+			Balances:                                  []*tokenizationtypes.Balance{},
+			AutoApproveSelfInitiatedOutgoingTransfers: true,
+			AutoApproveSelfInitiatedIncomingTransfers: true,
+			AutoApproveAllIncomingTransfers:           true,
+		},
+		UpdateCollectionApprovals: true,
+		CollectionApprovals: []*tokenizationtypes.CollectionApproval{
+			{
+				ApprovalId:        "mint-all",
+				FromListId:        tokenizationtypes.MintAddress,
+				ToListId:          "All",
+				InitiatedByListId: aliceAddr.String(),
+				TransferTimes:     []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}},
+				TokenIds:          []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(10)}},
+				OwnershipTimes:    []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}},
+				ApprovalCriteria: &tokenizationtypes.ApprovalCriteria{
+					OverridesFromOutgoingApprovals: true,
+					OverridesToIncomingApprovals:   true,
+				},
+			},
+		},
+	}
+
+	const tokGasLimit = uint64(1_000_000)
+	const tokFeeAmount = int64(10 * 1_000_000)
+	_, createCollTxBytes := buildAndSignDirectTxWithKeyring(
+		t, bbApp, postBlock1Ctx, kr, aliceAddr, alicePub,
+		bbApp.ChainID(), aliceAccAfter1.GetAccountNumber(), aliceAccAfter1.GetSequence(),
+		tokGasLimit, tokFeeAmount, createCollMsg,
+	)
+
+	res2 := deliverCosmosBlock(t, bbApp, 2, blockTime.Add(5*time.Second), createCollTxBytes)
+	require.Equal(t, uint32(0), res2[0].Code, "ML-DSA-65 MsgUniversalUpdateCollection failed: %s", res2[0].Log)
+
+	postBlock2Ctx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 2, Time: blockTime.Add(5 * time.Second)})
+	collResp, err := bbApp.TokenizationKeeper.GetCollection(postBlock2Ctx, &tokenizationtypes.QueryGetCollectionRequest{
+		CollectionId: "1",
+	})
+	require.NoError(t, err)
+	require.Equal(t, aliceAddr.String(), collResp.Collection.Manager)
+	require.Equal(t, "mldsa65-collection", collResp.Collection.CustomData)
+
+	aliceAccAfter2 := bbApp.AccountKeeper.GetAccount(postBlock2Ctx, aliceAddr)
+	require.Equal(t, uint64(2), aliceAccAfter2.GetSequence())
+
+	// 4. Execute x/tokenization MsgTransferTokens (mint token #1 from Mint -> Bob)
+	transferMsg := &tokenizationtypes.MsgTransferTokens{
+		Creator:      aliceAddr.String(),
+		CollectionId: sdkmath.NewUint(1),
+		Transfers: []*tokenizationtypes.Transfer{
+			{
+				From:        tokenizationtypes.MintAddress,
+				ToAddresses: []string{bobAddr.String()},
+				Balances: []*tokenizationtypes.Balance{
+					{
+						Amount:         sdkmath.NewUint(5),
+						TokenIds:       []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}},
+						OwnershipTimes: []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}},
+					},
+				},
+				PrioritizedApprovals: []*tokenizationtypes.ApprovalIdentifierDetails{
+					{
+						ApprovalId:    "mint-all",
+						ApprovalLevel: "collection",
+					},
+				},
+			},
+		},
+	}
+
+	_, transferTxBytes := buildAndSignDirectTxWithKeyring(
+		t, bbApp, postBlock2Ctx, kr, aliceAddr, alicePub,
+		bbApp.ChainID(), aliceAccAfter2.GetAccountNumber(), aliceAccAfter2.GetSequence(),
+		tokGasLimit, tokFeeAmount, transferMsg,
+	)
+
+	res3 := deliverCosmosBlock(t, bbApp, 3, blockTime.Add(10*time.Second), transferTxBytes)
+	require.Equal(t, uint32(0), res3[0].Code, "ML-DSA-65 MsgTransferTokens failed: %s", res3[0].Log)
+
+	postBlock3Ctx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 3, Time: blockTime.Add(10 * time.Second)})
+	balResp, err := bbApp.TokenizationKeeper.GetBalance(postBlock3Ctx, &tokenizationtypes.QueryGetBalanceRequest{
+		CollectionId: "1",
+		Address:      bobAddr.String(),
+	})
+	require.NoError(t, err)
+	require.Len(t, balResp.Balance.Balances, 1)
+	require.Equal(t, sdkmath.NewUint(5), balResp.Balance.Balances[0].Amount)
+}
+
+func TestMLDSA65SignatureRejection(t *testing.T) {
+	bbApp := Setup(false)
+	blockTime := time.Unix(1_700_000_000, 0).UTC()
+	ctx := bbApp.NewContextLegacy(false, cmtproto.Header{Height: 1, Time: blockTime, ChainID: bbApp.ChainID()})
+
+	kr := newTestKeyring(t)
+
+	aliceRec, _, err := kr.NewMnemonic("alice", keyring.English, hd.CreateHDPath(sdk.GetConfig().GetCoinType(), 0, 0).String(), "", hd.MlDsa65)
+	require.NoError(t, err)
+	aliceAddr, err := aliceRec.GetAddress()
+	require.NoError(t, err)
+	alicePub, err := aliceRec.GetPubKey()
+	require.NoError(t, err)
+
+	attackerRec, _, err := kr.NewMnemonic("attacker", keyring.English, hd.CreateHDPath(sdk.GetConfig().GetCoinType(), 0, 1).String(), "", hd.MlDsa65)
+	require.NoError(t, err)
+	attackerAddr, err := attackerRec.GetAddress()
+	require.NoError(t, err)
+
+	recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	fundCosmosAccount(t, bbApp, ctx, aliceAddr, 5_000_000_000_000)
+
+	acc := bbApp.AccountKeeper.GetAccount(ctx, aliceAddr)
+	require.NotNil(t, acc)
+
+	const gasLimit = uint64(400_000)
+	const feeAmount = int64(10 * 400_000)
+	sendMsg := banktypes.NewMsgSend(
+		aliceAddr,
+		recipientAddr,
+		sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(1_000))),
+	)
+
+	t.Run("tampered_payload_rejected", func(t *testing.T) {
+		tamperCtx, _ := ctx.CacheContext()
+		signedTx, _ := buildAndSignDirectTxWithKeyring(
+			t, bbApp, tamperCtx, kr, aliceAddr, alicePub,
+			tamperCtx.ChainID(), acc.GetAccountNumber(), acc.GetSequence(),
+			gasLimit, feeAmount, sendMsg,
+		)
+
+		wrapped, err := bbApp.txConfig.WrapTxBuilder(signedTx)
+		require.NoError(t, err)
+		wrapped.SetMemo("tampered-after-signing")
+
+		_, err = bbApp.AnteHandler()(tamperCtx, wrapped.GetTx(), false)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "signature verification failed")
+	})
+
+	t.Run("tampered_signature_bytes_rejected", func(t *testing.T) {
+		tamperCtx, _ := ctx.CacheContext()
+		signedTx, _ := buildAndSignDirectTxWithKeyring(
+			t, bbApp, tamperCtx, kr, aliceAddr, alicePub,
+			tamperCtx.ChainID(), acc.GetAccountNumber(), acc.GetSequence(),
+			gasLimit, feeAmount, sendMsg,
+		)
+
+		sigs, err := signedTx.(authsigning.SigVerifiableTx).GetSignaturesV2()
+		require.NoError(t, err)
+		single := sigs[0].Data.(*signingtypes.SingleSignatureData)
+		corrupted := append([]byte(nil), single.Signature...)
+		corrupted[0] ^= 0xff
+		sigs[0].Data = &signingtypes.SingleSignatureData{
+			SignMode:  signingtypes.SignMode_SIGN_MODE_DIRECT,
+			Signature: corrupted,
+		}
+
+		wrapped, err := bbApp.txConfig.WrapTxBuilder(signedTx)
+		require.NoError(t, err)
+		require.NoError(t, wrapped.SetSignatures(sigs...))
+
+		_, err = bbApp.AnteHandler()(tamperCtx, wrapped.GetTx(), false)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "signature verification failed")
+	})
+
+	t.Run("wrong_mldsa65_key_signing_for_account_rejected", func(t *testing.T) {
+		wrongKeyCtx, _ := ctx.CacheContext()
+		builder := bbApp.txConfig.NewTxBuilder()
+		require.NoError(t, builder.SetMsgs(sendMsg))
+		builder.SetGasLimit(gasLimit)
+		builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(feeAmount))))
+
+		sigV2 := signingtypes.SignatureV2{
+			PubKey:   alicePub,
+			Data:     &signingtypes.SingleSignatureData{SignMode: signingtypes.SignMode_SIGN_MODE_DIRECT},
+			Sequence: acc.GetSequence(),
+		}
+		require.NoError(t, builder.SetSignatures(sigV2))
+
+		signerData := authsigning.SignerData{
+			Address:       aliceAddr.String(),
+			ChainID:       wrongKeyCtx.ChainID(),
+			AccountNumber: acc.GetAccountNumber(),
+			Sequence:      acc.GetSequence(),
+			PubKey:        alicePub,
+		}
+		signBytes, err := authsigning.GetSignBytesAdapter(
+			wrongKeyCtx,
+			bbApp.txConfig.SignModeHandler(),
+			signingtypes.SignMode_SIGN_MODE_DIRECT,
+			signerData,
+			builder.GetTx(),
+		)
+		require.NoError(t, err)
+
+		// Sign with attacker's ML-DSA-65 private key while presenting Alice's pubkey
+		attackerSig, _, err := kr.SignByAddress(attackerAddr, signBytes, signingtypes.SignMode_SIGN_MODE_DIRECT)
+		require.NoError(t, err)
+		sigV2.Data = &signingtypes.SingleSignatureData{
+			SignMode:  signingtypes.SignMode_SIGN_MODE_DIRECT,
+			Signature: attackerSig,
+		}
+		require.NoError(t, builder.SetSignatures(sigV2))
+
+		_, err = bbApp.AnteHandler()(wrongKeyCtx, builder.GetTx(), false)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "signature verification failed")
+	})
+
+	t.Run("ecdsa_eip712_style_signature_rejected_for_mldsa65_account", func(t *testing.T) {
+		eipCtx, _ := ctx.CacheContext()
+		builder := bbApp.txConfig.NewTxBuilder()
+		require.NoError(t, builder.SetMsgs(sendMsg))
+		builder.SetGasLimit(gasLimit)
+		builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(feeAmount))))
+
+		// Produce a 65-byte ECDSA signature and attach it to Alice's ML-DSA-65 key
+		ethPriv, err := ethsecp256k1.GenerateKey()
+		require.NoError(t, err)
+		fakeHash := ethcrypto.Keccak256([]byte("eip712-payload"))
+		ecdsaSig, err := ethPriv.Sign(fakeHash)
+		require.NoError(t, err)
+		ecdsaSig[ethcrypto.RecoveryIDOffset] += 27
+
+		sigV2 := signingtypes.SignatureV2{
+			PubKey: alicePub,
+			Data: &signingtypes.SingleSignatureData{
+				SignMode:  signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON,
+				Signature: ecdsaSig,
+			},
+			Sequence: acc.GetSequence(),
+		}
+		require.NoError(t, builder.SetSignatures(sigV2))
+
+		_, err = bbApp.AnteHandler()(eipCtx, builder.GetTx(), false)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "signature verification failed")
+	})
+
+	t.Run("zero_mldsa65_gas_param_in_store_still_charges_default_cost", func(t *testing.T) {
+		runAnteWithMlDsaCost := func(cost uint64) uint64 {
+			c, _ := ctx.CacheContext()
+			params := bbApp.AccountKeeper.GetParams(c)
+			params.SigVerifyCostMlDsa65 = cost
+			require.NoError(t, bbApp.AccountKeeper.Params.Set(c, params))
+
+			signedTx, _ := buildAndSignDirectTxWithKeyring(
+				t, bbApp, c, kr, aliceAddr, alicePub,
+				c.ChainID(), acc.GetAccountNumber(), acc.GetSequence(),
+				gasLimit, feeAmount, sendMsg,
+			)
+			resCtx, err := bbApp.AnteHandler()(c, signedTx, false)
+			require.NoError(t, err)
+			return resCtx.GasMeter().GasConsumed()
+		}
+
+		gasAtZero := runAnteWithMlDsaCost(0)
+		gasAtDefault := runAnteWithMlDsaCost(authtypes.DefaultSigVerifyCostMlDsa65)
+		// 750 and 1750 both encode as 2-byte protobuf varints, so their KVStore
+		// Params read cost is identical and the delta is purely the sig-verify cost.
+		gasAtPlus1000 := runAnteWithMlDsaCost(authtypes.DefaultSigVerifyCostMlDsa65 + 1000)
+
+		require.Equal(t, uint64(1000), gasAtPlus1000-gasAtDefault,
+			"raising SigVerifyCostMlDsa65 by 1000 must raise ante gas by exactly 1000")
+
+		// Proto3 omits SigVerifyCostMlDsa65==0 (3 bytes shorter per Params read,
+		// i.e. ~27 gas across ante reads). Without the fallback to
+		// DefaultSigVerifyCostMlDsa65 (750), gasAtDefault - gasAtZero would be >= 750.
+		require.GreaterOrEqual(t, gasAtDefault, gasAtZero)
+		require.Less(t, gasAtDefault-gasAtZero, authtypes.DefaultSigVerifyCostMlDsa65,
+			"zero stored SigVerifyCostMlDsa65 must still charge DefaultSigVerifyCostMlDsa65 (%d), not 0 (delta was %d)",
+			authtypes.DefaultSigVerifyCostMlDsa65, gasAtDefault-gasAtZero)
+	})
+
+	t.Run("tampered_tx_in_finalize_block_leaves_state_unchanged", func(t *testing.T) {
+		signedTx, _ := buildAndSignDirectTxWithKeyring(
+			t, bbApp, ctx, kr, aliceAddr, alicePub,
+			bbApp.ChainID(), acc.GetAccountNumber(), acc.GetSequence(),
+			gasLimit, feeAmount, sendMsg,
+		)
+		wrapped, err := bbApp.txConfig.WrapTxBuilder(signedTx)
+		require.NoError(t, err)
+		wrapped.SetMemo("bad-block-tx")
+		badRaw, err := bbApp.txConfig.TxEncoder()(wrapped.GetTx())
+		require.NoError(t, err)
+
+		res := deliverCosmosBlock(t, bbApp, 1, blockTime, badRaw)
+		require.NotEqual(t, uint32(0), res[0].Code, "tampered ML-DSA-65 tx must fail FinalizeBlock")
+		require.Contains(t, res[0].Log, "signature verification failed")
+
+		afterCtx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
+		require.True(t, bbApp.BankKeeper.GetBalance(afterCtx, recipientAddr, appparams.BaseCoinUnit).Amount.IsZero(),
+			"failed ML-DSA-65 tx must not mutate recipient balance")
+	})
+}
+
+func TestMLDSA65HybridMultisigEndToEnd(t *testing.T) {
+	bbApp := Setup(false)
+	blockTime := time.Unix(1_700_000_000, 0).UTC()
+	ctx := bbApp.NewContext(false)
+
+	mlPriv, err := mldsa65.GenPrivKey()
+	require.NoError(t, err)
+	secpPriv := secp256k1.GenPrivKey()
+
+	multiPK := kmultisig.NewLegacyAminoPubKey(2, []cryptotypes.PubKey{
+		mlPriv.PubKey(),
+		secpPriv.PubKey(),
+	})
+	multiAddr := sdk.AccAddress(multiPK.Address())
+	recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+
+	fundCosmosAccount(t, bbApp, ctx, multiAddr, 5_000_000_000_000)
+	acc := bbApp.AccountKeeper.GetAccount(ctx, multiAddr)
+	require.NotNil(t, acc)
+
+	const sendAmount = int64(55_000)
+	const gasLimit = uint64(500_000)
+	const feeAmount = int64(10 * 500_000)
+	sendMsg := banktypes.NewMsgSend(
+		multiAddr,
+		recipientAddr,
+		sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(sendAmount))),
+	)
+
+	builder := bbApp.txConfig.NewTxBuilder()
+	require.NoError(t, builder.SetMsgs(sendMsg))
+	builder.SetGasLimit(gasLimit)
+	builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(feeAmount))))
+
+	signMode := signingtypes.SignMode_SIGN_MODE_LEGACY_AMINO_JSON
+	placeholderSig := signingtypes.SignatureV2{
+		PubKey:   multiPK,
+		Data:     multisigtypes.NewMultisig(2),
+		Sequence: acc.GetSequence(),
+	}
+	require.NoError(t, builder.SetSignatures(placeholderSig))
+
+	signerData := authsigning.SignerData{
+		Address:       multiAddr.String(),
+		ChainID:       bbApp.ChainID(),
+		AccountNumber: acc.GetAccountNumber(),
+		Sequence:      acc.GetSequence(),
+		PubKey:        multiPK,
+	}
+	signBytes, err := authsigning.GetSignBytesAdapter(ctx, bbApp.txConfig.SignModeHandler(), signMode, signerData, builder.GetTx())
+	require.NoError(t, err)
+
+	mlSig, err := mlPriv.Sign(signBytes)
+	require.NoError(t, err)
+	secpSig, err := secpPriv.Sign(signBytes)
+	require.NoError(t, err)
+
+	multiSigData := multisigtypes.NewMultisig(2)
+	require.NoError(t, multisigtypes.AddSignatureV2(multiSigData, signingtypes.SignatureV2{
+		PubKey:   mlPriv.PubKey(),
+		Data:     &signingtypes.SingleSignatureData{SignMode: signMode, Signature: mlSig},
+		Sequence: acc.GetSequence(),
+	}, multiPK.GetPubKeys()))
+	require.NoError(t, multisigtypes.AddSignatureV2(multiSigData, signingtypes.SignatureV2{
+		PubKey:   secpPriv.PubKey(),
+		Data:     &signingtypes.SingleSignatureData{SignMode: signMode, Signature: secpSig},
+		Sequence: acc.GetSequence(),
+	}, multiPK.GetPubKeys()))
+
+	require.NoError(t, builder.SetSignatures(signingtypes.SignatureV2{
+		PubKey:   multiPK,
+		Data:     multiSigData,
+		Sequence: acc.GetSequence(),
+	}))
+
+	txBytes, err := bbApp.txConfig.TxEncoder()(builder.GetTx())
+	require.NoError(t, err)
+
+	res := deliverCosmosBlock(t, bbApp, 1, blockTime, txBytes)
+	require.Equal(t, uint32(0), res[0].Code, "ML-DSA-65 + secp256k1 hybrid multisig tx failed: %s", res[0].Log)
+
+	postCtx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
+	require.Equal(t, sdkmath.NewInt(sendAmount), bbApp.BankKeeper.GetBalance(postCtx, recipientAddr, appparams.BaseCoinUnit).Amount)
+}
+
+func TestExistingEthSecp256k1AndSecp256k1AccountsUnchanged(t *testing.T) {
+	cases := []struct {
+		name string
+		algo keyring.SignatureAlgo
+	}{
+		{name: "eth_secp256k1", algo: evmhd.EthSecp256k1},
+		{name: "secp256k1", algo: hd.Secp256k1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bbApp := Setup(false)
+			blockTime := time.Unix(1_700_000_000, 0).UTC()
+			ctx := bbApp.NewContext(false)
+
+			kr := newTestKeyring(t)
+			rec, _, err := kr.NewMnemonic(
+				tc.name+"-sender",
+				keyring.English,
+				hd.CreateHDPath(sdk.GetConfig().GetCoinType(), 0, 0).String(),
+				"",
+				tc.algo,
+			)
+			require.NoError(t, err)
+			senderAddr, err := rec.GetAddress()
+			require.NoError(t, err)
+			senderPub, err := rec.GetPubKey()
+			require.NoError(t, err)
+
+			recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+			fundCosmosAccount(t, bbApp, ctx, senderAddr, 5_000_000_000_000)
+			acc := bbApp.AccountKeeper.GetAccount(ctx, senderAddr)
+			require.NotNil(t, acc)
+
+			const sendAmount = int64(42_000)
+			const gasLimit = uint64(300_000)
+			const feeAmount = int64(10 * 300_000)
+			sendMsg := banktypes.NewMsgSend(
+				senderAddr,
+				recipientAddr,
+				sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(sendAmount))),
+			)
+
+			_, txBytes := buildAndSignDirectTxWithKeyring(
+				t, bbApp, ctx, kr, senderAddr, senderPub,
+				bbApp.ChainID(), acc.GetAccountNumber(), acc.GetSequence(),
+				gasLimit, feeAmount, sendMsg,
+			)
+
+			res := deliverCosmosBlock(t, bbApp, 1, blockTime, txBytes)
+			require.Equal(t, uint32(0), res[0].Code, "%s MsgSend failed: %s", tc.name, res[0].Log)
+
+			postCtx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
+			require.Equal(t, sdkmath.NewInt(sendAmount), bbApp.BankKeeper.GetBalance(postCtx, recipientAddr, appparams.BaseCoinUnit).Amount)
+		})
+	}
+}

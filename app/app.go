@@ -457,7 +457,7 @@ func New(
 		IBCKeeper:              app.IBCKeeper,
 		FeeMarketKeeper:        app.FeeMarketKeeper,
 		SignModeHandler:        app.txConfig.SignModeHandler(),
-		SigGasConsumer:         evmante.SigVerificationGasConsumer,
+		SigGasConsumer:         BitBadgesSigVerificationGasConsumer,
 		MaxTxGasWanted:         maxGasWanted,
 		DynamicFeeChecker:      false,
 		PendingTxListener:      app.onPendingTx,

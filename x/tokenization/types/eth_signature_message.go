@@ -19,6 +19,10 @@ func ETHSignatureChallengeMessage(chainID, nonce, initiator, collectionID, appro
 	return "BitBadges ETH Signature Challenge v2\n" + encodeETHSignatureFields(chainID, nonce, initiator, collectionID, approver, level, approvalID, challengeID)
 }
 
+func MerkleLeafSignatureMessage(chainID, leaf, initiator, collectionID, approver, approvalLevel, approvalID, challengeTrackerID string) string {
+	return "bitbadges-merkle-leaf-v1\n" + encodeETHSignatureFields(chainID, leaf, initiator, collectionID, approver, approvalLevel, approvalID, challengeTrackerID)
+}
+
 func ETHSignatureTrackerScope(collectionID, approver, level, approvalID, challengeID, nonce string) string {
 	return "BitBadges ETH Signature Tracker v2\n" + encodeETHSignatureFields(collectionID, approver, level, approvalID, challengeID, nonce)
 }
