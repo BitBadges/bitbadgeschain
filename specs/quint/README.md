@@ -1,88 +1,58 @@
 # Quint Formal Specifications
 
-This directory contains [Quint](https://github.com/informalsystems/quint) formal specifications for BitBadges Chain's approval system.
+This directory contains [Quint](https://github.com/informalsystems/quint) formal specifications modeling BitBadges Chain's core state machines and safety invariants (against the 9-decimal `ubadge` / 18-decimal `abadge` production baseline).
 
-## What is Quint?
+## Specifications (8 Total)
 
-Quint is a modern specification language designed for distributed systems and blockchain protocols. It allows us to:
-
-- **Model state machines**: Define the valid states and transitions of our modules
-- **Express invariants**: Formally specify properties that must always hold
-- **Run simulations**: Find potential bugs through randomized exploration
-- **Verify properties**: Use model checking to prove invariants hold
-
-## Specifications
-
-### Approval System (`tokenization/`)
-
-| Spec | Description | Key Invariants |
-|------|-------------|----------------|
-| `approval_hierarchy.qnt` | Three-layer approval system (collection → outgoing → incoming) with override semantics | Collection approval required, override flags work correctly |
-| `amount_limits.qnt` | Approval amount tracking - ensures users can't exceed approved transfer limits | Used amount never exceeds max, non-negative tracking |
-| `replay_protection.qnt` | Version-based replay protection for approvals | Consumed version never exceeds approval version |
-
-## Prerequisites
-
-Install Quint CLI:
-
-```bash
-npm install -g @informalsystems/quint
-```
-
-Verify installation:
-
-```bash
-quint --version
-```
+| # | Spec | Module / Route | Combined Invariant | Key Properties Verified |
+|---|------|----------------|--------------------|-------------------------|
+| 1 | `tokenization/approval_hierarchy.qnt` | `x/tokenization` | `inv_all` | Three-layer approval hierarchy (collection → outgoing → incoming), override flags, non-negative balances, conservation |
+| 2 | `tokenization/amount_limits.qnt` | `x/tokenization` | `inv_all` | Used transfer amounts never exceed approved limits, non-negative tracking, balance conservation |
+| 3 | `tokenization/replay_protection.qnt` | `x/tokenization` | `inv_all` | Version-based replay protection; consumed version never exceeds approval version |
+| 4 | `tokenization/supply_and_escrow_conservation.qnt` | `x/tokenization` + `x/bank` | `inv_all` | Standard/wrapper/backed supply conservation, wrapper & backed escrow solvency, safe collection deletion |
+| 5 | `gamm/balancer_amm_invariants.qnt` | `x/gamm` + `x/poolmanager` | `allInvariants` | Bank & LP supply conservation, positive reserves, constant-product non-decreasing on swaps (with swap + taker fees), no-free-lunch on join→exit round trips |
+| 6 | `ibc_rate_limit/rate_limit_accounting.qnt` | `x/ibc-rate-limit` | `allInvariants` | Non-negative flows, outflow/net-outflow/per-address caps, single-refund-only (duplicate ack replay is a no-op), pending/finalized consistency across window rollovers |
+| 7 | `managersplitter/role_delegation.qnt` | `x/managersplitter` + `x/tokenization` | `allInvariants` | Active splitter never deleted while managing a collection, admin set never empty while active, zero privilege escalation |
+| 8 | `evm/precompile_atomicity.qnt` | `x/evm` + `x/precisebank` + precompiles | `allInvariants` | 9-decimal `ubadge` ↔ 18-decimal `abadge` ($10^9$) EVM/Cosmos parity, precisebank reserve solvency, token supply conservation, zero-leak nested subcall & tx revert atomicity |
 
 ## Running Specs Locally
 
-### Type-check all specs
+`Makefile` automatically uses global `quint` if installed, or falls back to `npx -y @informalsystems/quint`.
+
+### Type-check all 8 specs
 
 ```bash
 make quint-check
 ```
 
-Or manually:
+### Run randomized invariant simulations across all 8 specs
 
 ```bash
-quint typecheck specs/quint/tokenization/*.qnt
+make quint-run-all
 ```
 
-### Run simulations
-
-Find invariant violations through randomized execution:
+Customize sample count or trace depth if desired:
 
 ```bash
-make quint-run
+make quint-run-all QUINT_SAMPLES=2000 QUINT_STEPS=40
 ```
 
-Or manually:
+### Run a single spec manually
 
 ```bash
-quint run specs/quint/tokenization/approval_hierarchy.qnt \
-  --invariant=inv_all \
-  --max-steps=50
+npx -y @informalsystems/quint typecheck specs/quint/evm/precompile_atomicity.qnt
+npx -y @informalsystems/quint run specs/quint/evm/precompile_atomicity.qnt \
+  --invariant=allInvariants \
+  --max-samples=1000 \
+  --max-steps=30
 ```
 
-### Full verification (requires JDK 17+)
-
-Use model checking to exhaustively verify invariants:
+### Full model checking (requires JDK 17+)
 
 ```bash
 make quint-verify
 ```
 
-## Security Properties Verified
+## CI Integration
 
-1. **Approval Hierarchy**: Collection-level approval is always required; user-level approvals can be overridden by collection-level flags
-2. **Amount Limits**: Transfer amounts tracked correctly; can't exceed approved limits
-3. **Replay Protection**: Version increments prevent reuse of consumed approvals
-4. **Balance Conservation**: Total supply never changes through transfers
-5. **No Negative Balances**: Addresses can't go below zero
-
-## Resources
-
-- [Quint Documentation](https://quint-lang.org/)
-- [Quint GitHub](https://github.com/informalsystems/quint)
-- [Quint Tutorials](https://quint-lang.org/docs/tutorials)
+All 8 specifications are type-checked and simulated via `make quint-check` and `make quint-run-all` in `.github/workflows/guardrails-ondemand.yml`.

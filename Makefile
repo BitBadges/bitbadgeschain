@@ -343,42 +343,74 @@ compile-contracts:
 		exit 1; \
 	fi
 
-# Quint formal specification targets (approval system)
+# Quint formal specification targets (tokenization, GAMM, IBC rate limit, manager splitter, EVM precompile atomicity)
+QUINT ?= $(shell command -v quint 2>/dev/null || echo "npx -y @informalsystems/quint")
+QUINT_SAMPLES ?= 1000
+QUINT_STEPS ?= 30
+
+QUINT_SPECS := \
+	specs/quint/tokenization/approval_hierarchy.qnt \
+	specs/quint/tokenization/amount_limits.qnt \
+	specs/quint/tokenization/replay_protection.qnt \
+	specs/quint/tokenization/supply_and_escrow_conservation.qnt \
+	specs/quint/gamm/balancer_amm_invariants.qnt \
+	specs/quint/ibc_rate_limit/rate_limit_accounting.qnt \
+	specs/quint/managersplitter/role_delegation.qnt \
+	specs/quint/evm/precompile_atomicity.qnt
+
 .PHONY: quint-check quint-run quint-verify quint-run-all
 
 # Type-check all Quint specs
 quint-check:
-	@echo "Type-checking Quint specifications..."
-	@quint typecheck specs/quint/tokenization/approval_hierarchy.qnt
-	@quint typecheck specs/quint/tokenization/amount_limits.qnt
-	@quint typecheck specs/quint/tokenization/replay_protection.qnt
-	@echo "All specs type-check successfully"
+	@echo "Type-checking all 8 Quint formal specifications..."
+	@for spec in $(QUINT_SPECS); do \
+		echo "  typecheck $$spec"; \
+		$(QUINT) typecheck "$$spec" || exit 1; \
+	done
+	@echo "All 8 Quint specifications type-checked successfully"
 
 # Run simulation on approval hierarchy (quick check)
 quint-run:
 	@echo "Running Quint simulation (approval hierarchy)..."
-	@quint run specs/quint/tokenization/approval_hierarchy.qnt \
+	@$(QUINT) run specs/quint/tokenization/approval_hierarchy.qnt \
 		--invariant=inv_all \
-		--max-steps=50
+		--max-samples=$(QUINT_SAMPLES) \
+		--max-steps=50 \
+		--verbosity=1
 
-# Run all approval system invariant simulations
+# Run invariant simulations across all 8 Quint specifications
 quint-run-all:
-	@echo "Running all Quint simulations..."
-	@echo "=== Approval Hierarchy ===" && \
-	quint run specs/quint/tokenization/approval_hierarchy.qnt \
-		--invariant=inv_all --max-steps=30
-	@echo "=== Amount Limits ===" && \
-	quint run specs/quint/tokenization/amount_limits.qnt \
-		--invariant=inv_all --max-steps=30
-	@echo "=== Replay Protection ===" && \
-	quint run specs/quint/tokenization/replay_protection.qnt \
-		--invariant=inv_all --max-steps=30
-	@echo "All simulations passed"
+	@echo "Running all 8 Quint formal simulations (samples=$(QUINT_SAMPLES), steps=$(QUINT_STEPS))..."
+	@echo "=== [1/8] Tokenization: Approval Hierarchy ===" && \
+	$(QUINT) run specs/quint/tokenization/approval_hierarchy.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [2/8] Tokenization: Amount Limits ===" && \
+	$(QUINT) run specs/quint/tokenization/amount_limits.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [3/8] Tokenization: Replay Protection ===" && \
+	$(QUINT) run specs/quint/tokenization/replay_protection.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [4/8] Tokenization: Supply & Escrow Conservation ===" && \
+	$(QUINT) run specs/quint/tokenization/supply_and_escrow_conservation.qnt \
+		--invariant=inv_all --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [5/8] GAMM: Balancer AMM Invariants ===" && \
+	$(QUINT) run specs/quint/gamm/balancer_amm_invariants.qnt \
+		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [6/8] IBC Rate Limit: Rate Limit Accounting ===" && \
+	$(QUINT) run specs/quint/ibc_rate_limit/rate_limit_accounting.qnt \
+		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [7/8] Manager Splitter: Role Delegation ===" && \
+	$(QUINT) run specs/quint/managersplitter/role_delegation.qnt \
+		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "=== [8/8] EVM: Precompile Atomicity & PreciseBank Parity ===" && \
+	$(QUINT) run specs/quint/evm/precompile_atomicity.qnt \
+		--invariant=allInvariants --max-samples=$(QUINT_SAMPLES) --max-steps=$(QUINT_STEPS) --verbosity=1
+	@echo "All 8 Quint simulations passed with 0 invariant violations"
 
 # Full verification (requires JDK 17+)
 quint-verify:
 	@echo "Verifying Quint specifications..."
-	@quint verify specs/quint/tokenization/approval_hierarchy.qnt \
+	@$(QUINT) verify specs/quint/tokenization/approval_hierarchy.qnt \
 		--invariant=inv_all
 
 # IBC E2E Testing targets
@@ -442,7 +474,25 @@ test-e2e-all:
 	@echo "Running all E2E tests..."
 	@go test ./testing/... -count=1 -tags=test -v
 
-.PHONY: test-cli test-cross-module test-cross-module-pool test-cross-module-collection test-cross-module-combined test-e2e-all
+# Guardrail targets: global invariants, state-machine property tests, cross-module E2E, and fuzz smoke
+test-invariants:
+	@echo "Running state-machine invariant tests and fuzz corpora..."
+	@go test ./testing/invariants/... -count=1 -tags=test -v
+
+test-fuzz-smoke:
+	@echo "Running 5s fuzz smoke across core fuzz targets..."
+	@go test -tags=test -fuzz=^FuzzTokenizationTransfers$$ -fuzztime=5s ./testing/invariants/...
+	@go test -tags=test -fuzz=^FuzzGammSwaps$$ -fuzztime=5s ./testing/invariants/...
+	@go test -tags=test -fuzz=^FuzzIBCRateLimitFlows$$ -fuzztime=5s ./testing/invariants/...
+	@go test -tags=test -fuzz=^FuzzSendWithAliasRouting$$ -fuzztime=5s ./x/sendmanager/ai_test/fuzz/messages/...
+	@go test -tags=test -fuzz=^FuzzDenomRouting$$ -fuzztime=5s ./x/sendmanager/ai_test/fuzz/routing/...
+
+test-guardrails:
+	@echo "Running full quality guardrail suite (invariants + cross-module E2E + EVM precompile atomicity + sendmanager fuzz corpora)..."
+	@go test ./testing/invariants/... ./testing/cross_module/... ./x/sendmanager/ai_test/fuzz/... -count=1 -tags=test -v
+	@go test ./app -run TestCrossModuleEVMPrecompileRevertAtomicity -count=1 -tags=test -v
+
+.PHONY: test-cli test-cross-module test-cross-module-pool test-cross-module-collection test-cross-module-combined test-e2e-all test-invariants test-fuzz-smoke test-guardrails
 
 # ---------------------------------------------------------------------------
 # Upgrade tooling (scripts/upgrade). See _docs/UPGRADE_REHEARSAL.md.
