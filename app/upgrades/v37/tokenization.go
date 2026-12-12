@@ -13,13 +13,18 @@ import (
 // TokenizationMigrationResult reports what RescaleTokenizationCoinTransfers
 // touched.
 type TokenizationMigrationResult struct {
-	Collections   int
-	UserBalances  int
-	CoinTransfers int
+	PrunedOrphanKeys   int
+	PromotedOrphanKeys int
+	Collections        int
+	UserBalances       int
+	CoinTransfers      int
 	// AllowedDenoms counts the entries repointed in per-approval
 	// UserApprovalSettings.AllowedDenoms lists. Distinct from the params-level
 	// AllowedDenoms list, which MigrateDenomParams handles.
 	AllowedDenoms int
+	// DisplayStandards counts DefaultDisplayCurrency:<legacyDenom> standards
+	// repointed to the new denom on collections.
+	DisplayStandards int
 }
 
 // RescaleTokenizationCoinTransfers converts legacy-denom amounts embedded in
@@ -44,6 +49,19 @@ type TokenizationMigrationResult struct {
 func RescaleTokenizationCoinTransfers(ctx sdk.Context, tk tokenizationkeeper.Keeper) (TokenizationMigrationResult, error) {
 	var res TokenizationMigrationResult
 
+	// Remove any legacy non-canonical CollectionKey entries (e.g., pre-binary
+	// decimal-string keys like 0x01||"36") BEFORE iterating collections. Without
+	// this, GetCollectionsFromStore yields canonical entries first and stale
+	// orphan duplicates second, which would cause SetCollectionInStore to
+	// overwrite live canonical collections with stale legacy copies and leave
+	// unmigrated ubadge records behind in the KV store.
+	pruned, promoted, err := tk.PruneNonCanonicalCollectionKeys(ctx)
+	if err != nil {
+		return res, fmt.Errorf("pruning non-canonical collection keys: %w", err)
+	}
+	res.PrunedOrphanKeys = pruned
+	res.PromotedOrphanKeys = promoted
+
 	// Collection approvals. GetCollectionsFromStore returns a materialised
 	// slice, so writing back as we go is safe here.
 	for _, collection := range tk.GetCollectionsFromStore(ctx) {
@@ -62,6 +80,10 @@ func RescaleTokenizationCoinTransfers(ctx sdk.Context, tk tokenizationkeeper.Kee
 			d := repointAllowedDenoms(approval.ApprovalCriteria.UserApprovalSettings)
 			res.AllowedDenoms += d
 			changed = changed || d > 0
+		}
+		if s := repointDisplayCurrencyStandards(collection.Standards); s > 0 {
+			res.DisplayStandards += s
+			changed = true
 		}
 		if n := scaleUserBalanceStoreApprovals(collection.DefaultBalances); n > 0 {
 			res.CoinTransfers += n
@@ -111,10 +133,13 @@ func RescaleTokenizationCoinTransfers(ctx sdk.Context, tk tokenizationkeeper.Kee
 	ctx.Logger().Info(
 		"v37: rescaled tokenization coin transfers",
 		"factor", ConversionFactor.String(),
+		"pruned_orphan_keys", res.PrunedOrphanKeys,
+		"promoted_orphan_keys", res.PromotedOrphanKeys,
 		"collections", res.Collections,
 		"user_balances", res.UserBalances,
 		"coin_transfers", res.CoinTransfers,
 		"allowed_denoms", res.AllowedDenoms,
+		"display_standards", res.DisplayStandards,
 	)
 
 	return res, nil
@@ -170,6 +195,22 @@ func repointAllowedDenoms(settings *tokenizationtypes.UserApprovalSettings) int 
 	for i, denom := range settings.AllowedDenoms {
 		if denom == legacyDenom() {
 			settings.AllowedDenoms[i] = newDenom()
+			changed++
+		}
+	}
+	return changed
+}
+
+// repointDisplayCurrencyStandards rewrites "DefaultDisplayCurrency:<legacyDenom>"
+// collection standard markers (e.g. "DefaultDisplayCurrency:ubadge" on mainnet
+// collection 64) to the new native denom.
+func repointDisplayCurrencyStandards(standards []string) int {
+	oldMarker := "DefaultDisplayCurrency:" + legacyDenom()
+	newMarker := "DefaultDisplayCurrency:" + newDenom()
+	changed := 0
+	for i, s := range standards {
+		if s == oldMarker {
+			standards[i] = newMarker
 			changed++
 		}
 	}
