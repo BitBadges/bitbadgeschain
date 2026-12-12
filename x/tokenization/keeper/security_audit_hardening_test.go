@@ -124,9 +124,9 @@ func (suite *TestSuite) TestSecurity_C1_ReservedProtocolPoolDoesNotInheritDefaul
 		},
 	}))
 
-	// Fund bob with ubadge to pay pool creation fee and initial liquidity.
+	// Fund bob with abadge to pay pool creation fee and initial liquidity.
 	bobAcc := sdk.MustAccAddressFromBech32(bob)
-	fundCoins := sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10_000_000_000_000))
+	fundCoins := sdk.NewCoins(sdk.NewInt64Coin("abadge", 10_000_000_000_000))
 	suite.Require().NoError(suite.app.BankKeeper.MintCoins(suite.ctx, "mint", fundCoins))
 	suite.Require().NoError(suite.app.BankKeeper.SendCoinsFromModuleToAccount(suite.ctx, "mint", bobAcc, fundCoins))
 
@@ -139,7 +139,7 @@ func (suite *TestSuite) TestSecurity_C1_ReservedProtocolPoolDoesNotInheritDefaul
 		},
 		[]balancer.PoolAsset{
 			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin(aliasDenom, 50)},
-			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("ubadge", 50_000_000)},
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("abadge", 50_000_000)},
 		},
 	)
 	poolID, err := suite.app.PoolManagerKeeper.CreatePool(suite.ctx, poolMsg)
@@ -423,9 +423,9 @@ func (suite *TestSuite) TestSecurity_C3_CheckIsAliasDenomPrefixAndDeleteCollecti
 	suite.Require().True(suite.app.TokenizationKeeper.CheckIsAliasDenom(suite.ctx, "badgeslp:1:myalias"))
 	suite.Require().False(suite.app.TokenizationKeeper.CheckIsAliasDenom(suite.ctx, "badges:1:myalias"))
 
-	// Create a GAMM pool with badgeslp:1:myalias + ubadge, then verify DeleteCollection is blocked.
+	// Create a GAMM pool with badgeslp:1:myalias + abadge, then verify DeleteCollection is blocked.
 	bobAcc := sdk.MustAccAddressFromBech32(bob)
-	fundCoins := sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10_000_000_000_000))
+	fundCoins := sdk.NewCoins(sdk.NewInt64Coin("abadge", 10_000_000_000_000))
 	suite.Require().NoError(suite.app.BankKeeper.MintCoins(suite.ctx, "mint", fundCoins))
 	suite.Require().NoError(suite.app.BankKeeper.SendCoinsFromModuleToAccount(suite.ctx, "mint", bobAcc, fundCoins))
 
@@ -434,7 +434,7 @@ func (suite *TestSuite) TestSecurity_C3_CheckIsAliasDenomPrefixAndDeleteCollecti
 		balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
 		[]balancer.PoolAsset{
 			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("badgeslp:1:myalias", 1)},
-			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("ubadge", 50_000_000)},
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("abadge", 50_000_000)},
 		},
 	)
 	_, err := suite.app.PoolManagerKeeper.CreatePool(suite.ctx, poolMsg)
@@ -672,7 +672,7 @@ func (suite *TestSuite) TestSecurity_H7_SendCoinsFromPoolRejectsBlockedAndSendDi
 
 	bobAcc := sdk.MustAccAddressFromBech32(bob)
 	aliceAcc := sdk.MustAccAddressFromBech32(alice)
-	fundCoins := sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10_000_000_000_000))
+	fundCoins := sdk.NewCoins(sdk.NewInt64Coin("abadge", 10_000_000_000_000))
 	suite.Require().NoError(suite.app.BankKeeper.MintCoins(suite.ctx, "mint", fundCoins))
 	suite.Require().NoError(suite.app.BankKeeper.SendCoinsFromModuleToAccount(suite.ctx, "mint", bobAcc, fundCoins))
 
@@ -682,7 +682,7 @@ func (suite *TestSuite) TestSecurity_H7_SendCoinsFromPoolRejectsBlockedAndSendDi
 		balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
 		[]balancer.PoolAsset{
 			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin(aliasDenom, 1)},
-			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("ubadge", 50_000_000)},
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("abadge", 50_000_000)},
 		},
 	)
 	poolID, err := suite.app.PoolManagerKeeper.CreatePool(suite.ctx, poolMsg)
@@ -697,7 +697,7 @@ func (suite *TestSuite) TestSecurity_H7_SendCoinsFromPoolRejectsBlockedAndSendDi
 		suite.ctx, pool.GetAddress(), blockedAddr, sdk.NewCoins(sdk.NewInt64Coin(aliasDenom, 1)),
 	), "blocked address must be rejected for badgeslp: pool payout")
 	suite.Require().Error(suite.app.TokenizationKeeper.SendCoinsFromPoolWithAliasRouting(
-		suite.ctx, pool.GetAddress(), blockedAddr, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 1)),
+		suite.ctx, pool.GetAddress(), blockedAddr, sdk.NewCoins(sdk.NewInt64Coin("abadge", 1)),
 	), "blocked address must be rejected for bank pool payout")
 
 	// Disable send for aliasDenom and verify SendCoinsFromPoolWithAliasRouting rejects it.
@@ -706,13 +706,13 @@ func (suite *TestSuite) TestSecurity_H7_SendCoinsFromPoolRejectsBlockedAndSendDi
 		suite.ctx, pool.GetAddress(), aliceAcc, sdk.NewCoins(sdk.NewInt64Coin(aliasDenom, 1)),
 	), "send-disabled badgeslp: denom must be rejected")
 
-	// Also verify bank params send_enabled=false blocks ubadge.
-	suite.app.BankKeeper.SetSendEnabled(suite.ctx, "ubadge", false)
+	// Also verify bank params send_enabled=false blocks abadge.
+	suite.app.BankKeeper.SetSendEnabled(suite.ctx, "abadge", false)
 	suite.Require().Error(suite.app.TokenizationKeeper.SendCoinsFromPoolWithAliasRouting(
-		suite.ctx, pool.GetAddress(), aliceAcc, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 1)),
+		suite.ctx, pool.GetAddress(), aliceAcc, sdk.NewCoins(sdk.NewInt64Coin("abadge", 1)),
 	), "send-disabled bank denom must be rejected")
 	// Clean up send enabled state.
-	suite.app.BankKeeper.SetSendEnabled(suite.ctx, "ubadge", true)
+	suite.app.BankKeeper.SetSendEnabled(suite.ctx, "abadge", true)
 	suite.app.BankKeeper.SetSendEnabled(suite.ctx, aliasDenom, true)
 	_ = banktypes.SendEnabled{}
 }

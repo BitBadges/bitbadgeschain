@@ -86,7 +86,7 @@ func TestCustomPrecompilesRejectNonZeroMsgValue(t *testing.T) {
 			require.Contains(t, evmResp.VmError, "non-payable", "revert reason for %s must indicate non-payable", tc.name)
 
 			checkCtx := app.NewContext(true)
-			precompileBal := app.PreciseBankKeeper.GetBalance(checkCtx, sdk.AccAddress(tc.addr.Bytes()), extDenom)
+			precompileBal := app.BankKeeper.GetBalance(checkCtx, sdk.AccAddress(tc.addr.Bytes()), extDenom)
 			require.True(t, precompileBal.Amount.IsZero(),
 				"precompile %s balance must remain zero after reverted value call, got %s", tc.name, precompileBal.String())
 		})

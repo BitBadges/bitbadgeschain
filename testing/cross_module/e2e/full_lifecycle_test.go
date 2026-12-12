@@ -62,7 +62,7 @@ func setupLifecycleEnv(t *testing.T) (
 		addrs[i] = addr
 		acc := bbApp.AccountKeeper.NewAccountWithAddress(ctx, addr)
 		bbApp.AccountKeeper.SetAccount(ctx, acc)
-		// Fund with ubadge (9-decimal production baseline: 100_000 BADGE = 100_000e9 ubadge) and uatom.
+		// Fund with abadge (18-decimal base denom) and uatom.
 		funds := sdk.NewCoins(
 			sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(100_000_000_000_000)),
 			sdk.NewCoin("uatom", sdkmath.NewInt(100_000_000_000)),
@@ -81,7 +81,7 @@ func setupLifecycleEnv(t *testing.T) (
 
 // TestCrossModuleBackedAndWrappedTokenToGammPoolLifecycle exercises the full
 // cross-module lifecycle spanning x/tokenization (wrapped + backed paths),
-// x/sendmanager, x/poolmanager, x/gamm, x/bank, and x/precisebank, asserting
+// x/sendmanager, x/poolmanager, x/gamm, x/bank, and x/evm, asserting
 // AssertAllCoreInvariants after every state transition.
 func TestCrossModuleBackedAndWrappedTokenToGammPoolLifecycle(t *testing.T) {
 	bbApp, ctx, addrs, tokSrv, gammSrv, sendSrv, _ := setupLifecycleEnv(t)
