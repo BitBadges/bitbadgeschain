@@ -7,7 +7,9 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	packetforward "github.com/lfdt-ibc/ibc-go/v11/modules/apps/packet-forward-middleware"
 	transfertypes "github.com/lfdt-ibc/ibc-go/v11/modules/apps/transfer/types"
+	clienttypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/02-client/types"
 	channeltypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/04-channel/types"
 	porttypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/05-port/types"
 	ibcexported "github.com/lfdt-ibc/ibc-go/v11/modules/core/exported"
@@ -262,5 +264,175 @@ func TestLegacyDenomIBCMiddleware_EndToEndEscrowRedemptionAndRateLimit(t *testin
 	require.NotPanics(t, func() {
 		ack := transferMod.OnRecvPacket(ctx, transfertypes.V1, hugePkt, relayer)
 		require.False(t, ack.Success(), "overflowing legacy voucher amount must fail closed without panicking")
+	})
+}
+
+type capturedSentPacket struct {
+	seq           uint64
+	sourcePort    string
+	sourceChannel string
+	data          []byte
+}
+
+type capturedWrittenAck struct {
+	packet ibcexported.PacketI
+	ack    ibcexported.Acknowledgement
+}
+
+type captureICS4Wrapper struct {
+	nextSeq uint64
+	sent    []capturedSentPacket
+	acks    []capturedWrittenAck
+}
+
+func (c *captureICS4Wrapper) SendPacket(
+	_ sdk.Context,
+	sourcePort, sourceChannel string,
+	_ clienttypes.Height,
+	_ uint64,
+	data []byte,
+) (uint64, error) {
+	c.nextSeq++
+	c.sent = append(c.sent, capturedSentPacket{
+		seq:           c.nextSeq,
+		sourcePort:    sourcePort,
+		sourceChannel: sourceChannel,
+		data:          append([]byte(nil), data...),
+	})
+	return c.nextSeq, nil
+}
+
+func (c *captureICS4Wrapper) WriteAcknowledgement(
+	_ sdk.Context,
+	packet ibcexported.PacketI,
+	ack ibcexported.Acknowledgement,
+) error {
+	c.acks = append(c.acks, capturedWrittenAck{packet: packet, ack: ack})
+	return nil
+}
+
+func (c *captureICS4Wrapper) GetAppVersion(_ sdk.Context, _, _ string) (string, bool) {
+	return transfertypes.V1, true
+}
+
+// TestLegacyDenomIBCMiddleware_PFMRoundTripLegacyUbadgeToAbadge verifies that a
+// counterparty user (e.g. on Osmosis) can migrate legacy 9-decimal `ubadge`
+// vouchers into 18-decimal `abadge` vouchers in a single IBC transaction using
+// Packet Forward Middleware (PFM):
+//   - OnRecvPacket rewrites `transfer/channel-104311/ubadge` * 10^9 ->
+//     `transfer/channel-104311/abadge`, preserving the PFM forward memo.
+//   - PFM unescrows `abadge` to the deterministic intermediate account and
+//     immediately forwards bare `abadge` back out on `channel-0` (re-escrowing
+//     the exact amount, leaving channel escrow & intermediate balance invariant).
+//   - Both success ack and error ack of the forwarded packet write the matching
+//     async acknowledgement for the original inbound packet without leaking or
+//     stranding funds on BitBadges.
+func TestLegacyDenomIBCMiddleware_PFMRoundTripLegacyUbadgeToAbadge(t *testing.T) {
+	runCase := func(t *testing.T, forwardAck ibcexported.Acknowledgement, expectAsyncAckSuccess bool) {
+		t.Helper()
+		testApp := app.Setup(false)
+		ctx := testApp.NewContext(false)
+
+		destPort := transfertypes.PortID
+		destChan := "channel-0"
+		counterpartyChan := "channel-104311"
+
+		// Register open channel on BitBadges so transfer.Transfer & PFM forward succeed.
+		testApp.IBCKeeper.ChannelKeeper.SetChannel(ctx, destPort, destChan, channeltypes.Channel{
+			State:    channeltypes.OPEN,
+			Ordering: channeltypes.UNORDERED,
+			Counterparty: channeltypes.Counterparty{
+				PortId:    transfertypes.PortID,
+				ChannelId: counterpartyChan,
+			},
+			Version: transfertypes.V1,
+		})
+
+		// Seed post-v37 migrated channel-0 escrow with 10 BADGE (10e18 abadge).
+		escrowAddr := transfertypes.GetEscrowAddress(destPort, destChan)
+		escrowAmt := sdkmath.NewInt(10_000_000_000).Mul(v37.ConversionFactor)
+		require.NoError(t, testApp.BankKeeper.MintCoins(ctx, "evm", sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, escrowAmt))))
+		require.NoError(t, testApp.BankKeeper.SendCoinsFromModuleToAccount(ctx, "evm", escrowAddr, sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, escrowAmt))))
+		testApp.TransferKeeper.SetTotalEscrowForDenom(ctx, sdk.NewCoin(appparams.BaseCoinUnit, escrowAmt))
+
+		// Intercept outbound forwarded packets & async acks at PFM's ICS4Wrapper boundary.
+		capICS4 := &captureICS4Wrapper{}
+		testApp.PacketForwardKeeper.SetICS4Wrapper(capICS4)
+
+		transferMod, ok := testApp.IBCKeeper.PortKeeper.Route(transfertypes.ModuleName)
+		require.True(t, ok, "transfer route must be registered")
+
+		relayer := sdk.AccAddress([]byte("ibc-relayer-pfm-0001"))
+		pfmMemo := `{"forward":{"receiver":"osmo1migratedholder","port":"transfer","channel":"channel-0"}}`
+		inData := transfertypes.NewFungibleTokenPacketData(
+			"transfer/"+counterpartyChan+"/ubadge",
+			"3000000000", // 3 BADGE in legacy 9-dec ubadge
+			"osmo1legacyholder",
+			"bb1ignoredbyPFM",
+			pfmMemo,
+		)
+		inPkt := channeltypes.Packet{
+			Sequence:           42,
+			SourcePort:         transfertypes.PortID,
+			SourceChannel:      counterpartyChan,
+			DestinationPort:    destPort,
+			DestinationChannel: destChan,
+			Data:               inData.GetBytes(),
+		}
+
+		// Step 1: OnRecvPacket returns nil (async ack held by PFM until forwarded packet settles).
+		ack := transferMod.OnRecvPacket(ctx, transfertypes.V1, inPkt, relayer)
+		require.Nil(t, ack, "PFM must hold async acknowledgement for forwarded packet")
+
+		// Verify PFM emitted exactly one forwarded packet carrying bare 18-dec abadge * 10^9.
+		require.Len(t, capICS4.sent, 1, "PFM must forward exactly one outbound packet")
+		fwdSent := capICS4.sent[0]
+		require.Equal(t, destPort, fwdSent.sourcePort)
+		require.Equal(t, destChan, fwdSent.sourceChannel)
+
+		var fwdData transfertypes.FungibleTokenPacketData
+		require.NoError(t, json.Unmarshal(fwdSent.data, &fwdData))
+		expectedAbadge := sdkmath.NewInt(3_000_000_000).Mul(v37.ConversionFactor)
+		require.Equal(t, appparams.BaseCoinUnit, fwdData.Denom, "forwarded packet must carry bare native abadge")
+		require.Equal(t, expectedAbadge.String(), fwdData.Amount, "forwarded amount must be scaled 10^9 to abadge")
+		require.Equal(t, "osmo1migratedholder", fwdData.Receiver)
+
+		// Verify channel escrow is unchanged (-3e18 unescrowed + 3e18 re-escrowed) and
+		// intermediate PFM receiver holds 0 abadge.
+		require.Equal(t, escrowAmt, testApp.BankKeeper.GetBalance(ctx, escrowAddr, appparams.BaseCoinUnit).Amount)
+		require.Equal(t, escrowAmt, testApp.TransferKeeper.GetTotalEscrowForDenom(ctx, appparams.BaseCoinUnit).Amount)
+		intermediateAddrStr, err := packetforward.GetReceiver(testApp.AccountKeeper.AddressCodec(), destChan, "osmo1legacyholder")
+		require.NoError(t, err)
+		intermediateAddr, err := sdk.AccAddressFromBech32(intermediateAddrStr)
+		require.NoError(t, err)
+		require.True(t, testApp.BankKeeper.GetBalance(ctx, intermediateAddr, appparams.BaseCoinUnit).Amount.IsZero(),
+			"PFM intermediate receiver must hold zero abadge after forwarding")
+
+		// Step 2: Deliver acknowledgement for the forwarded packet back through transferMod.
+		fwdPkt := channeltypes.Packet{
+			Sequence:           fwdSent.seq,
+			SourcePort:         destPort,
+			SourceChannel:      destChan,
+			DestinationPort:    transfertypes.PortID,
+			DestinationChannel: counterpartyChan,
+			Data:               fwdSent.data,
+		}
+		require.NoError(t, transferMod.OnAcknowledgementPacket(ctx, transfertypes.V1, fwdPkt, forwardAck.Acknowledgement(), relayer))
+
+		// Verify PFM wrote the matching async ack for original inbound sequence 42,
+		// and escrow + intermediate balances remain completely invariant in BOTH success and error cases.
+		require.Len(t, capICS4.acks, 1, "PFM must write async acknowledgement for original inbound packet")
+		require.Equal(t, inPkt.Sequence, capICS4.acks[0].packet.GetSequence())
+		require.Equal(t, expectAsyncAckSuccess, capICS4.acks[0].ack.Success())
+		require.Equal(t, escrowAmt, testApp.BankKeeper.GetBalance(ctx, escrowAddr, appparams.BaseCoinUnit).Amount)
+		require.Equal(t, escrowAmt, testApp.TransferKeeper.GetTotalEscrowForDenom(ctx, appparams.BaseCoinUnit).Amount)
+		require.True(t, testApp.BankKeeper.GetBalance(ctx, intermediateAddr, appparams.BaseCoinUnit).Amount.IsZero())
+	}
+
+	t.Run("success_ack", func(t *testing.T) {
+		runCase(t, channeltypes.NewResultAcknowledgement([]byte{1}), true)
+	})
+	t.Run("error_ack_preserves_escrow_and_returns_err_ack_to_source", func(t *testing.T) {
+		runCase(t, channeltypes.NewErrorAcknowledgement(errors.New("counterparty rejected")), false)
 	})
 }
