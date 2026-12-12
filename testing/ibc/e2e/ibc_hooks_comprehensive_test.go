@@ -829,7 +829,10 @@ func (s *ComprehensiveHooksTestSuite) TestHookWithTransferTokensAction() {
 	s.Require().NoError(err)
 
 	s.T().Log("Sending IBC transfer with transfer_tokens hook memo")
-	packet, err := s.sendIBCTransferWithMemo(sender, receiver, sdk.NewCoin(baseDenom, transferAmount), string(memoBytes))
+	intermediateReceiver := s.deriveIntermediateReceiver(sender.String())
+	intermediateAddr, err := sdk.AccAddressFromBech32(intermediateReceiver)
+	s.Require().NoError(err)
+	packet, err := s.sendIBCTransferWithMemo(sender, intermediateAddr, sdk.NewCoin(baseDenom, transferAmount), string(memoBytes))
 	s.Require().NoError(err)
 
 	ack := s.recvAndParseAck(packet)
