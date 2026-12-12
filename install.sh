@@ -22,7 +22,7 @@ INSTALL_DIR="/usr/local/bin"
 USE_SUDO="auto"
 BINARY_NAME="bitbadgeschaind"
 # Pinned bitbadges SDK CLI version (npm package `bitbadges`). Bump on SDK releases.
-SDK_VERSION="0.45.16"
+SDK_VERSION="0.45.17"
 SKIP_CHECKSUM="no"
 
 # Parse arguments
