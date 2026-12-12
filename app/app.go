@@ -488,18 +488,28 @@ func New(
 		// 9-decimal EvmCoinInfo until x/upgrade runs in PreBlock; deferring
 		// hydration lets x/vm.PreBlock run SetGlobalConfigVariables AFTER v37
 		// has persisted the 18-decimal EvmCoinInfo.
+		//
+		// Check both upgrade-info.json on disk (written by v36 on halt) AND the
+		// on-chain upgrade plan in KV store (covers manual snapshot restores at
+		// H-1 where data/upgrade-info.json is absent).
+		bootCtx := app.NewContextLegacy(true, cmtproto.Header{
+			Height:  app.LastBlockHeight(),
+			ChainID: app.ChainID(),
+		})
 		deferEVMHydration := false
 		if upgradeInfo, uErr := app.UpgradeKeeper.ReadUpgradeInfoFromDisk(); uErr == nil &&
 			upgradeInfo.Name == v37.UpgradeName &&
 			!app.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) &&
 			upgradeInfo.Height == app.LastBlockHeight()+1 {
 			deferEVMHydration = true
+		} else if plan, pErr := app.UpgradeKeeper.GetUpgradePlan(bootCtx); pErr == nil &&
+			plan.Name == v37.UpgradeName &&
+			!app.UpgradeKeeper.IsSkipHeight(plan.Height) &&
+			plan.Height == app.LastBlockHeight()+1 {
+			deferEVMHydration = true
 		}
 		if !deferEVMHydration {
-			app.evmModule.HydrateGlobals(app.NewContextLegacy(true, cmtproto.Header{
-				Height:  app.LastBlockHeight(),
-				ChainID: app.ChainID(),
-			}))
+			app.evmModule.HydrateGlobals(bootCtx)
 		}
 	}
 
