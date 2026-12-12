@@ -30,6 +30,12 @@ jobs:
   # release.yml already gates on this. Mirroring it here turns the wall of red
   # into a deliberate skip, and keeps the gate honest the moment the replaces
   # come out.
+  #
+  # The one exception is github.com/bitbadges/bb-cosmos-evm: when the
+  # BB_COSMOS_EVM_READ_TOKEN secret (read-only, Contents: read on that repo
+  # only) is available, CI can fetch it, so the commit is buildable. Fork PRs
+  # and Dependabot runs get an empty secret on the pull_request trigger and keep
+  # the skip. Never switch this workflow to pull_request_target.
   preflight:
     name: Can CI build this commit?
     runs-on: ubuntu-latest
@@ -38,15 +44,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: check
+        env:
+          BB_COSMOS_EVM_READ_TOKEN: "${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}"
         run: |
           PRIVATE_RE='^\s*(replace\s+)?github\.com/(cosmos/(evm|cosmos-sdk)|cometbft/cometbft)(\S*)?\s+=>'
-          if grep -qE "$PRIVATE_RE" go.mod; then
-            echo "go.mod redirects one or more modules to a private repository; CI cannot build it." >&2
+          if ! grep -qE "$PRIVATE_RE" go.mod; then
+            echo "can_build=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$BB_COSMOS_EVM_READ_TOKEN" ] && ! grep -E "$PRIVATE_RE" go.mod | grep -qvF 'github.com/bitbadges/bb-cosmos-evm'; then
+            echo "go.mod redirects only to the private bb-cosmos-evm repository and a read token is available; CI can build it."
+            echo "can_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "go.mod redirects one or more modules to a private repository CI has no credentials for; CI cannot build it." >&2
             grep -E "$PRIVATE_RE" go.mod >&2
             echo "Verify locally with: go test ./... -count=1 -tags=test" >&2
             echo "can_build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "can_build=true" >> "$GITHUB_OUTPUT"
           fi
 
   build:
@@ -72,6 +83,13 @@ jobs:
           go-version-file: go.mod
 
       - name: Build BitBadgesChain
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          # Per-process git config: the token is never written to disk.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
         run: go build ./cmd/bitbadgeschaind/main.go
 
       # -count=1 disables Go's test result cache.
@@ -86,9 +104,23 @@ jobs:
       # reaches validators, and it does not track every input a test can read.
       # release.yml already runs with -count=1; this makes the two agree.
       - name: Run test suite
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          # Per-process git config: the token is never written to disk.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
         run: go test -tags=test -timeout "$GO_TEST_TIMEOUT" -count=1 ./...
 
       - name: Execute lifecycle CLI scenarios
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          # Per-process git config: the token is never written to disk.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
         run: |
           go build -tags=test -ldflags "-X github.com/bitbadges/bitbadgeschain/lifecycle.ChainCommit=$GITHUB_SHA" -o /tmp/bitbadges-lifecycle ./cmd/bitbadges-lifecycle
           mkdir -p lifecycle-reports
