@@ -382,3 +382,120 @@ func TestV37RateLimitUniqueSendersRekeyed(t *testing.T) {
 	require.Equal(t, []byte("senders-payload"), store.Get(newSendersKey))
 	require.Equal(t, []byte("window-payload"), store.Get(newWinKey))
 }
+
+// TestV37PrunesOrphanLegacyCollectionKeysWithoutOverwritingCanonical reproduces
+// the real bitbadges-1 mainnet store layout where collections 1..74 carry both
+// a canonical big-endian key (0x01||uint64_be(id)) and a leftover pre-binary
+// decimal-string key (0x01||"36"). Verifies that:
+//  1. A stale orphan legacy entry NEVER overwrites the canonical collection.
+//  2. All orphan legacy keys are removed so no duplicate/unmigrated ubadge
+//     collections survive in GetCollectionsFromStore or genesis export.
+//  3. An orphan-only legacy collection (no canonical key) is promoted and scaled.
+//  4. DefaultDisplayCurrency:ubadge in collection.Standards is rewritten to abadge.
+func TestV37PrunesOrphanLegacyCollectionKeysWithoutOverwritingCanonical(t *testing.T) {
+	app := Setup(false)
+	ctx := app.NewContext(false)
+
+	liveManager := randAddr().String()
+	staleManager := randAddr().String()
+	recipient := randAddr().String()
+
+	// Canonical collection 36 (updated after the earlier key migration).
+	canonicalCol36 := &tokenizationtypes.TokenCollection{
+		CollectionId: sdkmath.NewUint(36),
+		Manager:      liveManager,
+		Standards:    []string{"Liquidity Pools", "DefaultDisplayCurrency:" + appparams.LegacyBaseCoinUnit},
+		CollectionApprovals: []*tokenizationtypes.CollectionApproval{
+			{
+				ApprovalId: "live-paid-mint",
+				ApprovalCriteria: &tokenizationtypes.ApprovalCriteria{
+					CoinTransfers: []*tokenizationtypes.CoinTransfer{
+						{
+							To:    recipient,
+							Coins: []*sdk.Coin{{Denom: appparams.LegacyBaseCoinUnit, Amount: sdkmath.NewInt(2_000_000_000)}},
+						},
+					},
+				},
+			},
+		},
+	}
+	require.NoError(t, app.TokenizationKeeper.SetCollectionInStore(ctx, canonicalCol36, true))
+
+	// Inject stale orphan legacy decimal-string key 0x01||"36" directly into raw KVStore.
+	staleOrphan36 := &tokenizationtypes.TokenCollection{
+		CollectionId: sdkmath.NewUint(36),
+		Manager:      staleManager,
+		Standards:    []string{"DefaultDisplayCurrency:" + appparams.LegacyBaseCoinUnit},
+		CollectionApprovals: []*tokenizationtypes.CollectionApproval{
+			{
+				ApprovalId: "stale-paid-mint",
+				ApprovalCriteria: &tokenizationtypes.ApprovalCriteria{
+					CoinTransfers: []*tokenizationtypes.CoinTransfer{
+						{
+							To:    recipient,
+							Coins: []*sdk.Coin{{Denom: appparams.LegacyBaseCoinUnit, Amount: sdkmath.NewInt(1_000_000_000)}},
+						},
+					},
+				},
+			},
+		},
+	}
+	// Inject orphan-only collection 75 (no canonical key).
+	orphanOnly75 := &tokenizationtypes.TokenCollection{
+		CollectionId: sdkmath.NewUint(75),
+		Manager:      liveManager,
+		CollectionApprovals: []*tokenizationtypes.CollectionApproval{
+			{
+				ApprovalId: "orphan-only-mint",
+				ApprovalCriteria: &tokenizationtypes.ApprovalCriteria{
+					CoinTransfers: []*tokenizationtypes.CoinTransfer{
+						{
+							To:    recipient,
+							Coins: []*sdk.Coin{{Denom: appparams.LegacyBaseCoinUnit, Amount: sdkmath.NewInt(500)}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	tokStore := ctx.KVStore(app.GetKey(tokenizationtypes.StoreKey))
+	legacyKey36 := append(append([]byte{}, tokenizationkeeper.CollectionKey...), []byte("36")...)
+	legacyKey75 := append(append([]byte{}, tokenizationkeeper.CollectionKey...), []byte("75")...)
+	tokStore.Set(legacyKey36, app.AppCodec().MustMarshal(staleOrphan36))
+	tokStore.Set(legacyKey75, app.AppCodec().MustMarshal(orphanOnly75))
+
+	// Sanity check: before v37, raw prefix scan sees 3 entries (including duplicate 36).
+	require.Len(t, app.TokenizationKeeper.GetCollectionsFromStore(ctx), 3)
+
+	res, err := v37.RescaleTokenizationCoinTransfers(ctx, *app.TokenizationKeeper)
+	require.NoError(t, err)
+	require.Equal(t, 2, res.PrunedOrphanKeys)
+	require.Equal(t, 1, res.PromotedOrphanKeys)
+	require.Equal(t, 1, res.DisplayStandards)
+	require.Equal(t, 2, res.Collections)
+
+	// Orphan legacy keys must be gone.
+	require.Nil(t, tokStore.Get(legacyKey36))
+	require.Nil(t, tokStore.Get(legacyKey75))
+
+	// GetCollectionsFromStore must now return only the 2 canonical collections.
+	all := app.TokenizationKeeper.GetCollectionsFromStore(ctx)
+	require.Len(t, all, 2)
+
+	// Collection 36 must retain its LIVE canonical data (NOT overwritten by stale orphan)
+	// AND have its transfer scaled x10^9 + DefaultDisplayCurrency rewritten to abadge.
+	got36, found36 := app.TokenizationKeeper.GetCollectionFromStore(ctx, sdkmath.NewUint(36))
+	require.True(t, found36)
+	require.Equal(t, liveManager, got36.Manager)
+	require.Equal(t, "live-paid-mint", got36.CollectionApprovals[0].ApprovalId)
+	require.Equal(t, appparams.BaseCoinUnit, got36.CollectionApprovals[0].ApprovalCriteria.CoinTransfers[0].Coins[0].Denom)
+	require.Equal(t, sdkmath.NewInt(2_000_000_000).Mul(v37.ConversionFactor).String(), got36.CollectionApprovals[0].ApprovalCriteria.CoinTransfers[0].Coins[0].Amount.String())
+	require.Equal(t, []string{"Liquidity Pools", "DefaultDisplayCurrency:" + appparams.BaseCoinUnit}, got36.Standards)
+
+	// Orphan-only collection 75 must be promoted to canonical key and scaled x10^9.
+	got75, found75 := app.TokenizationKeeper.GetCollectionFromStore(ctx, sdkmath.NewUint(75))
+	require.True(t, found75)
+	require.Equal(t, appparams.BaseCoinUnit, got75.CollectionApprovals[0].ApprovalCriteria.CoinTransfers[0].Coins[0].Denom)
+	require.Equal(t, sdkmath.NewInt(500).Mul(v37.ConversionFactor).String(), got75.CollectionApprovals[0].ApprovalCriteria.CoinTransfers[0].Coins[0].Amount.String())
+}
