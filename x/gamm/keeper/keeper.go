@@ -166,9 +166,17 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 
 	poolLiquidity := cfmmPool.GetTotalPoolLiquidity(ctx)
 
+	type collectionRequirement struct {
+		collection *tokenizationtypes.TokenCollection
+		balances   []*tokenizationtypes.Balance
+		denoms     []string
+	}
+	aliasRequirements := make(map[string]*collectionRequirement)
+	var aliasCollectionOrder []string
+
 	// Iterate over all denoms in the pool's liquidity
 	for _, coin := range poolLiquidity {
-		// Check if this is a wrapped badges denom
+		// Check if this is an alias badges denom (badgeslp: prefix only)
 		if k.tokenizationKeeper.CheckIsAliasDenom(ctx, coin.Denom) {
 			collection, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, coin.Denom)
 			if err != nil {
@@ -181,27 +189,46 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 				return fmt.Errorf("failed to get balances to transfer for denom: %s: %w", coin.Denom, err)
 			}
 
-			// Get the pool's current balance without mutating store state
-			poolBalances, _, err := k.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, collection, poolAddress.String())
-			if err != nil {
-				return err
+			colKey := collection.CollectionId.String()
+			req, exists := aliasRequirements[colKey]
+			if !exists {
+				req = &collectionRequirement{
+					collection: collection,
+					balances:   []*tokenizationtypes.Balance{},
+				}
+				aliasRequirements[colKey] = req
+				aliasCollectionOrder = append(aliasCollectionOrder, colKey)
 			}
 
-			// Try to subtract needed balances from pool balances - will error on underflow
-			poolBalancesCopy := tokenizationtypes.DeepCopyBalances(poolBalances.Balances)
-			_, err = tokenizationtypes.SubtractBalances(ctx, balancesNeeded, poolBalancesCopy)
+			req.balances, err = tokenizationtypes.AddBalances(ctx, req.balances, balancesNeeded)
 			if err != nil {
-				return fmt.Errorf("pool address %s has insufficient badges liquidity for denom %s",
-					poolAddress.String(), coin.Denom)
+				return fmt.Errorf("failed to accumulate required balances for collection %s (denom %s): %w", colKey, coin.Denom, err)
 			}
+			req.denoms = append(req.denoms, coin.Denom)
 		} else {
-			// For all other denoms (including IBC and native), check single-denom bank balance
+			// For all other denoms (including IBC, wrapped badges:, and native), check single-denom bank balance
 			poolBalance := k.bankKeeper.GetBalance(ctx, poolAddress, coin.Denom).Amount
 
 			if poolBalance.LT(coin.Amount) {
 				return fmt.Errorf("pool address %s has insufficient liquidity: required %s, available %s for denom %s",
 					poolAddress.String(), coin.Amount.String(), poolBalance.String(), coin.Denom)
 			}
+		}
+	}
+
+	// Verify accumulated native token requirements per collection once against the pool's actual balance.
+	for _, colKey := range aliasCollectionOrder {
+		req := aliasRequirements[colKey]
+		poolBalances, _, err := k.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, req.collection, poolAddress.String())
+		if err != nil {
+			return err
+		}
+
+		poolBalancesCopy := tokenizationtypes.DeepCopyBalances(poolBalances.Balances)
+		_, err = tokenizationtypes.SubtractBalances(ctx, req.balances, poolBalancesCopy)
+		if err != nil {
+			return fmt.Errorf("pool address %s has insufficient badges liquidity for collection %s (denoms: %v)",
+				poolAddress.String(), colKey, req.denoms)
 		}
 	}
 

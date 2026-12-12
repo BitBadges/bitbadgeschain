@@ -69,9 +69,9 @@ func GetCorrespondingAliasPath(collection *tokenizationtypes.TokenCollection, de
 	return nil, errorsmod.Wrapf(ErrAliasPathNotFound, "denom: %s", denom)
 }
 
-// CheckIsAliasDenom checks if a denom is a wrapped tokenization denom
+// CheckIsAliasDenom checks if a denom is an alias tokenization denom (badgeslp: prefix only).
 func (k Keeper) CheckIsAliasDenom(ctx sdk.Context, denom string) bool {
-	if !CheckStartsWithWrappedOrAliasDenom(denom) {
+	if !CheckStartsWithAliasDenom(denom) {
 		return false
 	}
 

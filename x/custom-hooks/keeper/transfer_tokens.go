@@ -30,14 +30,17 @@ func (k Keeper) ExecuteTransferTokens(ctx sdk.Context, sender sdk.AccAddress, ac
 		return types.NewCustomErrorAcknowledgement("transfer_tokens transfers cannot be empty")
 	}
 
-	// 3. If fail_on_error is false, recover_address must be provided and valid
+	// 3. If fail_on_error is false, recover_address must be provided, valid, and not blocked
 	if !action.FailOnError {
 		if action.RecoverAddress == "" {
 			return types.NewCustomErrorAcknowledgement("recover_address is required when fail_on_error is false")
 		}
-		_, err := sdk.AccAddressFromBech32(action.RecoverAddress)
+		recoverAddr, err := sdk.AccAddressFromBech32(action.RecoverAddress)
 		if err != nil {
 			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid recover_address: %s", action.RecoverAddress))
+		}
+		if k.isBlockedAddress(recoverAddr) {
+			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("recover_address is a blocked address: %s", action.RecoverAddress))
 		}
 	}
 

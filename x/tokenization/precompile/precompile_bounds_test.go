@@ -1,6 +1,7 @@
 package tokenization
 
 import (
+	"math/big"
 	"strings"
 	"testing"
 
@@ -9,6 +10,8 @@ import (
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 )
 
@@ -98,4 +101,63 @@ func TestConvertEVMAddressToBech32MatchesKeeperFormat(t *testing.T) {
 
 	// Unrecognized address string passes through unchanged
 	require.Equal(t, "not-an-address", convertEVMAddressToBech32("not-an-address"))
+}
+
+// TestHandleGetBalanceForIdAndTimeSumsAllMatchesWithOverflowCheck verifies Precompile L-3:
+// HandleGetBalanceForIdAndTime sums all matching entries for (tokenId, time) instead of
+// returning on the first match, and rejects sums that overflow uint256.
+func TestHandleGetBalanceForIdAndTimeSumsAllMatchesWithOverflowCheck(t *testing.T) {
+	p := NewPrecompile(&tokenizationkeeper.Keeper{}, nil)
+	ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	method := p.ABI.Methods[GetBalanceForIdAndTimeMethod]
+
+	// Two overlapping entries matching tokenId=5, time=100 -> 25 + 75 = 100, plus one non-matching entry (999)
+	balancesJSON := `[
+		{"amount":"25","badgeIds":[{"start":"1","end":"10"}],"ownershipTimes":[{"start":"50","end":"200"}]},
+		{"amount":"999","badgeIds":[{"start":"20","end":"30"}],"ownershipTimes":[{"start":"50","end":"200"}]},
+		{"amount":"75","badgeIds":[{"start":"5","end":"5"}],"ownershipTimes":[{"start":"100","end":"150"}]}
+	]`
+
+	out, err := p.HandleGetBalanceForIdAndTime(ctx, &method, []interface{}{balancesJSON, big.NewInt(5), big.NewInt(100)})
+	require.NoError(t, err)
+	unpacked, err := method.Outputs.Unpack(out)
+	require.NoError(t, err)
+	require.Len(t, unpacked, 1)
+	require.Equal(t, 0, unpacked[0].(*big.Int).Cmp(big.NewInt(100)), "expected summed balance 100, got %s", unpacked[0].(*big.Int).String())
+
+	// Non-matching query returns 0
+	out, err = p.HandleGetBalanceForIdAndTime(ctx, &method, []interface{}{balancesJSON, big.NewInt(99), big.NewInt(100)})
+	require.NoError(t, err)
+	unpacked, err = method.Outputs.Unpack(out)
+	require.NoError(t, err)
+	require.Equal(t, 0, unpacked[0].(*big.Int).Cmp(big.NewInt(0)), "expected 0 for non-matching query, got %s", unpacked[0].(*big.Int).String())
+
+	// Overflow: MaxUint256 + 1 must return an error
+	overflowJSON := `[
+		{"amount":"` + MaxUint256.String() + `","badgeIds":[{"start":"1","end":"1"}],"ownershipTimes":[{"start":"1","end":"10"}]},
+		{"amount":"1","badgeIds":[{"start":"1","end":"1"}],"ownershipTimes":[{"start":"1","end":"10"}]}
+	]`
+	_, err = p.HandleGetBalanceForIdAndTime(ctx, &method, []interface{}{overflowJSON, big.NewInt(1), big.NewInt(5)})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "overflows uint256")
+}
+
+// TestTokenizationPrecompileRejectsNonZeroValue verifies CHAIN-H2 directly on Precompile.Run and Execute.
+func TestTokenizationPrecompileRejectsNonZeroValue(t *testing.T) {
+	p := NewPrecompile(&tokenizationkeeper.Keeper{}, nil)
+	ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	caller := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	input, err := p.ABI.Pack(RangeContainsMethod, big.NewInt(1), big.NewInt(10), big.NewInt(5))
+	require.NoError(t, err)
+
+	contract := vm.NewContract(caller, p.ContractAddress, uint256.NewInt(1), 500_000, nil)
+	contract.Input = input
+
+	_, err = p.Run(nil, contract, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "non-payable")
+
+	_, err = p.Execute(ctx, contract, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "non-payable")
 }

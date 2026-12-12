@@ -56,6 +56,34 @@ func (h *CustomHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware, ctx sdk.Co
 		return im.App.OnRecvPacket(ctx, channelID, packet, relayer)
 	}
 
+	// Derive intermediate sender address BEFORE executing the IBC transfer and
+	// enforce that data.Receiver matches senderBech32. Otherwise a counterparty
+	// sender could divert data.Receiver to another account while still invoking
+	// ExecuteHook as senderAddr to sweep residual funds held at senderAddr.
+	sender := data.GetSender()
+	channel := packet.GetDestChannel()
+	originalSender := sender
+
+	senderBech32, err := ibchookstypes.DeriveIntermediateSender(channel, sender, h.bech32PrefixAccAddr)
+	if err != nil {
+		h.keeper.Logger(ctx).Error("custom-hooks: failed to derive intermediate sender", "error", err)
+		return customhookstypes.NewCustomErrorAcknowledgement("failed to derive intermediate sender")
+	}
+
+	if data.GetReceiver() != senderBech32 {
+		h.keeper.Logger(ctx).Error("custom-hooks: receiver mismatch", "expected", senderBech32, "got", data.GetReceiver())
+		return customhookstypes.NewCustomErrorAcknowledgement(
+			fmt.Sprintf("custom-hooks receiver must match derived intermediate sender: expected %s, got %s", senderBech32, data.GetReceiver()),
+		)
+	}
+
+	// Convert sender string to AccAddress
+	senderAddr, err := sdk.AccAddressFromBech32(senderBech32)
+	if err != nil {
+		h.keeper.Logger(ctx).Error("custom-hooks: failed to convert sender to AccAddress", "error", err)
+		return customhookstypes.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid sender address: %s", senderBech32))
+	}
+
 	// We have hook data - need atomicity between IBC transfer and hook execution
 	// Wrap both operations in a cached context to ensure atomicity
 	cacheCtx, writeCache := ctx.CacheContext()
@@ -89,35 +117,9 @@ func (h *CustomHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware, ctx sdk.Co
 		return customhookstypes.NewCustomErrorAcknowledgement(fmt.Sprintf("failed to extract denom from packet: %s", err.Error()))
 	}
 
-	// Get sender address from packet
-	sender := data.GetSender()
-	channel := packet.GetDestChannel()
-
 	// log sender and channel
 	h.keeper.Logger(ctx).Info("custom-hooks: sender", "sender", sender)
 	h.keeper.Logger(ctx).Info("custom-hooks: channel", "channel", channel)
-
-	// Store original sender address as string (from source chain, can't convert to AccAddress)
-	originalSender := sender
-
-	// Derive intermediate sender address
-	// TODO: I think we can explore removing this
-	// This was from the Osmosis IBC hooks implementation
-	// Their reasons was that they were doing any WASM contract call, but we don't use WASM contracts here.
-	senderBech32, err := ibchookstypes.DeriveIntermediateSender(channel, sender, h.bech32PrefixAccAddr)
-	if err != nil {
-		h.keeper.Logger(ctx).Error("custom-hooks: failed to derive intermediate sender", "error", err)
-		// Cache context is automatically discarded - no state changes committed
-		return customhookstypes.NewCustomErrorAcknowledgement("failed to derive intermediate sender")
-	}
-
-	// Convert sender string to AccAddress
-	senderAddr, err := sdk.AccAddressFromBech32(senderBech32)
-	if err != nil {
-		h.keeper.Logger(ctx).Error("custom-hooks: failed to convert sender to AccAddress", "error", err)
-		// Cache context is automatically discarded - no state changes committed
-		return customhookstypes.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid sender address: %s", senderBech32))
-	}
 
 	// Convert osmomath.Int to sdkmath.Int for sdk.Coin
 	amountSDK := sdkmath.NewIntFromBigInt(amount.BigInt())

@@ -20,6 +20,25 @@ import (
 // instead of x/bank. This is a compile-time constant — no dynamic registration needed.
 const AliasDenomPrefix = "badgeslp:"
 
+// MaxAliasRoutingDepth caps nested alias-routing calls to prevent unbounded mutual recursion.
+const MaxAliasRoutingDepth = 4
+
+type aliasRoutingDepthKey struct{}
+
+func enterAliasRouting(ctx sdk.Context) (sdk.Context, error) {
+	depth := 0
+	if v := ctx.Value(aliasRoutingDepthKey{}); v != nil {
+		if d, ok := v.(int); ok {
+			depth = d
+		}
+	}
+	nextDepth := depth + 1
+	if nextDepth > MaxAliasRoutingDepth {
+		return ctx, sdkerrors.Wrapf(types.ErrInvalidRequest, "alias routing recursion depth %d exceeds maximum allowed depth %d", nextDepth, MaxAliasRoutingDepth)
+	}
+	return ctx.WithValue(aliasRoutingDepthKey{}, nextDepth), nil
+}
+
 type (
 	Keeper struct {
 		cdc          codec.BinaryCodec
@@ -126,13 +145,16 @@ func (k Keeper) SendCoinWithAliasRouting(
 	coin *sdk.Coin,
 ) error {
 	if coin == nil {
-		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin cannot be nil")
+		return sdkerrors.Wrap(types.ErrInvalidRequest, "coin cannot be nil")
 	}
 	if coin.Denom == "" {
 		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
 	}
 	if err := coin.Validate(); err != nil {
 		return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
+	}
+	if !coin.Amount.IsPositive() {
+		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount must be positive: %s", coin.Denom)
 	}
 
 	if k.bankKeeper.BlockedAddr(toAddressAcc) {
@@ -144,11 +166,12 @@ func (k Keeper) SendCoinWithAliasRouting(
 
 	router, found := k.getRouterForDenom(ctx, coin.Denom)
 	if found {
-		if coin.Amount.IsNegative() {
-			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be negative: %s", coin.Denom)
+		nextCtx, err := enterAliasRouting(ctx)
+		if err != nil {
+			return err
 		}
 		amountUint := sdkmath.NewUintFromBigInt(coin.Amount.BigInt())
-		return router.SendNativeTokensViaAliasDenom(ctx, fromAddressAcc.String(), toAddressAcc.String(), coin.Denom, amountUint)
+		return router.SendNativeTokensViaAliasDenom(nextCtx, fromAddressAcc.String(), toAddressAcc.String(), coin.Denom, amountUint)
 	}
 
 	return k.bankKeeper.SendCoins(ctx, fromAddressAcc, toAddressAcc, sdk.NewCoins(*coin))
@@ -194,11 +217,15 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)
 		if found {
-			if coin.Amount.IsNegative() {
-				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be negative: %s", coin.Denom)
+			if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount must be positive: %s", coin.Denom)
+			}
+			nextCtx, err := enterAliasRouting(ctx)
+			if err != nil {
+				return err
 			}
 			amountUint := sdkmath.NewUintFromBigInt(coin.Amount.BigInt())
-			err := router.FundCommunityPoolViaAliasDenom(ctx, fromAddressAcc.String(), moduleAddress, coin.Denom, amountUint)
+			err = router.FundCommunityPoolViaAliasDenom(nextCtx, fromAddressAcc.String(), moduleAddress, coin.Denom, amountUint)
 			if err != nil {
 				return err
 			}
@@ -220,6 +247,10 @@ func (k Keeper) SpendFromCommunityPoolWithAliasRouting(
 	toAddressAcc sdk.AccAddress,
 	coins sdk.Coins,
 ) error {
+	if k.bankKeeper.BlockedAddr(toAddressAcc) {
+		return sdkerrors.Wrap(types.ErrInvalidRequest, "recipient is a blocked module account")
+	}
+
 	moduleName := distrtypes.ModuleName
 	moduleAddress := authtypes.NewModuleAddress(moduleName)
 
@@ -233,18 +264,22 @@ func (k Keeper) SpendFromCommunityPoolWithAliasRouting(
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)
 		if found {
-			if coin.Amount.IsNegative() {
-				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be negative: %s", coin.Denom)
+			if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount must be positive: %s", coin.Denom)
+			}
+			nextCtx, err := enterAliasRouting(ctx)
+			if err != nil {
+				return err
 			}
 			amountUint := sdkmath.NewUintFromBigInt(coin.Amount.BigInt())
-			err := router.SpendFromCommunityPoolViaAliasDenom(ctx, moduleAddress.String(), toAddressAcc.String(), coin.Denom, amountUint)
+			err = router.SpendFromCommunityPoolViaAliasDenom(nextCtx, moduleAddress.String(), toAddressAcc.String(), coin.Denom, amountUint)
 			if err != nil {
 				return err
 			}
 			continue
 		}
 
-		err := k.bankKeeper.SendCoinsFromModuleToAccount(ctx, moduleName, toAddressAcc, sdk.NewCoins(coin))
+		err := k.distributionKeeper.DistributeFromFeePool(ctx, sdk.NewCoins(coin), toAddressAcc)
 		if err != nil {
 			return err
 		}
@@ -295,6 +330,10 @@ func (k Keeper) SendCoinsFromModuleToAccountWithAliasRouting(
 	toAddressAcc sdk.AccAddress,
 	coins sdk.Coins,
 ) error {
+	if k.bankKeeper.BlockedAddr(toAddressAcc) {
+		return sdkerrors.Wrap(types.ErrInvalidRequest, "recipient is a blocked module account")
+	}
+
 	moduleAddress := authtypes.NewModuleAddress(moduleName)
 
 	for _, coin := range coins {
@@ -307,11 +346,15 @@ func (k Keeper) SendCoinsFromModuleToAccountWithAliasRouting(
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)
 		if found {
-			if coin.Amount.IsNegative() {
-				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be negative: %s", coin.Denom)
+			if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount must be positive: %s", coin.Denom)
+			}
+			nextCtx, err := enterAliasRouting(ctx)
+			if err != nil {
+				return err
 			}
 			amountUint := sdkmath.NewUintFromBigInt(coin.Amount.BigInt())
-			err := router.SendFromModuleToAccountViaAliasDenom(ctx, moduleAddress.String(), toAddressAcc.String(), coin.Denom, amountUint)
+			err = router.SendFromModuleToAccountViaAliasDenom(nextCtx, moduleAddress.String(), toAddressAcc.String(), coin.Denom, amountUint)
 			if err != nil {
 				return err
 			}
@@ -346,11 +389,15 @@ func (k Keeper) SendCoinsFromAccountToModuleWithAliasRouting(
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)
 		if found {
-			if coin.Amount.IsNegative() {
-				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be negative: %s", coin.Denom)
+			if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount must be positive: %s", coin.Denom)
+			}
+			nextCtx, err := enterAliasRouting(ctx)
+			if err != nil {
+				return err
 			}
 			amountUint := sdkmath.NewUintFromBigInt(coin.Amount.BigInt())
-			err := router.SendFromAccountToModuleViaAliasDenom(ctx, fromAddressAcc.String(), moduleAddress.String(), coin.Denom, amountUint)
+			err = router.SendFromAccountToModuleViaAliasDenom(nextCtx, fromAddressAcc.String(), moduleAddress.String(), coin.Denom, amountUint)
 			if err != nil {
 				return err
 			}

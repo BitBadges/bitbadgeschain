@@ -389,6 +389,11 @@ func (p Precompile) Run(evm *vm.EVM, contract *vm.Contract, readonly bool) ([]by
 		return nil, fmt.Errorf("tokenization precompile unavailable: ABI failed to load: %w", abiLoadError)
 	}
 
+	// Reject any value transfer: tokenization precompile is strictly non-payable
+	if v := contract.Value(); v != nil && v.Sign() > 0 {
+		return nil, fmt.Errorf("tokenization precompile is non-payable: cannot accept msg.value %s", v.String())
+	}
+
 	// Verify contract.Input is set
 	if len(contract.Input) == 0 {
 		return nil, fmt.Errorf("contract.Input is empty - precompile cannot execute without input data")
@@ -428,6 +433,12 @@ func (p Precompile) Execute(ctx sdk.Context, contract *vm.Contract, readOnly boo
 // ExecuteWithMethodName executes the precompiled contract and returns the method name for logging.
 // This avoids the double MethodById() lookup that occurs when logging separately.
 func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract, readOnly bool) ([]byte, string, error) {
+	if contract != nil {
+		if v := contract.Value(); v != nil && v.Sign() > 0 {
+			return nil, "unknown", fmt.Errorf("tokenization precompile is non-payable: cannot accept msg.value %s", v.String())
+		}
+	}
+
 	method, args, err := cmn.SetupABI(p.ABI, contract, readOnly, p.IsTransaction)
 	if err != nil {
 		return nil, "unknown", fmt.Errorf("SetupABI failed: %w", err)
@@ -2059,7 +2070,8 @@ func (p Precompile) HandleGetBalanceForIdAndTime(ctx sdk.Context, method *abi.Me
 		return nil, ErrInvalidInput(fmt.Sprintf("invalid balances JSON: %s", err))
 	}
 
-	// Search through balances
+	// Sum all matching balances with uint256 overflow protection
+	total := big.NewInt(0)
 	for _, b := range balances {
 		// Check if tokenId is in badgeIds ranges
 		tokenMatch := false
@@ -2095,16 +2107,18 @@ func (p Precompile) HandleGetBalanceForIdAndTime(ctx sdk.Context, method *abi.Me
 			continue
 		}
 
-		// Found matching balance
+		// Accumulate matching balance amount
 		amount, amountOk := parseBoundedUint256String(b.Amount)
 		if !amountOk {
-			amount = big.NewInt(0)
+			continue
 		}
-		return method.Outputs.Pack(amount)
+		total.Add(total, amount)
+		if total.Cmp(MaxUint256) > 0 {
+			return nil, ErrInvalidInput("summed balance amount overflows uint256")
+		}
 	}
 
-	// No matching balance found
-	return method.Outputs.Pack(big.NewInt(0))
+	return method.Outputs.Pack(total)
 }
 
 // HandleGetReservedListId returns the reserved list ID for a specific address

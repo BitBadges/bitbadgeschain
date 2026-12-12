@@ -72,7 +72,7 @@ func (k msgServer) UpdateUserApprovals(goCtx context.Context, msg *types.MsgUpda
 		return nil, ErrCollectionIsArchived
 	}
 
-	userBalance, appliedDefault, err := k.GetBalanceOrApplyDefault(ctx, collection, msg.Creator)
+	userBalance, _, err := k.GetBalanceOrApplyDefault(ctx, collection, msg.Creator)
 	if err != nil {
 		return nil, err
 	}
@@ -102,33 +102,26 @@ func (k msgServer) UpdateUserApprovals(goCtx context.Context, msg *types.MsgUpda
 			existingApprovals[approval.ApprovalId] = approval
 		}
 
-		// If we didn't apply the default, we need to increment the versions only for changed approvals
-		if !appliedDefault {
-			newOutgoingApprovalsWithVersion := []*types.UserOutgoingApproval{}
-			for _, newApproval := range msg.OutgoingApprovals {
-				existingApproval, exists := existingApprovals[newApproval.ApprovalId]
+		// Run diff-and-increment version logic uniformly (even when defaults were just applied)
+		// so modifying an inherited default approval increments its version instead of resetting to 0.
+		newOutgoingApprovalsWithVersion := []*types.UserOutgoingApproval{}
+		for _, newApproval := range msg.OutgoingApprovals {
+			existingApproval, exists := existingApprovals[newApproval.ApprovalId]
 
-				// Only increment version if approval is new or changed (excluding Version field)
-				if !exists || !userOutgoingApprovalEqual(normalizedOutgoingApproval(existingApproval), newApproval) {
-					newVersion, err := k.IncrementApprovalVersion(ctx, collection.CollectionId, "outgoing", msg.Creator, newApproval.ApprovalId)
-					if err != nil {
-						return nil, err
-					}
-					newApproval.Version = newVersion
-				} else {
-					// Keep existing version if approval hasn't changed
-					newApproval.Version = existingApproval.Version
+			// Only increment version if approval is new or changed (excluding Version field)
+			if !exists || !userOutgoingApprovalEqual(normalizedOutgoingApproval(existingApproval), newApproval) {
+				newVersion, err := k.IncrementApprovalVersion(ctx, collection.CollectionId, "outgoing", msg.Creator, newApproval.ApprovalId)
+				if err != nil {
+					return nil, err
 				}
-				newOutgoingApprovalsWithVersion = append(newOutgoingApprovalsWithVersion, newApproval)
+				newApproval.Version = newVersion
+			} else {
+				// Keep existing version if approval hasn't changed
+				newApproval.Version = existingApproval.Version
 			}
-			userBalance.OutgoingApprovals = newOutgoingApprovalsWithVersion
-		} else {
-			// We did apply the default, so we need to ensure the version is kept at 0 - just don't double set it
-			for _, approval := range msg.OutgoingApprovals {
-				approval.Version = k.ResetApprovalVersion(ctx, collection.CollectionId, "outgoing", msg.Creator, approval.ApprovalId)
-			}
-			userBalance.OutgoingApprovals = msg.OutgoingApprovals
+			newOutgoingApprovalsWithVersion = append(newOutgoingApprovalsWithVersion, newApproval)
 		}
+		userBalance.OutgoingApprovals = newOutgoingApprovalsWithVersion
 	}
 
 	if msg.UpdateIncomingApprovals {
@@ -147,33 +140,26 @@ func (k msgServer) UpdateUserApprovals(goCtx context.Context, msg *types.MsgUpda
 			existingApprovals[approval.ApprovalId] = approval
 		}
 
-		// If we didn't apply the default, we need to increment the versions only for changed approvals
-		if !appliedDefault {
-			newIncomingApprovalsWithVersion := []*types.UserIncomingApproval{}
-			for _, newApproval := range msg.IncomingApprovals {
-				existingApproval, exists := existingApprovals[newApproval.ApprovalId]
+		// Run diff-and-increment version logic uniformly (even when defaults were just applied)
+		// so modifying an inherited default approval increments its version instead of resetting to 0.
+		newIncomingApprovalsWithVersion := []*types.UserIncomingApproval{}
+		for _, newApproval := range msg.IncomingApprovals {
+			existingApproval, exists := existingApprovals[newApproval.ApprovalId]
 
-				// Only increment version if approval is new or changed (excluding Version field)
-				if !exists || !userIncomingApprovalEqual(normalizedIncomingApproval(existingApproval), newApproval) {
-					newVersion, err := k.IncrementApprovalVersion(ctx, collection.CollectionId, "incoming", msg.Creator, newApproval.ApprovalId)
-					if err != nil {
-						return nil, err
-					}
-					newApproval.Version = newVersion
-				} else {
-					// Keep existing version if approval hasn't changed
-					newApproval.Version = existingApproval.Version
+			// Only increment version if approval is new or changed (excluding Version field)
+			if !exists || !userIncomingApprovalEqual(normalizedIncomingApproval(existingApproval), newApproval) {
+				newVersion, err := k.IncrementApprovalVersion(ctx, collection.CollectionId, "incoming", msg.Creator, newApproval.ApprovalId)
+				if err != nil {
+					return nil, err
 				}
-				newIncomingApprovalsWithVersion = append(newIncomingApprovalsWithVersion, newApproval)
+				newApproval.Version = newVersion
+			} else {
+				// Keep existing version if approval hasn't changed
+				newApproval.Version = existingApproval.Version
 			}
-			userBalance.IncomingApprovals = newIncomingApprovalsWithVersion
-		} else {
-			// We did apply the default, so we need to ensure the version is kept at 0 - just don't double set it
-			for _, approval := range msg.IncomingApprovals {
-				approval.Version = k.ResetApprovalVersion(ctx, collection.CollectionId, "incoming", msg.Creator, approval.ApprovalId)
-			}
-			userBalance.IncomingApprovals = msg.IncomingApprovals
+			newIncomingApprovalsWithVersion = append(newIncomingApprovalsWithVersion, newApproval)
 		}
+		userBalance.IncomingApprovals = newIncomingApprovalsWithVersion
 	}
 
 	if msg.UpdateAutoApproveSelfInitiatedIncomingTransfers && userBalance.AutoApproveSelfInitiatedIncomingTransfers != msg.AutoApproveSelfInitiatedIncomingTransfers {

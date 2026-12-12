@@ -179,48 +179,10 @@ func (k msgServer) validateAddressListIdsForMint(ctx sdk.Context, collection *ty
 
 // setAutoApproveFlagsForPathAddress sets auto-approve flags for a path address
 // Path addresses are module addresses that need auto-approve flags set for proper operation.
-// This function only sets flags if they haven't been explicitly set already, to avoid
-// overriding user-configured settings (though path addresses should not have user settings).
-// Security: Each flag is checked individually and only set if not already set, preventing
-// unintended overrides of existing settings.
+// System path addresses must never inherit DefaultBalances approvals or permissions.
 func (k msgServer) setAutoApproveFlagsForPathAddress(ctx sdk.Context, collection *types.TokenCollection, pathAddress string, pathType string) error {
-	currBalances, _, err := k.GetBalanceOrApplyDefault(ctx, collection, pathAddress)
-	if err != nil {
-		return err
-	}
-
-	// Check each flag individually and only set if not already set
-	// This prevents overriding existing settings (defense-in-depth, though path addresses
-	// should not have user-configured settings)
-	flagsChanged := false
-
-	// Set AutoApproveAllIncomingTransfers only if not already set
-	// This is required for path addresses to receive tokens from any source
-	if !currBalances.AutoApproveAllIncomingTransfers {
-		currBalances.AutoApproveAllIncomingTransfers = true
-		flagsChanged = true
-	}
-
-	// Set AutoApproveSelfInitiatedOutgoingTransfers only if not already set
-	// This is required for path addresses to send tokens they initiated
-	if !currBalances.AutoApproveSelfInitiatedOutgoingTransfers {
-		currBalances.AutoApproveSelfInitiatedOutgoingTransfers = true
-		flagsChanged = true
-	}
-
-	// Set AutoApproveSelfInitiatedIncomingTransfers only if not already set
-	// This is required for path addresses to receive tokens they initiated
-	if !currBalances.AutoApproveSelfInitiatedIncomingTransfers {
-		currBalances.AutoApproveSelfInitiatedIncomingTransfers = true
-		flagsChanged = true
-	}
-
-	// Only save if flags were changed
-	if flagsChanged {
-		err := k.SetBalanceForAddress(ctx, collection, pathAddress, currBalances)
-		if err != nil {
-			return errorsmod.Wrapf(err, "failed to set auto-approve flags for %s path address", pathType)
-		}
+	if err := k.initCleanSystemBalanceStore(ctx, collection, pathAddress); err != nil {
+		return errorsmod.Wrapf(err, "failed to set auto-approve flags for %s path address", pathType)
 	}
 	return nil
 }

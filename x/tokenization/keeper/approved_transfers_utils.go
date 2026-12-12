@@ -136,6 +136,9 @@ func FilterApprovalsWithPrioritizedHandling(
 		prioritized := false
 
 		for _, prioritizedApproval := range prioritizedApprovals {
+			if prioritizedApproval == nil {
+				continue
+			}
 			if approval.ApprovalId == prioritizedApproval.ApprovalId && prioritizedApproval.ApprovalLevel == approvalLevel && approverAddress == prioritizedApproval.ApproverAddress {
 				prioritized = true
 				break
@@ -161,6 +164,9 @@ func FilterApprovalsWithPrioritizedHandling(
 		// Check if this approval is explicitly prioritized and version is correct
 		prioritizedAndVersionCorrect := false
 		for _, prioritizedApproval := range prioritizedApprovals {
+			if prioritizedApproval == nil {
+				continue
+			}
 			if approval.ApprovalId == prioritizedApproval.ApprovalId && prioritizedApproval.ApprovalLevel == approvalLevel && approverAddress == prioritizedApproval.ApproverAddress {
 				if prioritizedApproval.Version.IsNil() {
 					return nil, sdkerrors.Wrapf(types.ErrUintUnititialized, "version is uninitialized")

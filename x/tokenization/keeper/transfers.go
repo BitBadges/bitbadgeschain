@@ -63,7 +63,61 @@ func (k Keeper) HandleTransfers(ctx sdk.Context, collection *types.TokenCollecti
 	return k.handleTransfersInternal(ctx, collection, transfers, initiatedBy, nil)
 }
 
+// MaxTransferRecursionDepth caps nested cross-collection transfer calls (via badgeslp: coinTransfers).
+const MaxTransferRecursionDepth = 4
+
+type transferCallStackKey struct{}
+
+type transferCallStack struct {
+	activeCollections map[string]bool
+	depth             int
+}
+
+func getTransferCallStack(ctx sdk.Context) transferCallStack {
+	if v := ctx.Value(transferCallStackKey{}); v != nil {
+		if stack, ok := v.(transferCallStack); ok {
+			return stack
+		}
+	}
+	return transferCallStack{}
+}
+
+func pushTransferCallStack(ctx sdk.Context, collectionId sdkmath.Uint) (sdk.Context, error) {
+	prev := getTransferCallStack(ctx)
+	colKey := collectionId.String()
+	if prev.activeCollections[colKey] {
+		return ctx, sdkerrors.Wrapf(types.ErrInvalidRequest, "re-entrant transfer into collection %s is not allowed", colKey)
+	}
+	nextDepth := prev.depth + 1
+	if nextDepth > MaxTransferRecursionDepth {
+		return ctx, sdkerrors.Wrapf(types.ErrInvalidRequest, "transfer recursion depth %d exceeds maximum allowed depth %d", nextDepth, MaxTransferRecursionDepth)
+	}
+	nextActive := make(map[string]bool, len(prev.activeCollections)+1)
+	for k, v := range prev.activeCollections {
+		nextActive[k] = v
+	}
+	nextActive[colKey] = true
+	nextCtx := ctx.WithValue(transferCallStackKey{}, transferCallStack{
+		activeCollections: nextActive,
+		depth:             nextDepth,
+	})
+	return nextCtx, nil
+}
+
+func isCollectionActiveInTransferStack(ctx sdk.Context, collectionId sdkmath.Uint) bool {
+	return getTransferCallStack(ctx).activeCollections[collectionId.String()]
+}
+
+func getTransferRecursionDepth(ctx sdk.Context) int {
+	return getTransferCallStack(ctx).depth
+}
+
 func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.TokenCollection, transfers []*types.Transfer, initiatedBy string, tracking *TransferTrackingResult) error {
+	ctx, err := pushTransferCallStack(ctx, collection.CollectionId)
+	if err != nil {
+		return err
+	}
+
 	isArchived := types.GetIsArchived(ctx, collection)
 	if isArchived {
 		return customhookstypes.WrapErr(&ctx, ErrCollectionIsArchived, "collection is currently archived (read-only)")
@@ -410,6 +464,19 @@ func (k Keeper) HandleTransfer(
 					return &types.UserBalanceStore{}, &types.UserBalanceStore{}, sdkerrors.Wrapf(err, "incoming approvals for %s", to)
 				}
 			}
+		}
+	}
+
+	// Reload fromUserBalance and toUserBalance from KVStore after approval deduction and
+	// coin transfers so stale in-memory copies can never overwrite nested state mutations.
+	if !types.IsMintAddress(from) && !k.IsSpecialBackedAddress(ctx, collection, from) {
+		if latestFrom, found := k.GetUserBalanceFromStore(ctx, ConstructBalanceKey(from, collection.CollectionId)); found {
+			fromUserBalance = latestFrom
+		}
+	}
+	if !k.IsSpecialBackedAddress(ctx, collection, to) {
+		if latestTo, found := k.GetUserBalanceFromStore(ctx, ConstructBalanceKey(to, collection.CollectionId)); found {
+			toUserBalance = latestTo
 		}
 	}
 

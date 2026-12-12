@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -117,17 +118,28 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 		// Transient stores are intentionally excluded: the EVM keeper's
 		// snapshotmulti.Store only supports KV and object stores.
 	}
-	for _, k := range evmObjectKeys {
+	objectKeyNames := make([]string, 0, len(evmObjectKeys))
+	for name := range evmObjectKeys {
+		objectKeyNames = append(objectKeyNames, name)
+	}
+	slices.Sort(objectKeyNames)
+
+	var mountedObjectKeys []storetypes.StoreKey
+	for _, name := range objectKeyNames {
+		k := evmObjectKeys[name]
 		nonTransientKeys = append(nonTransientKeys, k)
+		mountedObjectKeys = append(mountedObjectKeys, k)
 	}
 
 	if len(kvStoreNames) == 0 {
 		panic("EVM keeper requires at least one KV store key for snapshotter initialization")
 	}
 
-	// Retained for the block-STM runner, which needs the same store-key surface
-	// to detect read/write conflicts. See configureTxRunner in app.go.
+	// evmNonTransientKeys is strictly for evmkeeper.NewKeeper (snapshotmulti.Store
+	// only supports KV and object stores). Block-STM collects ALL mounted stores
+	// (including transient/memory stores) plus evmObjectKeys in configureTxRunner.
 	app.evmNonTransientKeys = nonTransientKeys
+	app.evmObjectKeys = mountedObjectKeys
 
 	// Verify critical stores are included (stores that precompiles might access)
 	criticalStores := []string{

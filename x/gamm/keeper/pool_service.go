@@ -356,6 +356,9 @@ func (k Keeper) ExitPool(
 	if err != nil {
 		return sdk.Coins{}, err
 	}
+	if exitCoins.IsZero() {
+		return sdk.Coins{}, errorsmod.Wrapf(types.ErrInvalidMathApprox, "exit pool returned zero coins")
+	}
 	if !tokenOutMins.DenomsSubsetOf(exitCoins) || tokenOutMins.IsAnyGT(exitCoins) {
 		return sdk.Coins{}, errorsmod.Wrapf(types.ErrLimitMinAmount,
 			"Exit pool returned %s , minimum tokens out specified as %s",
@@ -419,6 +422,17 @@ func (k Keeper) ExitSwapExactAmountOut(
 	tokenOut sdk.Coin,
 	shareInMaxAmount osmomath.Int,
 ) (shareInAmount osmomath.Int, err error) {
+	// defer to catch panics, in case something internal overflows.
+	defer func() {
+		if r := recover(); r != nil {
+			if isErr, _ := osmoutils.IsOutOfGasError(r); isErr {
+				panic(r)
+			}
+			shareInAmount = osmomath.Int{}
+			err = fmt.Errorf("function ExitSwapExactAmountOut failed due to internal reason: %v", r)
+		}
+	}()
+
 	pool, err := k.GetCFMMPool(ctx, poolId)
 	if err != nil {
 		return osmomath.Int{}, err

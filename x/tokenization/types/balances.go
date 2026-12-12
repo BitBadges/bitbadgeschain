@@ -427,9 +427,9 @@ func SetBalances(newBalancesToSet []*Balance, balances []*Balance) ([]*Balance, 
 		}
 	}
 
-	// Sort by amount in increasing order
+	// Sort deterministically by (Amount, TokenIds, OwnershipTimes)
 	sort.Slice(balances, func(i, j int) bool {
-		return balances[i].Amount.LT(balances[j].Amount)
+		return compareBalancesOrder(balances[i], balances[j]) < 0
 	})
 
 	// See if we can merge on a cross-balance level
@@ -463,6 +463,65 @@ func SetBalances(newBalancesToSet []*Balance, balances []*Balance) ([]*Balance, 
 	}
 
 	return newBalances, err
+}
+
+func compareBalancesOrder(a, b *Balance) int {
+	if a == nil && b == nil {
+		return 0
+	}
+	if a == nil {
+		return -1
+	}
+	if b == nil {
+		return 1
+	}
+	if a.Amount.LT(b.Amount) {
+		return -1
+	}
+	if a.Amount.GT(b.Amount) {
+		return 1
+	}
+	if cmp := compareUintRangesOrder(a.TokenIds, b.TokenIds); cmp != 0 {
+		return cmp
+	}
+	return compareUintRangesOrder(a.OwnershipTimes, b.OwnershipTimes)
+}
+
+func compareUintRangesOrder(a, b []*UintRange) int {
+	minLen := len(a)
+	if len(b) < minLen {
+		minLen = len(b)
+	}
+	for i := 0; i < minLen; i++ {
+		if a[i] == nil && b[i] == nil {
+			continue
+		}
+		if a[i] == nil {
+			return -1
+		}
+		if b[i] == nil {
+			return 1
+		}
+		if a[i].Start.LT(b[i].Start) {
+			return -1
+		}
+		if a[i].Start.GT(b[i].Start) {
+			return 1
+		}
+		if a[i].End.LT(b[i].End) {
+			return -1
+		}
+		if a[i].End.GT(b[i].End) {
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
 
 func compareSlices(slice1, slice2 []*UintRange) bool {

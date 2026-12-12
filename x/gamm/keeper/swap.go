@@ -224,6 +224,10 @@ func (k Keeper) calculateAffiliateFees(
 		return totalFeeAmount, affiliateFees, nil
 	}
 
+	if len(affiliates) > poolmanagertypes.MaxAffiliates {
+		return osmomath.ZeroInt(), nil, customhookstypes.Err(&ctx, "too many affiliates: %d exceeds maximum %d", len(affiliates), poolmanagertypes.MaxAffiliates)
+	}
+
 	// Validate affiliates
 	totalBasisPoints := uint64(0)
 	for i, affiliate := range affiliates {
@@ -232,9 +236,13 @@ func (k Keeper) calculateAffiliateFees(
 			return osmomath.ZeroInt(), nil, customhookstypes.Err(&ctx, "affiliate_%d.address is required", i)
 		}
 
-		_, err := sdk.AccAddressFromBech32(affiliate.Address)
+		affiliateAddr, err := sdk.AccAddressFromBech32(affiliate.Address)
 		if err != nil {
 			return osmomath.ZeroInt(), nil, customhookstypes.Err(&ctx, "invalid affiliate_%d.address", i)
+		}
+
+		if k.bankKeeper.BlockedAddr(affiliateAddr) {
+			return osmomath.ZeroInt(), nil, customhookstypes.Err(&ctx, "affiliate_%d.address is a blocked address", i)
 		}
 
 		// Validate basis_points_fee
@@ -273,6 +281,9 @@ func (k Keeper) calculateAffiliateFees(
 
 		if feeAmount.IsPositive() {
 			affiliateFee := sdk.NewCoin(tokenOutDenom, feeAmount)
+			if err := k.bankKeeper.IsSendEnabledCoins(ctx, affiliateFee); err != nil {
+				return osmomath.ZeroInt(), nil, err
+			}
 			affiliateFees = append(affiliateFees, affiliateFee)
 			totalFeeAmount = totalFeeAmount.Add(feeAmount)
 		} else {

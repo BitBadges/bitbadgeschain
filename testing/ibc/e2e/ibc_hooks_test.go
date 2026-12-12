@@ -157,7 +157,8 @@ func (s *HooksTestSuite) TestOnRecvPacketWithInvalidMemo() {
 	err := ibctest.FundAccount(s.ChainA, sender, sdk.NewCoins(sdk.NewCoin(denom, amount.MulRaw(2))))
 	s.Require().NoError(err)
 
-	// Send transfer with invalid JSON memo
+	// Send transfer with malformed custom-hook JSON memo (plain non-JSON ICS-20 memos
+	// pass through as standard transfers per CHAIN-M11, while malformed hook payloads error).
 	token := sdk.NewCoin(denom, amount)
 	timeoutHeight := clienttypes.NewHeight(1, 110)
 
@@ -169,7 +170,7 @@ func (s *HooksTestSuite) TestOnRecvPacketWithInvalidMemo() {
 		receiver.String(),
 		timeoutHeight,
 		0,
-		"{invalid json", // Invalid memo
+		`{"swap_and_action": "invalid"}`, // Malformed custom-hook JSON payload
 	)
 
 	res, err := s.ChainA.SendMsgs(msg)

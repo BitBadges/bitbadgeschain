@@ -43,6 +43,10 @@ func (msg MsgCreateBalancerPool) ValidateBasic() error {
 		return err
 	}
 
+	if msg.PoolParams == nil {
+		return errorsmod.Wrap(types.ErrInvalidPool, "pool params cannot be nil")
+	}
+
 	err = msg.PoolParams.Validate(msg.PoolAssets)
 	if err != nil {
 		return err

@@ -221,31 +221,45 @@ func (h *RateLimitOverrideHooks) recordPendingSend(ctx sdk.Context, sourcePort, 
 	h.recordPendingTransfer(ctx, sourcePort, sourceChannel, sequence, denom, senderAddr, false)
 }
 
+// pendingScopeForConfig namespaces wildcard config pending-window records
+// separately from exact-channel config records so both can coexist for the
+// same packet and timeframe without overwriting each other.
+func pendingScopeForConfig(baseScope string, config *types.RateLimitConfig) string {
+	if config.ChannelId == "" {
+		return baseScope + ":*"
+	}
+	return baseScope
+}
+
 func (h *RateLimitOverrideHooks) recordPendingTransfer(ctx sdk.Context, sourcePort, sourceChannel string, sequence uint64, denom, senderAddr string, incoming bool) {
 	setWindow := h.keeper.SetPendingSendWindow
 	if incoming {
 		setWindow = h.keeper.SetPendingReceiveWindow
 	}
 	params := h.keeper.GetParams(ctx)
-	config := params.FindMatchingConfig(sourceChannel, denom)
-	if config == nil {
+	configs := params.FindMatchingConfigs(sourceChannel, denom)
+	if len(configs) == 0 {
 		return
 	}
 
-	flowChannel := config.FlowChannelID(sourceChannel)
+	for _, config := range configs {
+		flowChannel := config.FlowChannelID(sourceChannel)
+		supplyScope := pendingScopeForConfig(types.PendingSendScopeSupplyShift, config)
+		addrScope := pendingScopeForConfig(types.PendingSendScopeAddress, config)
 
-	for _, limit := range config.SupplyShiftLimits {
-		if limit.MaxAmount.IsZero() {
-			continue
+		for _, limit := range config.SupplyShiftLimits {
+			if limit.MaxAmount.IsZero() {
+				continue
+			}
+			window, _ := h.keeper.GetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+			setWindow(ctx, sourcePort, sourceChannel, sequence, supplyScope, limit.TimeframeType, limit.TimeframeDuration, window.WindowStart)
 		}
-		window, _ := h.keeper.GetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-		setWindow(ctx, sourcePort, sourceChannel, sequence, types.PendingSendScopeSupplyShift, limit.TimeframeType, limit.TimeframeDuration, window.WindowStart)
-	}
 
-	if senderAddr != "" {
-		for _, limit := range config.AddressLimits {
-			window, _ := h.keeper.GetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-			setWindow(ctx, sourcePort, sourceChannel, sequence, types.PendingSendScopeAddress, limit.TimeframeType, limit.TimeframeDuration, window.WindowStart)
+		if senderAddr != "" {
+			for _, limit := range config.AddressLimits {
+				window, _ := h.keeper.GetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				setWindow(ctx, sourcePort, sourceChannel, sequence, addrScope, limit.TimeframeType, limit.TimeframeDuration, window.WindowStart)
+			}
 		}
 	}
 }
@@ -326,54 +340,74 @@ func (h *RateLimitOverrideHooks) refundTransferTracking(ctx sdk.Context, packet 
 	defer deletePending(ctx, sourcePort, sourceChannel, sequence)
 
 	params := h.keeper.GetParams(ctx)
-	config := params.FindMatchingConfig(sourceChannel, denom)
-	if config == nil {
+	configs := params.FindMatchingConfigs(sourceChannel, denom)
+	if len(configs) == 0 {
 		return
 	}
-	flowChannel := config.FlowChannelID(sourceChannel)
 
-	// Reverse supply shift tracking. Outflow added amount.Neg(); undo by adding amount.
-	for _, limit := range config.SupplyShiftLimits {
-		if limit.MaxAmount.IsZero() {
-			continue
+	hasExactConfig := false
+	for _, cfg := range configs {
+		if cfg.ChannelId != "" {
+			hasExactConfig = true
+			break
 		}
-		debitedAt, found := getWindow(ctx, sourcePort, sourceChannel, sequence, types.PendingSendScopeSupplyShift, limit.TimeframeType, limit.TimeframeDuration)
-		if !found {
-			continue
-		}
-		h.keeper.ResetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-		window, _ := h.keeper.GetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-		if window.WindowStart != debitedAt {
-			continue
-		}
-		flow, _ := h.keeper.GetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-		flow.NetFlow = flow.NetFlow.Add(amount)
-		h.keeper.SetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, flow)
 	}
 
-	// Reverse per-address tracking. TotalAmount is tracked as Abs(), so subtract Abs().
-	if senderAddr != "" {
-		for _, limit := range config.AddressLimits {
-			debitedAt, found := getWindow(ctx, sourcePort, sourceChannel, sequence, types.PendingSendScopeAddress, limit.TimeframeType, limit.TimeframeDuration)
+	for _, config := range configs {
+		flowChannel := config.FlowChannelID(sourceChannel)
+		supplyScope := pendingScopeForConfig(types.PendingSendScopeSupplyShift, config)
+		addrScope := pendingScopeForConfig(types.PendingSendScopeAddress, config)
+
+		// Reverse supply shift tracking. Outflow added amount.Neg(); undo by adding amount.
+		for _, limit := range config.SupplyShiftLimits {
+			if limit.MaxAmount.IsZero() {
+				continue
+			}
+			debitedAt, found := getWindow(ctx, sourcePort, sourceChannel, sequence, supplyScope, limit.TimeframeType, limit.TimeframeDuration)
+			if !found && config.ChannelId == "" && !hasExactConfig {
+				// Backward compatibility for in-flight wildcard packets stored under the un-namespaced scope.
+				debitedAt, found = getWindow(ctx, sourcePort, sourceChannel, sequence, types.PendingSendScopeSupplyShift, limit.TimeframeType, limit.TimeframeDuration)
+			}
 			if !found {
 				continue
 			}
-			h.keeper.ResetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-			window, _ := h.keeper.GetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+			h.keeper.ResetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+			window, _ := h.keeper.GetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
 			if window.WindowStart != debitedAt {
 				continue
 			}
-			data, _ := h.keeper.GetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-			if data.TransferCount > 0 {
-				data.TransferCount--
+			flow, _ := h.keeper.GetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+			flow.NetFlow = flow.NetFlow.Add(amount)
+			h.keeper.SetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, flow)
+		}
+
+		// Reverse per-address tracking. TotalAmount is tracked as Abs(), so subtract Abs().
+		if senderAddr != "" {
+			for _, limit := range config.AddressLimits {
+				debitedAt, found := getWindow(ctx, sourcePort, sourceChannel, sequence, addrScope, limit.TimeframeType, limit.TimeframeDuration)
+				if !found && config.ChannelId == "" && !hasExactConfig {
+					debitedAt, found = getWindow(ctx, sourcePort, sourceChannel, sequence, types.PendingSendScopeAddress, limit.TimeframeType, limit.TimeframeDuration)
+				}
+				if !found {
+					continue
+				}
+				h.keeper.ResetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				window, _ := h.keeper.GetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				if window.WindowStart != debitedAt {
+					continue
+				}
+				data, _ := h.keeper.GetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				if data.TransferCount > 0 {
+					data.TransferCount--
+				}
+				absAmt := amount.Abs()
+				if data.TotalAmount.GTE(absAmt) {
+					data.TotalAmount = data.TotalAmount.Sub(absAmt)
+				} else {
+					data.TotalAmount = sdkmath.ZeroInt()
+				}
+				h.keeper.SetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, data)
 			}
-			absAmt := amount.Abs()
-			if data.TotalAmount.GTE(absAmt) {
-				data.TotalAmount = data.TotalAmount.Sub(absAmt)
-			} else {
-				data.TotalAmount = sdkmath.ZeroInt()
-			}
-			h.keeper.SetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, data)
 		}
 	}
 	// Unique-sender tracking is not reversed: we cannot know whether this sender
@@ -381,46 +415,49 @@ func (h *RateLimitOverrideHooks) refundTransferTracking(ctx sdk.Context, packet 
 	// tighter limit, not a quota drain.
 }
 
-// updateTrackingAfterTransfer updates all tracking after a successful transfer
+// updateTrackingAfterTransfer updates all tracking across every matching config after a successful transfer
 func (h *RateLimitOverrideHooks) updateTrackingAfterTransfer(ctx sdk.Context, channelID, denom string, amount sdkmath.Int, isInflow bool, senderAddr string) {
 	params := h.keeper.GetParams(ctx)
-	config := params.FindMatchingConfig(channelID, denom)
+	configs := params.FindMatchingConfigs(channelID, denom)
 
-	if config == nil {
+	if len(configs) == 0 {
 		return // No config, no tracking
 	}
-	channelID = config.FlowChannelID(channelID)
 
-	// Update multiple timeframe supply shift limits
-	for _, limit := range config.SupplyShiftLimits {
-		if limit.MaxAmount.IsZero() {
-			continue
-		}
-		h.keeper.ResetChannelFlowWindowWithTimeframe(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-		flow, _ := h.keeper.GetChannelFlowWithTimeframe(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-		flow.NetFlow = flow.NetFlow.Add(amount)
-		h.keeper.SetChannelFlowWithTimeframe(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration, flow)
-	}
+	for _, config := range configs {
+		flowChannel := config.FlowChannelID(channelID)
 
-	// Update unique sender tracking (only for inflows)
-	if isInflow && senderAddr != "" {
-		for _, limit := range config.UniqueSenderLimits {
-			if limit.MaxUniqueSenders == 0 {
+		// Update multiple timeframe supply shift limits
+		for _, limit := range config.SupplyShiftLimits {
+			if limit.MaxAmount.IsZero() {
 				continue
 			}
-			h.keeper.ResetUniqueSendersWindow(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-			h.keeper.AddUniqueSender(ctx, channelID, denom, senderAddr, limit.TimeframeType, limit.TimeframeDuration)
+			h.keeper.ResetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+			flow, _ := h.keeper.GetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+			flow.NetFlow = flow.NetFlow.Add(amount)
+			h.keeper.SetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, flow)
 		}
-	}
 
-	// Update per-address tracking
-	if senderAddr != "" {
-		for _, limit := range config.AddressLimits {
-			h.keeper.ResetAddressTransferWindow(ctx, senderAddr, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-			data, _ := h.keeper.GetAddressTransferData(ctx, senderAddr, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-			data.TransferCount++
-			data.TotalAmount = data.TotalAmount.Add(amount.Abs()) // Use absolute value for tracking
-			h.keeper.SetAddressTransferData(ctx, senderAddr, channelID, denom, limit.TimeframeType, limit.TimeframeDuration, data)
+		// Update unique sender tracking (only for inflows)
+		if isInflow && senderAddr != "" {
+			for _, limit := range config.UniqueSenderLimits {
+				if limit.MaxUniqueSenders == 0 {
+					continue
+				}
+				h.keeper.ResetUniqueSendersWindow(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				h.keeper.AddUniqueSender(ctx, flowChannel, denom, senderAddr, limit.TimeframeType, limit.TimeframeDuration)
+			}
+		}
+
+		// Update per-address tracking
+		if senderAddr != "" {
+			for _, limit := range config.AddressLimits {
+				h.keeper.ResetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				data, _ := h.keeper.GetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				data.TransferCount++
+				data.TotalAmount = data.TotalAmount.Add(amount.Abs()) // Use absolute value for tracking
+				h.keeper.SetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, data)
+			}
 		}
 	}
 }

@@ -43,9 +43,17 @@ func (msg MsgCreateStableswapPool) ValidateBasic() error {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "Invalid sender address (%s)", err)
 	}
 
+	if msg.PoolParams == nil {
+		return errorsmod.Wrap(types.ErrInvalidPool, "pool params cannot be nil")
+	}
+
 	err = msg.PoolParams.Validate()
 	if err != nil {
 		return err
+	}
+
+	if err = msg.InitialPoolLiquidity.Validate(); err != nil {
+		return errorsmod.Wrapf(sdkerrors.ErrInvalidCoins, "invalid initial pool liquidity: %s", err)
 	}
 
 	// validation for scaling factors

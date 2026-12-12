@@ -14,6 +14,8 @@ import (
 const (
 	// MaxUint64Value represents the maximum value for uint64
 	MaxUint64Value = math.MaxUint64
+	// MaxMerkleProofs caps the number of Merkle proofs allowed per transfer.
+	MaxMerkleProofs = 100
 )
 
 var (
@@ -616,16 +618,19 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 			return sdkerrors.Wrapf(ErrInvalidRequest, "invalid approval id at index %d: %s", i, err.Error())
 		}
 
-		if collectionApprovals[i].ApprovalId == "All" {
-			return sdkerrors.Wrapf(ErrInvalidRequest, "approval id can not be All at index %d", i)
+		reservedApprovalIds := []string{
+			"None", "All", "AllWithMint", "Mint", "Total", "Manager",
+			"default-outgoing", "default-incoming", "self-initiated-outgoing", "self-initiated-incoming", "all-incoming", "all-incoming-transfers", "one-time-outgoing",
 		}
-
-		reservedApprovalIds := []string{"default-outgoing", "default-incoming", "self-initiated-outgoing", "self-initiated-incoming", "all-incoming", "all-incoming-transfers", "one-time-outgoing"}
 
 		for _, reservedApprovalId := range reservedApprovalIds {
 			if collectionApprovals[i].ApprovalId == reservedApprovalId {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "approval id can not be %s at index %d", reservedApprovalId, i)
 			}
+		}
+
+		if strings.HasPrefix(collectionApprovals[i].ApprovalId, "AllWithout") {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "approval id can not start with AllWithout at index %d: %s", i, collectionApprovals[i].ApprovalId)
 		}
 
 		for j := i + 1; j < len(collectionApprovals); j++ {
@@ -728,6 +733,20 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 
 			if err := ValidateMerkleChallenges(approvalCriteria.MerkleChallenges, usingLeafIndexForTransferOrder, challengeTrackerIdForTransferOrder); err != nil {
 				return sdkerrors.Wrapf(err, "invalid challenges")
+			}
+
+			for j, ethChallenge := range approvalCriteria.EthSignatureChallenges {
+				if ethChallenge == nil {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d is nil", j)
+				}
+				if err := ValidateStrictETHAddress(ethChallenge.Signer); err != nil {
+					return sdkerrors.Wrapf(err, "ETH signature challenge at index %d has invalid signer", j)
+				}
+				if ethChallenge.ChallengeTrackerId != "" {
+					if err := ValidateApprovalId(ethChallenge.ChallengeTrackerId); err != nil {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d has invalid challengeTrackerId: %s", j, err)
+					}
+				}
 			}
 
 			if err := ValidateEVMQueryChallenges(approvalCriteria.EvmQueryChallenges); err != nil {
@@ -1095,7 +1114,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							}
 						}
 					} else if !manualBalancesIsBasicallyNil && sequentialTransferIsBasicallyNil {
-						for _, manualTransfer := range approvalCriteria.PredeterminedBalances.ManualBalances {
+						for idx, manualTransfer := range approvalCriteria.PredeterminedBalances.ManualBalances {
+							if manualTransfer == nil {
+								return sdkerrors.Wrapf(ErrInvalidRequest, "manual balance entry at index %d is nil", idx)
+							}
 							manualTransfer.Balances, err = ValidateBalances(ctx, manualTransfer.Balances, canChangeValues)
 							if err != nil {
 								return err
@@ -1206,6 +1228,12 @@ func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTr
 			}
 		}
 
+		if challenge.LeafSigner != "" {
+			if err := ValidateStrictETHAddress(challenge.LeafSigner); err != nil {
+				return sdkerrors.Wrapf(err, "merkle challenge at index %d has invalid leafSigner", i)
+			}
+		}
+
 		maxOneUsePerLeaf := challenge.MaxUsesPerLeaf.Equal(sdkmath.NewUint(1))
 
 		if !maxOneUsePerLeaf && usingLeafIndexForTransferOrder && challenge.ChallengeTrackerId == challengeTrackerIdForTransferOrder {
@@ -1218,6 +1246,9 @@ func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTr
 		}
 
 		for j := i + 1; j < len(challenges); j++ {
+			if challenges[j] == nil {
+				continue
+			}
 			if challenge.ChallengeTrackerId == challenges[j].ChallengeTrackerId {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate challenge ids")
 			}
@@ -1305,8 +1336,26 @@ func ValidateTransferWithInvariants(ctx sdk.Context, transfer *Transfer, canChan
 }
 
 func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool) error {
+	if transfer == nil {
+		return sdkerrors.Wrapf(ErrInvalidTransfers, "transfer cannot be nil")
+	}
+
 	if err := ValidateETHSignatureProofs(transfer.EthSignatureProofs); err != nil {
 		return err
+	}
+
+	if len(transfer.MerkleProofs) > MaxMerkleProofs {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "too many merkle proofs: %d exceeds maximum %d", len(transfer.MerkleProofs), MaxMerkleProofs)
+	}
+	for i, proof := range transfer.MerkleProofs {
+		if proof == nil {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof at index %d cannot be nil", i)
+		}
+		for j, aunt := range proof.Aunts {
+			if aunt == nil {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] cannot be nil", i, j)
+			}
+		}
 	}
 	var err error
 
@@ -1338,7 +1387,10 @@ func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool)
 	}
 
 	if len(transfer.PrioritizedApprovals) > 0 {
-		for _, prioritizedApproval := range transfer.PrioritizedApprovals {
+		for i, prioritizedApproval := range transfer.PrioritizedApprovals {
+			if prioritizedApproval == nil {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "prioritized approval at index %d cannot be nil", i)
+			}
 			if prioritizedApproval.Version.IsNil() {
 				return sdkerrors.Wrapf(ErrUintUnititialized, "version is uninitialized")
 			}
@@ -1559,6 +1611,61 @@ func ValidateEVMQueryChallenges(challenges []*EVMQueryChallenge) error {
 		}
 	}
 
+	return nil
+}
+
+// ValidateStrictETHAddress validates that address is strictly "0x" followed by 40 hex characters
+// and is not the zero address (0x0000...0000).
+func ValidateStrictETHAddress(address string) error {
+	if len(address) != 42 || address[:2] != "0x" {
+		return sdkerrors.Wrapf(ErrInvalidAddress, "ETH address must be 0x followed by 40 hex characters, got %q", address)
+	}
+	allZero := true
+	for _, c := range address[2:] {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return sdkerrors.Wrapf(ErrInvalidAddress, "ETH address contains non-hex character: %q", address)
+		}
+		if c != '0' {
+			allZero = false
+		}
+	}
+	if allZero {
+		return sdkerrors.Wrapf(ErrInvalidAddress, "ETH address cannot be the zero address")
+	}
+	return nil
+}
+
+// ValidateDefaultBalancesWithNoForcefulPostMintTransfers ensures DefaultBalances cannot be used
+// to bypass the NoForcefulPostMintTransfers invariant by pre-installing approvals or freezing
+// user approval/auto-approve update permissions (while preserving legitimate opt-out defaults
+// such as autoApproveAllIncomingTransfers=true when users retain full permission to change it).
+func ValidateDefaultBalancesWithNoForcefulPostMintTransfers(defaultBalances *UserBalanceStore, noForcefulPostMintTransfers bool) error {
+	if !noForcefulPostMintTransfers || defaultBalances == nil {
+		return nil
+	}
+	if len(defaultBalances.OutgoingApprovals) > 0 {
+		return sdkerrors.Wrap(ErrInvalidRequest, "noForcefulPostMintTransfers invariant is enabled: defaultBalances.outgoingApprovals must be empty")
+	}
+	if len(defaultBalances.IncomingApprovals) > 0 {
+		return sdkerrors.Wrap(ErrInvalidRequest, "noForcefulPostMintTransfers invariant is enabled: defaultBalances.incomingApprovals must be empty")
+	}
+	if defaultBalances.UserPermissions != nil {
+		for _, perm := range defaultBalances.UserPermissions.CanUpdateOutgoingApprovals {
+			if perm != nil && len(perm.PermanentlyForbiddenTimes) > 0 {
+				return sdkerrors.Wrap(ErrInvalidRequest, "noForcefulPostMintTransfers invariant is enabled: defaultBalances.userPermissions.canUpdateOutgoingApprovals cannot have permanentlyForbiddenTimes")
+			}
+		}
+		for _, perm := range defaultBalances.UserPermissions.CanUpdateIncomingApprovals {
+			if perm != nil && len(perm.PermanentlyForbiddenTimes) > 0 {
+				return sdkerrors.Wrap(ErrInvalidRequest, "noForcefulPostMintTransfers invariant is enabled: defaultBalances.userPermissions.canUpdateIncomingApprovals cannot have permanentlyForbiddenTimes")
+			}
+		}
+		for _, perm := range defaultBalances.UserPermissions.CanUpdateAutoApproveAllIncomingTransfers {
+			if perm != nil && len(perm.PermanentlyForbiddenTimes) > 0 {
+				return sdkerrors.Wrap(ErrInvalidRequest, "noForcefulPostMintTransfers invariant is enabled: defaultBalances.userPermissions.canUpdateAutoApproveAllIncomingTransfers cannot have permanentlyForbiddenTimes")
+			}
+		}
+	}
 	return nil
 }
 

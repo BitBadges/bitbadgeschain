@@ -49,6 +49,10 @@ func CalcExitPool(ctx sdk.Context, pool types.CFMMPoolI, exitingShares osmomath.
 		exitedCoins = append(exitedCoins, sdk.Coin{Denom: asset.Denom, Amount: exitAmt})
 	}
 
+	if exitedCoins.IsZero() {
+		return sdk.Coins{}, errorsmod.Wrapf(types.ErrInvalidMathApprox, "exited coins cannot be zero")
+	}
+
 	return exitedCoins, nil
 }
 

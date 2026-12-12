@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/subtle"
 	"fmt"
+	"math/big"
 
 	errorsmod "cosmossdk.io/errors"
 
@@ -225,11 +226,33 @@ func (pubKey PubKey) verifySignatureAsEIP712(msg, sig []byte) bool {
 	return false
 }
 
+var (
+	secp256k1N     = crypto.S256().Params().N
+	secp256k1HalfN = new(big.Int).Rsh(secp256k1N, 1)
+)
+
 // Perform standard ECDSA signature verification for the given raw bytes and signature.
+// Enforces EIP-2 low-S (1 <= s <= secp256k1N/2) to prevent signature malleability
+// and validates the recovery ID byte V (only 0, 1, 27, or 28) when a 65-byte signature is supplied.
 func (pubKey PubKey) verifySignatureECDSA(msg, sig []byte) bool {
 	if len(sig) == crypto.SignatureLength {
-		// remove recovery ID (V) if contained in the signature
-		sig = sig[:len(sig)-1]
+		v := sig[crypto.RecoveryIDOffset]
+		if v != 0 && v != 1 && v != 27 && v != 28 {
+			return false
+		}
+		// remove validated recovery ID (V)
+		sig = sig[:crypto.RecoveryIDOffset]
+	} else if len(sig) != crypto.RecoveryIDOffset {
+		return false
+	}
+
+	r := new(big.Int).SetBytes(sig[:32])
+	s := new(big.Int).SetBytes(sig[32:64])
+	if r.Sign() <= 0 || r.Cmp(secp256k1N) >= 0 {
+		return false
+	}
+	if s.Sign() <= 0 || s.Cmp(secp256k1HalfN) > 0 {
+		return false
 	}
 
 	// the signature needs to be in [R || S] format when provided to VerifySignature

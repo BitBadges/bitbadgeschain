@@ -45,6 +45,18 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 		if hasNonZeroBalance(escrow) {
 			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "wrapper path %s still escrows tokens for outstanding %s coins", path.Denom, WrappedDenomPrefix+collection.CollectionId.String()+":"+path.Denom)
 		}
+		if k.gammKeeper != nil {
+			for _, prefix := range []string{WrappedDenomPrefix, AliasDenomPrefix} {
+				denom := prefix + collection.CollectionId.String() + ":" + path.Denom
+				used, err := k.gammKeeper.HasPoolForDenom(ctx, denom)
+				if err != nil {
+					return nil, err
+				}
+				if used {
+					return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "wrapper denom %s is still a pool asset", denom)
+				}
+			}
+		}
 	}
 	if collection.Invariants != nil && collection.Invariants.CosmosCoinBackedPath != nil {
 		stats, _ := k.GetCollectionStatsFromStore(ctx, collection.CollectionId)
@@ -61,12 +73,15 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "alias %s still has bank coins in circulation", denom)
 		}
 		if k.gammKeeper != nil {
-			used, err := k.gammKeeper.HasPoolForDenom(ctx, denom)
-			if err != nil {
-				return nil, err
-			}
-			if used {
-				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "alias %s is still a pool asset", denom)
+			for _, prefix := range []string{AliasDenomPrefix, WrappedDenomPrefix} {
+				checkDenom := prefix + collection.CollectionId.String() + ":" + path.Denom
+				used, err := k.gammKeeper.HasPoolForDenom(ctx, checkDenom)
+				if err != nil {
+					return nil, err
+				}
+				if used {
+					return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "alias %s is still a pool asset", checkDenom)
+				}
 			}
 		}
 	}

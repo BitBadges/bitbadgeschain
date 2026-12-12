@@ -2,7 +2,6 @@ package types
 
 import (
 	"fmt"
-	"math"
 
 	channeltypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/04-channel/types"
 	ibcexported "github.com/lfdt-ibc/ibc-go/v11/modules/core/exported"
@@ -29,10 +28,20 @@ func DefaultParams() Params {
 
 // Validate validates params
 func (p Params) Validate() error {
+	type channelDenomKey struct {
+		channelID string
+		denom     string
+	}
+	seen := make(map[channelDenomKey]int, len(p.RateLimits))
 	for i, config := range p.RateLimits {
 		if err := config.Validate(); err != nil {
 			return fmt.Errorf("invalid rate limit config at index %d: %w", i, err)
 		}
+		k := channelDenomKey{channelID: config.ChannelId, denom: config.Denom}
+		if prevIdx, exists := seen[k]; exists {
+			return fmt.Errorf("duplicate rate limit config for channel_id=%q denom=%q at indices %d and %d", config.ChannelId, config.Denom, prevIdx, i)
+		}
+		seen[k] = i
 	}
 	return nil
 }
@@ -44,25 +53,48 @@ func (c RateLimitConfig) Validate() error {
 		return fmt.Errorf("denom must be specified (empty denoms are not allowed)")
 	}
 
-	// Validate supply shift limits
+	type timeframeKey struct {
+		timeframeType     TimeframeType
+		timeframeDuration int64
+	}
+
+	// Validate supply shift limits and reject duplicate (TimeframeType, TimeframeDuration) pairs
+	seenSupply := make(map[timeframeKey]int, len(c.SupplyShiftLimits))
 	for i, limit := range c.SupplyShiftLimits {
 		if err := limit.Validate(); err != nil {
 			return fmt.Errorf("invalid supply_shift_limits[%d]: %w", i, err)
 		}
+		tk := timeframeKey{timeframeType: limit.TimeframeType, timeframeDuration: limit.TimeframeDuration}
+		if prevIdx, exists := seenSupply[tk]; exists {
+			return fmt.Errorf("duplicate supply_shift_limits timeframe (%s, %d) at indices %d and %d", limit.TimeframeType, limit.TimeframeDuration, prevIdx, i)
+		}
+		seenSupply[tk] = i
 	}
 
-	// Validate unique sender limits
+	// Validate unique sender limits and reject duplicate (TimeframeType, TimeframeDuration) pairs
+	seenSenders := make(map[timeframeKey]int, len(c.UniqueSenderLimits))
 	for i, limit := range c.UniqueSenderLimits {
 		if err := limit.Validate(); err != nil {
 			return fmt.Errorf("invalid unique_sender_limits[%d]: %w", i, err)
 		}
+		tk := timeframeKey{timeframeType: limit.TimeframeType, timeframeDuration: limit.TimeframeDuration}
+		if prevIdx, exists := seenSenders[tk]; exists {
+			return fmt.Errorf("duplicate unique_sender_limits timeframe (%s, %d) at indices %d and %d", limit.TimeframeType, limit.TimeframeDuration, prevIdx, i)
+		}
+		seenSenders[tk] = i
 	}
 
-	// Validate address limits
+	// Validate address limits and reject duplicate (TimeframeType, TimeframeDuration) pairs
+	seenAddress := make(map[timeframeKey]int, len(c.AddressLimits))
 	for i, limit := range c.AddressLimits {
 		if err := limit.Validate(); err != nil {
 			return fmt.Errorf("invalid address_limits[%d]: %w", i, err)
 		}
+		tk := timeframeKey{timeframeType: limit.TimeframeType, timeframeDuration: limit.TimeframeDuration}
+		if prevIdx, exists := seenAddress[tk]; exists {
+			return fmt.Errorf("duplicate address_limits timeframe (%s, %d) at indices %d and %d", limit.TimeframeType, limit.TimeframeDuration, prevIdx, i)
+		}
+		seenAddress[tk] = i
 	}
 
 	return nil
@@ -98,6 +130,12 @@ func (a AddressLimit) Validate() error {
 const (
 	SecondsPerHour int64 = 3600
 	SecondsPerDay  int64 = 24 * 3600
+
+	// Safe upper bounds on timeframe durations to prevent int64 overflow and
+	// effectively-infinite rate-limit windows.
+	MaxBlockTimeframeDuration int64 = 1_000_000_000 // 10^9 blocks
+	MaxHourTimeframeDuration  int64 = 365 * 24      // 365 days in hours
+	MaxDayTimeframeDuration   int64 = 365           // 365 days
 )
 
 // TimeframeDurationInSeconds converts an HOUR or DAY timeframe duration to
@@ -113,28 +151,33 @@ func TimeframeDurationInSeconds(timeframeType TimeframeType, timeframeDuration i
 	}
 }
 
-// validateTimeframeDuration rejects unspecified types, non-positive durations
-// and HOUR/DAY durations whose second count does not fit in int64.
+// validateTimeframeDuration allowlists only BLOCK, HOUR, and DAY timeframe types
+// and enforces positive, safely-bounded durations.
 func validateTimeframeDuration(timeframeType TimeframeType, timeframeDuration int64) error {
-	if timeframeType == TimeframeType_TIMEFRAME_TYPE_UNSPECIFIED {
-		return fmt.Errorf("timeframe_type must be specified")
-	}
 	if timeframeDuration <= 0 {
 		return fmt.Errorf("timeframe_duration must be positive: %d", timeframeDuration)
 	}
-	var secondsPerUnit int64
 	switch timeframeType {
-	case TimeframeType_TIMEFRAME_TYPE_HOUR:
-		secondsPerUnit = SecondsPerHour
-	case TimeframeType_TIMEFRAME_TYPE_DAY:
-		secondsPerUnit = SecondsPerDay
-	default:
+	case TimeframeType_TIMEFRAME_TYPE_BLOCK:
+		if timeframeDuration > MaxBlockTimeframeDuration {
+			return fmt.Errorf("timeframe_duration too large for BLOCK (max %d): %d", MaxBlockTimeframeDuration, timeframeDuration)
+		}
 		return nil
+	case TimeframeType_TIMEFRAME_TYPE_HOUR:
+		if timeframeDuration > MaxHourTimeframeDuration {
+			return fmt.Errorf("timeframe_duration too large for HOUR (max %d): %d", MaxHourTimeframeDuration, timeframeDuration)
+		}
+		return nil
+	case TimeframeType_TIMEFRAME_TYPE_DAY:
+		if timeframeDuration > MaxDayTimeframeDuration {
+			return fmt.Errorf("timeframe_duration too large for DAY (max %d): %d", MaxDayTimeframeDuration, timeframeDuration)
+		}
+		return nil
+	case TimeframeType_TIMEFRAME_TYPE_UNSPECIFIED:
+		return fmt.Errorf("timeframe_type must be specified")
+	default:
+		return fmt.Errorf("unsupported timeframe_type: %d", timeframeType)
 	}
-	if timeframeDuration > math.MaxInt64/secondsPerUnit {
-		return fmt.Errorf("timeframe_duration too large: %d", timeframeDuration)
-	}
-	return nil
 }
 
 // FindMatchingConfig finds the first rate limit config that matches the given channel and denom
@@ -144,6 +187,18 @@ func validateTimeframeDuration(timeframeType TimeframeType, timeframeDuration in
 // - Denom must exactly match (empty denoms are not allowed in configs)
 // - Both must match (channel can be empty to match all, but denom must match exactly)
 func (p Params) FindMatchingConfig(channelID, denom string) *RateLimitConfig {
+	matches := p.FindMatchingConfigs(channelID, denom)
+	if len(matches) == 0 {
+		return nil
+	}
+	return matches[0]
+}
+
+// FindMatchingConfigs returns all rate limit configs that match the given channel and denom
+// (both exact-channel configs and wildcard "" configs) so stricter per-channel limits are
+// never shadowed by wildcards and global wildcard caps always hold.
+func (p Params) FindMatchingConfigs(channelID, denom string) []*RateLimitConfig {
+	var matches []*RateLimitConfig
 	for i := range p.RateLimits {
 		config := &p.RateLimits[i]
 
@@ -154,10 +209,10 @@ func (p Params) FindMatchingConfig(channelID, denom string) *RateLimitConfig {
 		denomMatch := config.Denom == denom
 
 		if channelMatch && denomMatch {
-			return config
+			matches = append(matches, config)
 		}
 	}
-	return nil
+	return matches
 }
 
 // FlowChannelID returns the channel id under which flow for a packet on
