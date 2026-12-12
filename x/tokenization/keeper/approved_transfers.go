@@ -3,6 +3,7 @@ package keeper
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -1145,10 +1146,15 @@ func (k Keeper) GetPredeterminedBalancesForPrecalculationId(
 
 			// calculate the current approved balances from the numIncrements and predeterminedBalances
 			predeterminedBalances := []*types.Balance{}
-			if approvalCriteria.PredeterminedBalances.ManualBalances != nil {
-				if numIncrements.LT(sdkmath.NewUint(uint64(len(approvalCriteria.PredeterminedBalances.ManualBalances)))) {
-					predeterminedBalances = types.DeepCopyBalances(approvalCriteria.PredeterminedBalances.ManualBalances[numIncrements.Uint64()].Balances)
+			if len(approvalCriteria.PredeterminedBalances.ManualBalances) > 0 {
+				if !numIncrements.BigInt().IsUint64() || numIncrements.Uint64() >= uint64(len(approvalCriteria.PredeterminedBalances.ManualBalances)) {
+					return []*types.Balance{}, sdkerrors.Wrapf(ErrDisallowedTransfer, "manual balances exhausted for approval id: %s", precalculationId)
 				}
+				manualEntry := approvalCriteria.PredeterminedBalances.ManualBalances[numIncrements.Uint64()]
+				if manualEntry == nil {
+					return []*types.Balance{}, sdkerrors.Wrapf(ErrDisallowedTransfer, "manual balance entry is nil for approval id: %s", precalculationId)
+				}
+				predeterminedBalances = types.DeepCopyBalances(manualEntry.Balances)
 			} else if approvalCriteria.PredeterminedBalances.IncrementedBalances != nil {
 				var err error
 				predeterminedBalances, err = types.IncrementBalances(
@@ -1186,9 +1192,13 @@ func (k Keeper) GetPredeterminedBalancesForPrecalculationId(
 						precalculationOptions.ScalingMultiplier.String(), maxMul.String())
 				}
 
-				// Scale all balance amounts
+				// Scale all balance amounts with uint256 overflow check
 				for _, balance := range predeterminedBalances {
-					balance.Amount = balance.Amount.Mul(precalculationOptions.ScalingMultiplier)
+					prod := new(big.Int).Mul(balance.Amount.BigInt(), precalculationOptions.ScalingMultiplier.BigInt())
+					if prod.BitLen() > sdkmath.MaxBitLen {
+						return []*types.Balance{}, sdkerrors.Wrap(types.ErrOverflow, "scaled balance amount exceeds 256-bit maximum")
+					}
+					balance.Amount = sdkmath.NewUintFromBigInt(prod)
 				}
 			}
 

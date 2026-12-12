@@ -129,8 +129,8 @@ func (k Keeper) ResetChannelFlowWindow(ctx sdk.Context, channelID, denom string,
 	currentHeight := ctx.BlockHeight()
 	window, found := k.GetChannelFlowWindow(ctx, channelID, denom)
 
-	// Fixed window expiration check: window expires when currentHeight >= WindowStart + WindowDuration
-	if !found || currentHeight >= window.WindowStart+window.WindowDuration {
+	// Fixed window expiration check (overflow-safe)
+	if !found || isWindowExpired(currentHeight, window.WindowStart, window.WindowDuration) {
 		newWindow := types.ChannelFlowWindow{
 			WindowStart:    currentHeight, // Always set to current block height (never future)
 			WindowDuration: windowDuration,
@@ -151,109 +151,126 @@ func (k Keeper) UpdateChannelFlow(ctx sdk.Context, channelID, denom string, amou
 	// New code should use timeframe-based tracking via updateTrackingAfterTransfer
 }
 
-// CheckRateLimit checks if a transfer would exceed the rate limit
-// Returns error acknowledgement if rate limit would be exceeded, success acknowledgement otherwise
-// senderAddr is the address of the sender (empty string if not available)
+// CheckRateLimit checks if a transfer would exceed ANY matching rate limit
+// (both exact-channel configs and wildcard "" configs).
+// CheckRateLimit is strictly read-only: it computes effective window state in
+// memory without mutating KVStore so rejected packets cannot reset expired windows.
+// Returns error acknowledgement if any rate limit would be exceeded, success acknowledgement otherwise.
+// senderAddr is the address of the sender (empty string if not available).
 func (k Keeper) CheckRateLimit(ctx sdk.Context, channelID string, denom string, amount sdkmath.Int, isInflow bool, senderAddr string) ibcexported.Acknowledgement {
 	params := k.GetParams(ctx)
 
-	// Find matching config for this channel and denom
-	config := params.FindMatchingConfig(channelID, denom)
+	// Find ALL matching configs for this channel and denom (exact-channel + wildcard "")
+	configs := params.FindMatchingConfigs(channelID, denom)
 
 	// If no config matches, allow the transfer (no rate limit)
-	if config == nil {
+	if len(configs) == 0 {
 		return types.NewSuccessAcknowledgement()
 	}
-	channelID = config.FlowChannelID(channelID)
 
-	// Check multiple timeframe supply shift limits
-	for _, limit := range config.SupplyShiftLimits {
-		if limit.MaxAmount.IsZero() {
-			continue // Limit disabled
-		}
+	for _, config := range configs {
+		flowChannel := config.FlowChannelID(channelID)
 
-		// Reset window if needed
-		k.ResetChannelFlowWindowWithTimeframe(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-
-		// Get current flow
-		flow, _ := k.GetChannelFlowWithTimeframe(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-
-		// Calculate new flow after this transfer
-		newFlow := flow.NetFlow
-		if isInflow {
-			newFlow = newFlow.Add(amount)
-		} else {
-			newFlow = newFlow.Sub(amount)
-		}
-
-		// Check if the absolute value of net flow exceeds the limit
-		absNewFlow := newFlow.Abs()
-		if absNewFlow.GT(limit.MaxAmount) {
-			return types.NewCustomErrorAcknowledgement(
-				fmt.Sprintf("rate limit exceeded: supply shift limit exceeded: channel=%s, denom=%s, amount=%s, limit=%s, new_flow=%s", channelID, denom, amount.String(), limit.MaxAmount.String(), absNewFlow.String()),
-			)
-		}
-	}
-
-	// Check unique sender limits (only for inflows with sender address)
-	if isInflow && senderAddr != "" {
-		for _, limit := range config.UniqueSenderLimits {
-			if limit.MaxUniqueSenders == 0 {
+		// Check multiple timeframe supply shift limits
+		for _, limit := range config.SupplyShiftLimits {
+			if limit.MaxAmount.IsZero() {
 				continue // Limit disabled
 			}
 
-			// Reset window if needed
-			k.ResetUniqueSendersWindow(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
+			now, windowDuration := windowClock(ctx, limit.TimeframeType, limit.TimeframeDuration)
+			window, found := k.GetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
 
-			// Get current unique senders
-			senders, _ := k.GetUniqueSenders(ctx, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-
-			// Check if sender is already in the list
-			senderExists := false
-			for _, addr := range senders.Senders {
-				if addr == senderAddr {
-					senderExists = true
-					break
-				}
+			currentNetFlow := sdkmath.ZeroInt()
+			if found && !isWindowExpired(now, window.WindowStart, windowDuration) {
+				flow, _ := k.GetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				currentNetFlow = flow.NetFlow
 			}
 
-			// If sender doesn't exist, check if adding them would exceed limit
-			if !senderExists {
-				if int64(len(senders.Senders)) >= limit.MaxUniqueSenders {
-					return types.NewCustomErrorAcknowledgement(
-						fmt.Sprintf("rate limit exceeded: unique sender limit exceeded: channel=%s, denom=%s, sender=%s, current_unique_senders=%d, max_unique_senders=%d", channelID, denom, senderAddr, len(senders.Senders), limit.MaxUniqueSenders),
-					)
+			// Calculate new flow after this transfer
+			newFlow := currentNetFlow
+			if isInflow {
+				newFlow = newFlow.Add(amount)
+			} else {
+				newFlow = newFlow.Sub(amount)
+			}
+
+			// Check if the absolute value of net flow exceeds the limit
+			absNewFlow := newFlow.Abs()
+			if absNewFlow.GT(limit.MaxAmount) {
+				return types.NewCustomErrorAcknowledgement(
+					fmt.Sprintf("rate limit exceeded: supply shift limit exceeded: channel=%s, denom=%s, amount=%s, limit=%s, new_flow=%s", flowChannel, denom, amount.String(), limit.MaxAmount.String(), absNewFlow.String()),
+				)
+			}
+		}
+
+		// Check unique sender limits (only for inflows with sender address)
+		if isInflow && senderAddr != "" {
+			for _, limit := range config.UniqueSenderLimits {
+				if limit.MaxUniqueSenders == 0 {
+					continue // Limit disabled
+				}
+
+				now, windowDuration := windowClock(ctx, limit.TimeframeType, limit.TimeframeDuration)
+				window, found := k.GetUniqueSendersWindow(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+
+				var currentSenders []string
+				if found && !isWindowExpired(now, window.WindowStart, windowDuration) {
+					senders, _ := k.GetUniqueSenders(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+					currentSenders = senders.Senders
+				}
+
+				// Check if sender is already in the list
+				senderExists := false
+				for _, addr := range currentSenders {
+					if addr == senderAddr {
+						senderExists = true
+						break
+					}
+				}
+
+				// If sender doesn't exist, check if adding them would exceed limit
+				if !senderExists {
+					if int64(len(currentSenders)) >= limit.MaxUniqueSenders {
+						return types.NewCustomErrorAcknowledgement(
+							fmt.Sprintf("rate limit exceeded: unique sender limit exceeded: channel=%s, denom=%s, sender=%s, current_unique_senders=%d, max_unique_senders=%d", flowChannel, denom, senderAddr, len(currentSenders), limit.MaxUniqueSenders),
+						)
+					}
 				}
 			}
 		}
-	}
 
-	// Check per-address limits (only if sender address is provided)
-	if senderAddr != "" {
-		for _, limit := range config.AddressLimits {
-			// Reset window if needed
-			k.ResetAddressTransferWindow(ctx, senderAddr, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
+		// Check per-address limits (only if sender address is provided)
+		if senderAddr != "" {
+			for _, limit := range config.AddressLimits {
+				now, windowDuration := windowClock(ctx, limit.TimeframeType, limit.TimeframeDuration)
+				window, found := k.GetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
 
-			// Get current transfer data
-			data, _ := k.GetAddressTransferData(ctx, senderAddr, channelID, denom, limit.TimeframeType, limit.TimeframeDuration)
-
-			// Check transfer count limit
-			if limit.MaxTransfers > 0 {
-				newCount := data.TransferCount + 1
-				if newCount > limit.MaxTransfers {
-					return types.NewCustomErrorAcknowledgement(
-						fmt.Sprintf("rate limit exceeded: address transfer count limit exceeded: channel=%s, denom=%s, sender=%s, current_count=%d, max_transfers=%d", channelID, denom, senderAddr, data.TransferCount, limit.MaxTransfers),
-					)
+				currentCount := int64(0)
+				currentAmount := sdkmath.ZeroInt()
+				if found && !isWindowExpired(now, window.WindowStart, windowDuration) {
+					data, _ := k.GetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+					currentCount = data.TransferCount
+					currentAmount = data.TotalAmount
 				}
-			}
 
-			// Check amount limit
-			if !limit.MaxAmount.IsZero() {
-				newAmount := data.TotalAmount.Add(amount)
-				if newAmount.GT(limit.MaxAmount) {
-					return types.NewCustomErrorAcknowledgement(
-						fmt.Sprintf("rate limit exceeded: address amount limit exceeded: channel=%s, denom=%s, sender=%s, current_amount=%s, new_amount=%s, max_amount=%s", channelID, denom, senderAddr, data.TotalAmount.String(), newAmount.String(), limit.MaxAmount.String()),
-					)
+				// Check transfer count limit
+				if limit.MaxTransfers > 0 {
+					newCount := currentCount + 1
+					if newCount > limit.MaxTransfers {
+						return types.NewCustomErrorAcknowledgement(
+							fmt.Sprintf("rate limit exceeded: address transfer count limit exceeded: channel=%s, denom=%s, sender=%s, current_count=%d, max_transfers=%d", flowChannel, denom, senderAddr, currentCount, limit.MaxTransfers),
+						)
+					}
+				}
+
+				// Check amount limit
+				if !limit.MaxAmount.IsZero() {
+					newAmount := currentAmount.Add(amount)
+					if newAmount.GT(limit.MaxAmount) {
+						return types.NewCustomErrorAcknowledgement(
+							fmt.Sprintf("rate limit exceeded: address amount limit exceeded: channel=%s, denom=%s, sender=%s, current_amount=%s, new_amount=%s, max_amount=%s", flowChannel, denom, senderAddr, currentAmount.String(), newAmount.String(), limit.MaxAmount.String()),
+						)
+					}
 				}
 			}
 		}

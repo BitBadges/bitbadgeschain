@@ -9,6 +9,7 @@ import (
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 )
 
 // evmBankKeeper is the bank keeper handed to x/vm on this 9-decimal chain.
@@ -47,17 +48,23 @@ func (k evmBankKeeper) UncheckedSetBalance(ctx context.Context, addr sdk.AccAddr
 
 	current := k.Keeper.GetBalance(ctx, addr, amt.Denom).Amount
 	delta := amt.Amount.Sub(current)
+	isEVMModule := addr.Equals(authtypes.NewModuleAddress(evmtypes.ModuleName))
 	switch delta.Sign() {
 	case 1:
 		coins := sdk.NewCoins(sdk.NewCoin(amt.Denom, delta))
 		if err := k.Keeper.MintCoins(ctx, evmtypes.ModuleName, coins); err != nil {
 			return err
 		}
+		if isEVMModule {
+			return nil
+		}
 		return k.Keeper.SendCoinsFromModuleToAccount(ctx, evmtypes.ModuleName, addr, coins)
 	case -1:
 		coins := sdk.NewCoins(sdk.NewCoin(amt.Denom, delta.Neg()))
-		if err := k.Keeper.SendCoinsFromAccountToModule(ctx, addr, evmtypes.ModuleName, coins); err != nil {
-			return err
+		if !isEVMModule {
+			if err := k.Keeper.SendCoinsFromAccountToModule(ctx, addr, evmtypes.ModuleName, coins); err != nil {
+				return err
+			}
 		}
 		return k.Keeper.BurnCoins(ctx, evmtypes.ModuleName, coins)
 	}

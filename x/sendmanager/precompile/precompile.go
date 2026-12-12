@@ -187,6 +187,11 @@ func (p Precompile) Run(evm *vm.EVM, contract *vm.Contract, readonly bool) ([]by
 		return nil, fmt.Errorf("sendmanager precompile unavailable: ABI failed to load: %w", abiLoadError)
 	}
 
+	// Reject any value transfer: sendmanager precompile is strictly non-payable
+	if v := contract.Value(); v != nil && v.Sign() > 0 {
+		return nil, fmt.Errorf("sendmanager precompile is non-payable: cannot accept msg.value %s", v.String())
+	}
+
 	// Sendmanager precompile only supports transactions, not queries
 	if readonly {
 		return nil, fmt.Errorf("sendmanager precompile does not support read-only operations")
@@ -212,6 +217,12 @@ func (p Precompile) Execute(ctx sdk.Context, contract *vm.Contract, readOnly boo
 // ExecuteWithMethodName executes the precompiled contract and returns the method name for logging.
 // This avoids the double MethodById() lookup that occurs when logging separately.
 func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract, readOnly bool) ([]byte, string, error) {
+	if contract != nil {
+		if v := contract.Value(); v != nil && v.Sign() > 0 {
+			return nil, "unknown", fmt.Errorf("sendmanager precompile is non-payable: cannot accept msg.value %s", v.String())
+		}
+	}
+
 	method, args, err := cmn.SetupABI(p.ABI, contract, readOnly, p.IsTransaction)
 	if err != nil {
 		return nil, "unknown", err

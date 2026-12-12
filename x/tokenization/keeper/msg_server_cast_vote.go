@@ -132,7 +132,7 @@ func (k msgServer) CastVote(goCtx context.Context, msg *types.MsgCastVote) (*typ
 	}
 
 	// Update quorum tracking for challenges with delay or reset
-	if votingChallenge.DelayAfterQuorum.GT(sdkmath.NewUint(0)) || votingChallenge.ResetAfterExecution {
+	if (!votingChallenge.DelayAfterQuorum.IsNil() && votingChallenge.DelayAfterQuorum.GT(sdkmath.NewUint(0))) || votingChallenge.ResetAfterExecution {
 		trackerKey := ConstructVotingChallengeTrackerKey(
 			msg.CollectionId,
 			msg.ApproverAddress,

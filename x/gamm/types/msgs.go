@@ -8,6 +8,8 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+
+	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 )
 
 // constants.
@@ -78,11 +80,15 @@ func (msg MsgSwapExactAmountIn) ValidateBasic() error {
 		return err
 	}
 
-	if !msg.TokenIn.IsValid() || !msg.TokenIn.IsPositive() {
+	if len(msg.Affiliates) > poolmanagertypes.MaxAffiliates {
+		return fmt.Errorf("too many affiliates: %d exceeds maximum %d", len(msg.Affiliates), poolmanagertypes.MaxAffiliates)
+	}
+
+	if msg.TokenIn.Amount.IsNil() || !msg.TokenIn.IsValid() || !msg.TokenIn.IsPositive() {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, msg.TokenIn.String())
 	}
 
-	if !msg.TokenOutMinAmount.IsPositive() {
+	if msg.TokenOutMinAmount.IsNil() || !msg.TokenOutMinAmount.IsPositive() {
 		return ErrNotPositiveCriteria
 	}
 
@@ -112,11 +118,15 @@ func (msg MsgSwapExactAmountInWithIBCTransfer) ValidateBasic() error {
 		return err
 	}
 
-	if !msg.TokenIn.IsValid() || !msg.TokenIn.IsPositive() {
+	if len(msg.Affiliates) > poolmanagertypes.MaxAffiliates {
+		return fmt.Errorf("too many affiliates: %d exceeds maximum %d", len(msg.Affiliates), poolmanagertypes.MaxAffiliates)
+	}
+
+	if msg.TokenIn.Amount.IsNil() || !msg.TokenIn.IsValid() || !msg.TokenIn.IsPositive() {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, msg.TokenIn.String())
 	}
 
-	if !msg.TokenOutMinAmount.IsPositive() {
+	if msg.TokenOutMinAmount.IsNil() || !msg.TokenOutMinAmount.IsPositive() {
 		return ErrNotPositiveCriteria
 	}
 
@@ -138,11 +148,11 @@ func (msg MsgSwapExactAmountOut) ValidateBasic() error {
 		return err
 	}
 
-	if !msg.TokenOut.IsValid() || !msg.TokenOut.IsPositive() {
+	if msg.TokenOut.Amount.IsNil() || !msg.TokenOut.IsValid() || !msg.TokenOut.IsPositive() {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, msg.TokenOut.String())
 	}
 
-	if !msg.TokenInMaxAmount.IsPositive() {
+	if msg.TokenInMaxAmount.IsNil() || !msg.TokenInMaxAmount.IsPositive() {
 		return ErrNotPositiveCriteria
 	}
 
@@ -167,7 +177,7 @@ func (msg MsgJoinPool) ValidateBasic() error {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "Invalid sender address (%s)", err)
 	}
 
-	if !msg.ShareOutAmount.IsPositive() {
+	if msg.ShareOutAmount.IsNil() || !msg.ShareOutAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveRequireAmount, msg.ShareOutAmount.String())
 	}
 
@@ -197,7 +207,7 @@ func (msg MsgExitPool) ValidateBasic() error {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "Invalid sender address (%s)", err)
 	}
 
-	if !msg.ShareInAmount.IsPositive() {
+	if msg.ShareInAmount.IsNil() || !msg.ShareInAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveRequireAmount, msg.ShareInAmount.String())
 	}
 
@@ -227,11 +237,11 @@ func (msg MsgJoinSwapExternAmountIn) ValidateBasic() error {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "Invalid sender address (%s)", err)
 	}
 
-	if !msg.TokenIn.IsValid() || !msg.TokenIn.IsPositive() {
+	if msg.TokenIn.Amount.IsNil() || !msg.TokenIn.IsValid() || !msg.TokenIn.IsPositive() {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, msg.TokenIn.String())
 	}
 
-	if !msg.ShareOutMinAmount.IsPositive() {
+	if msg.ShareOutMinAmount.IsNil() || !msg.ShareOutMinAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveCriteria, msg.ShareOutMinAmount.String())
 	}
 
@@ -261,11 +271,11 @@ func (msg MsgJoinSwapShareAmountOut) ValidateBasic() error {
 		return err
 	}
 
-	if !msg.ShareOutAmount.IsPositive() {
+	if msg.ShareOutAmount.IsNil() || !msg.ShareOutAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveRequireAmount, msg.ShareOutAmount.String())
 	}
 
-	if !msg.TokenInMaxAmount.IsPositive() {
+	if msg.TokenInMaxAmount.IsNil() || !msg.TokenInMaxAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveCriteria, msg.TokenInMaxAmount.String())
 	}
 
@@ -290,11 +300,11 @@ func (msg MsgExitSwapExternAmountOut) ValidateBasic() error {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "Invalid sender address (%s)", err)
 	}
 
-	if !msg.TokenOut.IsValid() || !msg.TokenOut.IsPositive() {
+	if msg.TokenOut.Amount.IsNil() || !msg.TokenOut.IsValid() || !msg.TokenOut.IsPositive() {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, msg.TokenOut.String())
 	}
 
-	if !msg.ShareInMaxAmount.IsPositive() {
+	if msg.ShareInMaxAmount.IsNil() || !msg.ShareInMaxAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveCriteria, msg.ShareInMaxAmount.String())
 	}
 
@@ -324,11 +334,11 @@ func (msg MsgExitSwapShareAmountIn) ValidateBasic() error {
 		return err
 	}
 
-	if !msg.ShareInAmount.IsPositive() {
+	if msg.ShareInAmount.IsNil() || !msg.ShareInAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveRequireAmount, msg.ShareInAmount.String())
 	}
 
-	if !msg.TokenOutMinAmount.IsPositive() {
+	if msg.TokenOutMinAmount.IsNil() || !msg.TokenOutMinAmount.IsPositive() {
 		return errorsmod.Wrap(ErrNotPositiveCriteria, msg.TokenOutMinAmount.String())
 	}
 

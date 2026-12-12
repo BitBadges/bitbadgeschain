@@ -87,6 +87,9 @@ func (b *trackingBank) GetAllBalances(_ context.Context, addr sdk.AccAddress) sd
 type noopDistr struct{}
 
 func (noopDistr) FundCommunityPool(context.Context, sdk.Coins, sdk.AccAddress) error { return nil }
+func (noopDistr) DistributeFromFeePool(context.Context, sdk.Coins, sdk.AccAddress) error {
+	return nil
+}
 
 type trackingAliasRouter struct {
 	aliasSendCount int

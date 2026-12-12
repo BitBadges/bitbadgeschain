@@ -2,13 +2,16 @@ package app
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/vm"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	cmn "github.com/cosmos/evm/precompiles/common"
 	evmkeeper "github.com/cosmos/evm/x/vm/keeper"
+	evmtypes "github.com/cosmos/evm/x/vm/types"
 
 	gammkeeper "github.com/bitbadges/bitbadgeschain/x/gamm/keeper"
 	gammprecompile "github.com/bitbadges/bitbadgeschain/x/gamm/precompile"
@@ -82,6 +85,66 @@ func GetAllCustomPrecompileAddresses() []common.Address {
 // This is useful for validation and testing
 func GetAllDefaultCosmosPrecompileAddresses() []common.Address {
 	return GetDefaultCosmosPrecompileAddresses()
+}
+
+// GetEthereumPrecompileAddresses returns Ethereum static precompile addresses
+// (0x0001..0x000a plus any additional Osaka EVM precompiles) in deterministic order.
+func GetEthereumPrecompileAddresses() []common.Address {
+	seen := make(map[common.Address]struct{})
+	var addrs []common.Address
+	add := func(addr common.Address) {
+		if _, ok := seen[addr]; ok {
+			return
+		}
+		seen[addr] = struct{}{}
+		addrs = append(addrs, addr)
+	}
+
+	// Explicit Ethereum precompiles 0x0001..0x000a
+	for i := byte(1); i <= 0x0a; i++ {
+		add(common.BytesToAddress([]byte{i}))
+	}
+	// Include any additional precompiles from the active Osaka precompile set
+	osakaHexes := make([]string, 0, len(vm.PrecompiledContractsOsaka))
+	for addr := range vm.PrecompiledContractsOsaka {
+		osakaHexes = append(osakaHexes, addr.Hex())
+	}
+	slices.Sort(osakaHexes)
+	for _, h := range osakaHexes {
+		add(common.HexToAddress(h))
+	}
+	return addrs
+}
+
+// GetBlockedPrecompileAddresses returns every static precompile address that must be
+// blocked from receiving bank sends: Ethereum precompiles (0x0001..0x000a + Osaka),
+// Cosmos EVM default static precompiles (0x0400, 0x0800..0x0807), and custom BitBadges
+// precompiles (0x1001..0x1003).
+func GetBlockedPrecompileAddresses() []common.Address {
+	seen := make(map[common.Address]struct{})
+	var addrs []common.Address
+	add := func(addr common.Address) {
+		if _, ok := seen[addr]; ok {
+			return
+		}
+		seen[addr] = struct{}{}
+		addrs = append(addrs, addr)
+	}
+
+	for _, addr := range GetEthereumPrecompileAddresses() {
+		add(addr)
+	}
+	for _, hexAddr := range evmtypes.AvailableStaticPrecompiles {
+		add(common.HexToAddress(hexAddr))
+	}
+	for _, addr := range GetDefaultCosmosPrecompileAddresses() {
+		add(addr)
+	}
+	for _, addr := range GetAllCustomPrecompileAddresses() {
+		add(addr)
+	}
+
+	return addrs
 }
 
 // ValidateNoAddressCollisions checks that all precompile addresses are unique

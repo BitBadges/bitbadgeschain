@@ -119,6 +119,9 @@ func (b *statefulBankKeeper) GetAllBalances(_ context.Context, addr sdk.AccAddre
 type noopDistrKeeper struct{}
 
 func (noopDistrKeeper) FundCommunityPool(context.Context, sdk.Coins, sdk.AccAddress) error { return nil }
+func (noopDistrKeeper) DistributeFromFeePool(context.Context, sdk.Coins, sdk.AccAddress) error {
+	return nil
+}
 
 type statefulAliasRouter struct {
 	active   map[string]bool

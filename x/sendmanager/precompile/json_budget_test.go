@@ -10,6 +10,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,4 +33,23 @@ func TestSendManagerJSONBudgetBounds(t *testing.T) {
 	// Trailing garbage rejected
 	_, err = p.unmarshalMsgFromJSON(ctx, SendMethod, `{} {}`, contract)
 	require.Error(t, err)
+}
+
+func TestSendManagerPrecompileRejectsNonZeroValue(t *testing.T) {
+	p := NewPrecompile(sendmanagerkeeper.Keeper{}, nil)
+	ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	caller := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	input, err := p.ABI.Pack(SendMethod, `{"to_address":"","amount":[]}`)
+	require.NoError(t, err)
+
+	contract := vm.NewContract(caller, p.ContractAddress, uint256.NewInt(1), 500_000, nil)
+	contract.Input = input
+
+	_, err = p.Run(nil, contract, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "non-payable")
+
+	_, err = p.Execute(ctx, contract, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "non-payable")
 }

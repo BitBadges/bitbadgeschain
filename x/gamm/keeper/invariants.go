@@ -26,7 +26,7 @@ func AllInvariants(keeper Keeper, bk types.BankKeeper) sdk.Invariant {
 }
 
 // PoolAccountInvariant checks that the pool account balance reflects the sum of
-// pool assets
+// pool assets (handling both bank coins and tokenization alias denoms via CheckPoolLiquidityInvariant).
 func PoolAccountInvariant(keeper Keeper, bk types.BankKeeper) sdk.Invariant {
 	return func(ctx sdk.Context) (string, bool) {
 		pools, err := keeper.GetPoolsAndPoke(ctx)
@@ -36,12 +36,10 @@ func PoolAccountInvariant(keeper Keeper, bk types.BankKeeper) sdk.Invariant {
 		}
 
 		for _, pool := range pools {
-			expectedCoins := pool.GetTotalPoolLiquidity(ctx)
-			actualCoins := bk.GetAllBalances(ctx, pool.GetAddress())
-			if !actualCoins.IsAllGTE(expectedCoins) {
+			if err := keeper.CheckPoolLiquidityInvariant(ctx, pool); err != nil {
 				return sdk.FormatInvariant(types.ModuleName, poolBalanceInvariantName,
-					fmt.Sprintf("\tgamm pool id %d\n\t pool-expected coins: %s\n\t account coins: %s\n",
-						pool.GetId(), expectedCoins, actualCoins)), true
+					fmt.Sprintf("\tgamm pool id %d liquidity invariant violated: %s\n",
+						pool.GetId(), err.Error())), true
 			}
 		}
 

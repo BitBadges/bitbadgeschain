@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	sdkmath "cosmossdk.io/math"
-	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	tokenization "github.com/bitbadges/bitbadgeschain/x/tokenization/precompile"
@@ -396,7 +395,7 @@ func (suite *ApprovalCriteriaTestSuite) createCollectionWithETHSignatureChalleng
 		ApprovalCriteria: &tokenizationtypes.ApprovalCriteria{
 			EthSignatureChallenges: []*tokenizationtypes.ETHSignatureChallenge{
 				{
-					Signer:             sdk.AccAddress(signerAddr.Bytes()).String(),
+					Signer:             signerAddr.Hex(),
 					ChallengeTrackerId: "test-challenge-1",
 				},
 			},
@@ -470,7 +469,7 @@ func (suite *ApprovalCriteriaTestSuite) createCollectionWithComplexApprovalCrite
 			},
 			EthSignatureChallenges: []*tokenizationtypes.ETHSignatureChallenge{
 				{
-					Signer:             sdk.AccAddress(signerAddr.Bytes()).String(),
+					Signer:             signerAddr.Hex(),
 					ChallengeTrackerId: "test-challenge-1",
 				},
 			},

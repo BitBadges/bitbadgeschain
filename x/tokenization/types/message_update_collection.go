@@ -173,6 +173,12 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 		return err
 	}
 
+	if msg.CollectionId.IsZero() && msg.Invariants != nil && msg.Invariants.NoForcefulPostMintTransfers {
+		if err := ValidateDefaultBalancesWithNoForcefulPostMintTransfers(msg.DefaultBalances, true); err != nil {
+			return err
+		}
+	}
+
 	if err := ValidateManager(msg.Manager); err != nil {
 		return err
 	}
@@ -219,8 +225,8 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 			return sdkerrors.Wrapf(ErrInvalidRequest, "wrapper path conversion sideA amount cannot be zero")
 		}
 
-		// Validate balances
-		_, err = ValidateBalances(ctx, path.Conversion.SideB, canChangeValues)
+		// Validate balances and assign canonicalized result
+		path.Conversion.SideB, err = ValidateBalances(ctx, path.Conversion.SideB, canChangeValues)
 		if err != nil {
 			return err
 		}
@@ -285,6 +291,9 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 		if err := ValidateCosmosWrapperPathDenom(path.Denom); err != nil {
 			return err
 		}
+		if strings.ContainsAny(path.Denom, "{}") {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "alias path denom cannot contain braces ({ or }): %s", path.Denom)
+		}
 
 		// Validate symbol format
 		if err := ValidateCosmosWrapperPathSymbol(path.Symbol); err != nil {
@@ -304,7 +313,7 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 			return sdkerrors.Wrapf(ErrInvalidRequest, "alias path conversion sideA amount cannot be zero")
 		}
 
-		_, err = ValidateBalances(ctx, path.Conversion.SideB, canChangeValues)
+		path.Conversion.SideB, err = ValidateBalances(ctx, path.Conversion.SideB, canChangeValues)
 		if err != nil {
 			return err
 		}
@@ -403,8 +412,8 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 			return sdkerrors.Wrapf(ErrInvalidRequest, "cosmos coin backed path must have at least one balance - step disabled")
 		}
 
-		// Validate balances
-		_, err = ValidateBalances(ctx, path.Conversion.SideB, canChangeValues)
+		// Validate balances and assign canonicalized result
+		path.Conversion.SideB, err = ValidateBalances(ctx, path.Conversion.SideB, canChangeValues)
 		if err != nil {
 			return err
 		}

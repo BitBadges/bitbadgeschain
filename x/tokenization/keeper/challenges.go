@@ -37,6 +37,23 @@ func (k Keeper) HandleMerkleChallenges(
 	challenges := approval.ApprovalCriteria.MerkleChallenges
 	merkleProofs := transfer.MerkleProofs
 
+	if len(merkleProofs) > types.MaxMerkleProofs {
+		detErrMsg := fmt.Sprintf("too many merkle proofs: %d exceeds maximum %d", len(merkleProofs), types.MaxMerkleProofs)
+		return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+	}
+	for i, proof := range merkleProofs {
+		if proof == nil {
+			detErrMsg := fmt.Sprintf("merkle proof at index %d is nil", i)
+			return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+		for j, aunt := range proof.Aunts {
+			if aunt == nil {
+				detErrMsg := fmt.Sprintf("merkle proof[%d].aunts[%d] is nil", i, j)
+				return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+		}
+	}
+
 	// Sanity check to make sure the challenge tracker id is valid
 	if approval.ApprovalCriteria != nil && approval.ApprovalCriteria.PredeterminedBalances != nil && approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod != nil && approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod.ChallengeTrackerId != "" && approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod.UseMerkleChallengeLeafIndex {
 		hasMatchingChallenge := false
@@ -336,6 +353,9 @@ func CheckMerklePath(leaf string, expectedRoot string, aunts []*types.MerklePath
 	currHash := hashedMsgLeaf[:]
 
 	for _, aunt := range aunts {
+		if aunt == nil {
+			return sdkerrors.Wrap(types.ErrInvalidRequest, "merkle path aunt is nil")
+		}
 		decodedAunt, err := hex.DecodeString(aunt.Aunt)
 		if err != nil {
 			return sdkerrors.Wrapf(ErrDecodingHexString, "error decoding aunt %s", aunt.Aunt)
@@ -363,6 +383,9 @@ func GetLeafIndex(aunts []*types.MerklePathItem) sdkmath.Uint {
 	// iterate through msg.WhitelistProof.Aunts backwards
 	for i := len(aunts) - 1; i >= 0; i-- {
 		aunt := aunts[i]
+		if aunt == nil {
+			continue
+		}
 		onRight := aunt.OnRight
 
 		if onRight {

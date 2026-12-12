@@ -10,6 +10,9 @@ import (
 )
 
 func (k msgServer) UpdateParams(ctx context.Context, req *types.MsgUpdateParams) (*types.MsgUpdateParamsResponse, error) {
+	if req == nil {
+		return nil, errorsmod.Wrap(types.ErrInvalidRequest, "request cannot be nil")
+	}
 	// Type assert addressCodec
 	addressCodec, ok := k.addressCodec.(interface {
 		StringToBytes(string) ([]byte, error)

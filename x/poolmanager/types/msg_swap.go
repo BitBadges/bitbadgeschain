@@ -45,6 +45,9 @@ var (
 )
 
 func (msg SwapAmountOutSplitRouteWrapper) TokenInDenom() string {
+	if len(msg.Pools) == 0 {
+		return ""
+	}
 	return msg.Pools[0].TokenInDenom
 }
 func (msg SwapAmountOutSplitRouteWrapper) TokenOutDenom() string {
@@ -63,6 +66,9 @@ func (msg SwapAmountInSplitRouteWrapper) TokenInDenom() string {
 	return msg.InDenom
 }
 func (msg SwapAmountInSplitRouteWrapper) TokenOutDenom() string {
+	if len(msg.Pools) == 0 {
+		return ""
+	}
 	return msg.Pools[len(msg.Pools)-1].TokenOutDenom
 }
 func (msg SwapAmountInSplitRouteWrapper) TokenDenomsOnPath() []string {
@@ -75,6 +81,9 @@ func (msg SwapAmountInSplitRouteWrapper) TokenDenomsOnPath() []string {
 }
 
 func (msg MsgSwapExactAmountOut) TokenInDenom() string {
+	if len(msg.Routes) == 0 {
+		return ""
+	}
 	return msg.Routes[0].GetTokenInDenom()
 }
 
@@ -96,6 +105,9 @@ func (msg MsgSwapExactAmountIn) TokenInDenom() string {
 }
 
 func (msg MsgSwapExactAmountIn) TokenOutDenom() string {
+	if len(msg.Routes) == 0 {
+		return ""
+	}
 	lastRouteIndex := len(msg.Routes) - 1
 	return msg.Routes[lastRouteIndex].GetTokenOutDenom()
 }

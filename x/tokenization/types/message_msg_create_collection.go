@@ -68,6 +68,13 @@ func (msg *MsgCreateCollection) ValidateBasic() error {
 		if err := ValidateEVMQueryChallenges(msg.Invariants.EvmQueryChallenges); err != nil {
 			return err
 		}
+
+		// Validate DefaultBalances against NoForcefulPostMintTransfers invariant
+		if msg.Invariants.NoForcefulPostMintTransfers {
+			if err := ValidateDefaultBalancesWithNoForcefulPostMintTransfers(msg.DefaultBalances, true); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil

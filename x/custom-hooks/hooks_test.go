@@ -16,6 +16,7 @@ import (
 	customhookskeeper "github.com/bitbadges/bitbadgeschain/x/custom-hooks/keeper"
 	customhookstypes "github.com/bitbadges/bitbadgeschain/x/custom-hooks/types"
 	ibchooks "github.com/bitbadges/bitbadgeschain/x/ibc-hooks"
+	ibchookstypes "github.com/bitbadges/bitbadgeschain/x/ibc-hooks/types"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 )
 
@@ -137,11 +138,14 @@ func (s *HooksTestSuite) TestOnRecvPacketOverride_ValidMemo() {
 		}
 	}`
 
+	derivedSender, err := ibchookstypes.DeriveIntermediateSender("channel-1", "cosmos1test", sdk.GetConfig().GetBech32AccountAddrPrefix())
+	s.Require().NoError(err)
+
 	packetData := transfertypes.FungibleTokenPacketData{
 		Denom:    sdk.DefaultBondDenom,
 		Amount:   "100000",
 		Sender:   "cosmos1test",
-		Receiver: "bb1test",
+		Receiver: derivedSender,
 		Memo:     memo,
 	}
 
@@ -176,19 +180,95 @@ func (s *HooksTestSuite) TestOnRecvPacketOverride_ValidMemo() {
 	// The important thing is it doesn't panic and returns a proper acknowledgement
 }
 
-// TestOnRecvPacketOverride_InvalidMemo tests hook execution with invalid memo
+// TestOnRecvPacketOverride_InvalidMemo tests hook execution with malformed hook memo
+// and verifies non-JSON plaintext memos pass through cleanly (CHAIN-M11).
 func (s *HooksTestSuite) TestOnRecvPacketOverride_InvalidMemo() {
-	// Create packet with invalid JSON memo
-	memo := `{"invalid": json}`
+	relayer := s.TestAccs[0]
+	im := s.createMockIBCMiddleware()
+
+	// 1. Plaintext / non-JSON memos (e.g. CEX deposit tag "123456" or malformed non-JSON text)
+	// must pass through to standard ICS-20 handling without failing the transfer.
+	for _, plaintext := range []string{"123456", `{"invalid": json}`, "deposit-memo"} {
+		packetData := transfertypes.FungibleTokenPacketData{
+			Denom:    sdk.DefaultBondDenom,
+			Amount:   "100000",
+			Sender:   "cosmos1test",
+			Receiver: s.TestAccs[1].String(),
+			Memo:     plaintext,
+		}
+		data, err := transfertypes.ModuleCdc.MarshalJSON(&packetData)
+		s.Require().NoError(err)
+
+		packet := channeltypes.Packet{
+			Sequence:           1,
+			SourcePort:         "transfer",
+			SourceChannel:      "channel-0",
+			DestinationPort:    "transfer",
+			DestinationChannel: "channel-1",
+			Data:               data,
+		}
+
+		ack := s.customHooks.OnRecvPacketOverride(im, s.Ctx, packet.GetDestChannel(), packet, relayer)
+		s.Require().True(ack.Success(), "plaintext/non-JSON memo %q must pass through cleanly", plaintext)
+	}
+
+	// 2. Malformed hook payload under swap_and_action key must return an error ack.
+	malformedHookData := transfertypes.FungibleTokenPacketData{
+		Denom:    sdk.DefaultBondDenom,
+		Amount:   "100000",
+		Sender:   "cosmos1test",
+		Receiver: s.TestAccs[1].String(),
+		Memo:     `{"swap_and_action": "not-an-object"}`,
+	}
+	data, err := transfertypes.ModuleCdc.MarshalJSON(&malformedHookData)
+	s.Require().NoError(err)
+
+	packet := channeltypes.Packet{
+		Sequence:           2,
+		SourcePort:         "transfer",
+		SourceChannel:      "channel-0",
+		DestinationPort:    "transfer",
+		DestinationChannel: "channel-1",
+		Data:               data,
+	}
+
+	ack := s.customHooks.OnRecvPacketOverride(im, s.Ctx, packet.GetDestChannel(), packet, relayer)
+	s.Require().False(ack.Success(), "malformed swap_and_action hook payload must return error ack")
+}
+
+// TestOnRecvPacketOverride_ReceiverMismatchRejected verifies CHAIN-H8:
+// when a packet carries hook data, data.Receiver MUST equal the derived intermediate
+// sender so a counterparty cannot divert incoming funds while sweeping residual
+// balance from senderAddr.
+func (s *HooksTestSuite) TestOnRecvPacketOverride_ReceiverMismatchRejected() {
+	derivedSenderStr, err := ibchookstypes.DeriveIntermediateSender("channel-1", "cosmos1attacker", sdk.GetConfig().GetBech32AccountAddrPrefix())
+	s.Require().NoError(err)
+	derivedSenderAddr, err := sdk.AccAddressFromBech32(derivedSenderStr)
+	s.Require().NoError(err)
+
+	// Fund residual balance on the derived intermediate sender account.
+	residual := sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 500_000))
+	s.FundAcc(derivedSenderAddr, residual)
+
+	memo := `{
+		"swap_and_action": {
+			"user_swap": {
+				"swap_exact_asset_in": {
+					"operations": [{"pool": "1", "denom_in": "` + sdk.DefaultBondDenom + `", "denom_out": "uatom"}]
+				}
+			},
+			"min_asset": {"native": {"denom": "uatom", "amount": "1"}},
+			"post_swap_action": {"transfer": {"to_address": "` + s.TestAccs[2].String() + `"}}
+		}
+	}`
 
 	packetData := transfertypes.FungibleTokenPacketData{
 		Denom:    sdk.DefaultBondDenom,
 		Amount:   "100000",
-		Sender:   "cosmos1test",
-		Receiver: "bb1test",
+		Sender:   "cosmos1attacker",
+		Receiver: s.TestAccs[1].String(), // Mismatched receiver!
 		Memo:     memo,
 	}
-
 	data, err := transfertypes.ModuleCdc.MarshalJSON(&packetData)
 	s.Require().NoError(err)
 
@@ -199,20 +279,18 @@ func (s *HooksTestSuite) TestOnRecvPacketOverride_InvalidMemo() {
 		DestinationPort:    "transfer",
 		DestinationChannel: "channel-1",
 		Data:               data,
-		TimeoutHeight:      clienttypes.Height{},
-		TimeoutTimestamp:   0,
 	}
 
-	relayer := s.TestAccs[0]
-	// Create mock IBC middleware
 	im := s.createMockIBCMiddleware()
+	ack := s.customHooks.OnRecvPacketOverride(im, s.Ctx, packet.GetDestChannel(), packet, s.TestAccs[0])
+	s.Require().False(ack.Success(), "receiver mismatch must be rejected with error ack")
+	errMsg, isErr := customhookstypes.GetAckError(ack)
+	s.Require().True(isErr)
+	s.Require().Contains(errMsg, "receiver must match derived intermediate sender")
 
-	// Call the override hook - should return error ack for invalid memo
-	// IBC v10: OnRecvPacketOverride requires channelID parameter
-	ack := s.customHooks.OnRecvPacketOverride(im, s.Ctx, packet.GetDestChannel(), packet, relayer)
-
-	// With invalid memo, should return error acknowledgement
-	s.Require().False(ack.Success(), "acknowledgement should be error for invalid memo")
+	// Residual funds at derivedSenderAddr must be completely untouched.
+	balAfter := s.App.BankKeeper.GetBalance(s.Ctx, derivedSenderAddr, sdk.DefaultBondDenom)
+	s.Require().Equal(residual.AmountOf(sdk.DefaultBondDenom), balAfter.Amount)
 }
 
 // TestOnRecvPacketOverride_EmptyMemo tests hook execution with empty memo
@@ -316,8 +394,32 @@ func (s *HooksTestSuite) TestParseHookDataFromMemo() {
 	s.Require().NoError(err)
 	s.Require().Nil(hookData)
 
-	// Test invalid JSON
-	invalidMemo := `{"invalid": json}`
-	_, err = customhookstypes.ParseHookDataFromMemo(invalidMemo)
+	// Plaintext and non-JSON memos pass through cleanly as (nil, nil)
+	for _, plaintext := range []string{"123456", "hello world", `{"invalid": json}`, "null"} {
+		hookData, err = customhookstypes.ParseHookDataFromMemo(plaintext)
+		s.Require().NoError(err, "plaintext/non-JSON memo %q must not error", plaintext)
+		s.Require().Nil(hookData, "plaintext/non-JSON memo %q must return nil hookData", plaintext)
+	}
+
+	// Explicit null hook values are treated as absent
+	for _, nullMemo := range []string{
+		`{"swap_and_action": null}`,
+		`{"transfer_tokens": null}`,
+		`{"swap_and_action": null, "transfer_tokens": null}`,
+	} {
+		hookData, err = customhookstypes.ParseHookDataFromMemo(nullMemo)
+		s.Require().NoError(err, "explicit null memo %q must not error", nullMemo)
+		s.Require().Nil(hookData, "explicit null memo %q must return nil hookData", nullMemo)
+	}
+
+	// Explicit null alongside a valid hook must not trip mutual exclusivity
+	hookData, err = customhookstypes.ParseHookDataFromMemo(`{"swap_and_action": null, "transfer_tokens": {"collection_id": "1", "transfers": []}}`)
+	s.Require().NoError(err)
+	s.Require().NotNil(hookData)
+	s.Require().Nil(hookData.SwapAndAction)
+	s.Require().NotNil(hookData.TransferTokens)
+
+	// Malformed hook value under a recognized key must error
+	_, err = customhookstypes.ParseHookDataFromMemo(`{"swap_and_action": "not-an-object"}`)
 	s.Require().Error(err)
 }

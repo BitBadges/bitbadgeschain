@@ -244,8 +244,8 @@ func (k Keeper) getTakerFeeShareAgreements(ctx sdk.Context, denomsInvolvedInRout
 
 // processShareAgreements processes share agreements by calculating the taker fee share for the alloyed asset for each underlying asset that has a taker fee share agreement.
 func (k Keeper) processShareAgreements(ctx sdk.Context, shareAgreements []types.TakerFeeShareAgreement, totalTakerFees sdk.Coins) error {
-	// Early return if there are no share agreements.
-	if len(shareAgreements) == 0 {
+	// Early return if there are no share agreements or no taker fees to distribute.
+	if len(shareAgreements) == 0 || totalTakerFees.IsZero() {
 		return nil
 	}
 

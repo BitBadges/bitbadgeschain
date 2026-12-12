@@ -113,3 +113,7 @@ type mockDistributionKeeper struct{}
 func (m *mockDistributionKeeper) FundCommunityPool(ctx context.Context, amount sdk.Coins, sender sdk.AccAddress) error {
 	return nil
 }
+
+func (m *mockDistributionKeeper) DistributeFromFeePool(ctx context.Context, amount sdk.Coins, receiveAddr sdk.AccAddress) error {
+	return nil
+}

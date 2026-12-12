@@ -16,6 +16,16 @@ func windowClock(ctx sdk.Context, timeframeType types.TimeframeType, timeframeDu
 	return ctx.BlockTime().Unix(), types.TimeframeDurationInSeconds(timeframeType, timeframeDuration)
 }
 
+// isWindowExpired checks whether a fixed window starting at windowStart with
+// length windowDuration has expired at clock position now, without signed
+// addition overflow (e.g. when windowStart + windowDuration would exceed MaxInt64).
+func isWindowExpired(now, windowStart, windowDuration int64) bool {
+	if now < windowStart || windowDuration <= 0 {
+		return true
+	}
+	return uint64(now)-uint64(windowStart) >= uint64(windowDuration)
+}
+
 // GetChannelFlowWithTimeframe gets the current flow state for a channel, denom, and timeframe
 func (k Keeper) GetChannelFlowWithTimeframe(ctx sdk.Context, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.ChannelFlow, bool) {
 	store := ctx.KVStore(k.storeKey)
@@ -71,9 +81,8 @@ func (k Keeper) ResetChannelFlowWindowWithTimeframe(ctx sdk.Context, channelID, 
 	now, windowDuration := windowClock(ctx, timeframeType, timeframeDuration)
 	window, found := k.GetChannelFlowWindowWithTimeframe(ctx, channelID, denom, timeframeType, timeframeDuration)
 
-	// Fixed window expiration check: window expires when now >= WindowStart + WindowDuration
-	// This ensures windows always expire and cannot be extended or gamed
-	if !found || now >= window.WindowStart+windowDuration {
+	// Fixed window expiration check (overflow-safe): expires when now < WindowStart || now - WindowStart >= windowDuration.
+	if !found || isWindowExpired(now, window.WindowStart, windowDuration) {
 		newWindow := types.ChannelFlowWindow{
 			WindowStart:    now, // Always set to the current clock (never future)
 			WindowDuration: windowDuration,
@@ -106,8 +115,10 @@ func (k Keeper) SetUniqueSenders(ctx sdk.Context, channelID, denom string, timef
 	store.Set(key, bz)
 }
 
-// AddUniqueSender adds a sender to the unique senders list if not already present
+// AddUniqueSender adds a sender to the unique senders list if not already present.
+// Ensures the window is initialized/reset if expired before mutating state.
 func (k Keeper) AddUniqueSender(ctx sdk.Context, channelID, denom, senderAddr string, timeframeType types.TimeframeType, timeframeDuration int64) {
+	k.ResetUniqueSendersWindow(ctx, channelID, denom, timeframeType, timeframeDuration)
 	senders, _ := k.GetUniqueSenders(ctx, channelID, denom, timeframeType, timeframeDuration)
 
 	// Check if sender already exists
@@ -150,8 +161,8 @@ func (k Keeper) ResetUniqueSendersWindow(ctx sdk.Context, channelID, denom strin
 	now, windowDuration := windowClock(ctx, timeframeType, timeframeDuration)
 	window, found := k.GetUniqueSendersWindow(ctx, channelID, denom, timeframeType, timeframeDuration)
 
-	// Fixed window expiration check: window expires when now >= WindowStart + WindowDuration
-	if !found || now >= window.WindowStart+windowDuration {
+	// Fixed window expiration check (overflow-safe)
+	if !found || isWindowExpired(now, window.WindowStart, windowDuration) {
 		newWindow := types.ChannelFlowWindow{
 			WindowStart:    now, // Always set to the current clock (never future)
 			WindowDuration: windowDuration,
@@ -215,8 +226,8 @@ func (k Keeper) ResetAddressTransferWindow(ctx sdk.Context, address, channelID, 
 	now, windowDuration := windowClock(ctx, timeframeType, timeframeDuration)
 	window, found := k.GetAddressTransferWindow(ctx, address, channelID, denom, timeframeType, timeframeDuration)
 
-	// Fixed window expiration check: window expires when now >= WindowStart + WindowDuration
-	if !found || now >= window.WindowStart+windowDuration {
+	// Fixed window expiration check (overflow-safe)
+	if !found || isWindowExpired(now, window.WindowStart, windowDuration) {
 		newWindow := types.ChannelFlowWindow{
 			WindowStart:    now, // Always set to the current clock (never future)
 			WindowDuration: windowDuration,

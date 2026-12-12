@@ -110,19 +110,27 @@ func (k Keeper) ExecuteCoinTransfers(
 		}
 	}
 
-	// Reject coinTransfers with badgeslp: denoms that reference the same collection.
-	// Alias-routed transfers create a nested MsgTransferTokens which reads/writes balances
-	// to the store, but the outer HandleTransfer holds stale in-memory copies that overwrite
-	// those changes. Cross-collection or non-alias denoms (e.g., USDC) are unaffected.
-	//
-	// We can probably enable this in the future. Just be mindful of the stale state bug.
+	// Reject coinTransfers with badgeslp: denoms that reference the same collection or any
+	// collection already active in the transfer call stack (preventing 1-hop and multi-hop re-entrancy),
+	// and enforce max transfer recursion depth.
 	for _, coinTransfer := range coinTransfers {
 		for _, coin := range coinTransfer.Coins {
-			if CheckStartsWithAliasDenom(coin.Denom) {
+			if coin != nil && CheckStartsWithAliasDenom(coin.Denom) {
 				denomCollectionId, err := ParseDenomCollectionId(coin.Denom)
-				if err == nil && sdkmath.NewUint(denomCollectionId).Equal(collection.CollectionId) {
-					detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — use an intermediate denom (e.g., USDC) instead", coin.Denom, collection.CollectionId.String())
-					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+				if err == nil {
+					targetColId := sdkmath.NewUint(denomCollectionId)
+					if targetColId.Equal(collection.CollectionId) {
+						detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+					}
+					if isCollectionActiveInTransferStack(ctx, targetColId) {
+						detErrMsg := fmt.Sprintf("coinTransfer denom %s re-enters active collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+					}
+					if getTransferRecursionDepth(ctx) >= MaxTransferRecursionDepth {
+						detErrMsg := fmt.Sprintf("coinTransfer denom %s would exceed maximum transfer recursion depth %d", coin.Denom, MaxTransferRecursionDepth)
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+					}
 				}
 			}
 		}

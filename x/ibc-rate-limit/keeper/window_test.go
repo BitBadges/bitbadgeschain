@@ -92,8 +92,9 @@ func (suite *KeeperTestSuite) TestTimeframeDurationInSeconds() {
 	suite.Require().Equal(int64(172800), ratelimittypes.TimeframeDurationInSeconds(ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY, 2))
 }
 
-// TestTimeframeDurationOverflowRejected checks that durations whose second
-// count does not fit in int64 fail validation for every limit kind.
+// TestTimeframeDurationOverflowRejected checks that oversized, math.MaxInt64,
+// and unknown-type timeframe durations fail validation for every limit kind,
+// while safely bounded values up to the configured maximums are accepted.
 func (suite *KeeperTestSuite) TestTimeframeDurationOverflowRejected() {
 	tooManyHours := math.MaxInt64/3600 + 1
 	tooManyDays := math.MaxInt64/86400 + 1
@@ -103,9 +104,18 @@ func (suite *KeeperTestSuite) TestTimeframeDurationOverflowRejected() {
 	suite.Require().Error(ratelimittypes.UniqueSenderLimit{MaxUniqueSenders: 1, TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY, TimeframeDuration: int64(tooManyDays)}.Validate())
 	suite.Require().Error(ratelimittypes.AddressLimit{MaxTransfers: 1, MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_HOUR, TimeframeDuration: int64(tooManyHours)}.Validate())
 
-	// The largest representable values are still accepted.
-	suite.Require().NoError(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_HOUR, TimeframeDuration: int64(tooManyHours - 1)}.Validate())
-	suite.Require().NoError(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, TimeframeDuration: math.MaxInt64}.Validate())
+	// math.MaxInt64 and above-bound durations must be rejected (CHAIN-M13).
+	suite.Require().Error(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, TimeframeDuration: math.MaxInt64}.Validate())
+	suite.Require().Error(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, TimeframeDuration: ratelimittypes.MaxBlockTimeframeDuration + 1}.Validate())
+	suite.Require().Error(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_HOUR, TimeframeDuration: ratelimittypes.MaxHourTimeframeDuration + 1}.Validate())
+	suite.Require().Error(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY, TimeframeDuration: ratelimittypes.MaxDayTimeframeDuration + 1}.Validate())
+	// Unknown enum value must be rejected.
+	suite.Require().Error(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType(99), TimeframeDuration: 10}.Validate())
+
+	// Maximum safe bounded values are accepted.
+	suite.Require().NoError(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, TimeframeDuration: ratelimittypes.MaxBlockTimeframeDuration}.Validate())
+	suite.Require().NoError(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_HOUR, TimeframeDuration: ratelimittypes.MaxHourTimeframeDuration}.Validate())
+	suite.Require().NoError(ratelimittypes.TimeframeLimit{MaxAmount: sdkmath.NewInt(1), TimeframeType: ratelimittypes.TimeframeType_TIMEFRAME_TYPE_DAY, TimeframeDuration: ratelimittypes.MaxDayTimeframeDuration}.Validate())
 }
 
 // TestMigrateV35WindowsToBlockTime checks that height-based HOUR/DAY windows

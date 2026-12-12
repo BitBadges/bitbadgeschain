@@ -35,6 +35,7 @@ type (
 	// BankKeeper interface for bank module
 	BankKeeper interface {
 		SendCoins(ctx context.Context, fromAddr sdk.AccAddress, toAddr sdk.AccAddress, amt sdk.Coins) error
+		BlockedAddr(addr sdk.AccAddress) bool
 	}
 
 	// TokenizationKeeper interface for tokenization module operations
@@ -254,6 +255,10 @@ func (k Keeper) BankKeeper() BankKeeper {
 	return k.bankKeeper
 }
 
+func (k Keeper) isBlockedAddress(addr sdk.AccAddress) bool {
+	return k.bankKeeper != nil && k.bankKeeper.BlockedAddr(addr)
+}
+
 // ExecuteHook executes a hook based on the hook data
 func (k Keeper) ExecuteHook(ctx sdk.Context, sender sdk.AccAddress, hookData *types.HookData, tokenIn sdk.Coin, originalSender string) ibcexported.Acknowledgement {
 	if hookData == nil {
@@ -309,9 +314,12 @@ func (k Keeper) ExecuteSwapAndAction(ctx sdk.Context, sender sdk.AccAddress, swa
 
 	// Validate destination recover address if provided
 	if swapAndAction.DestinationRecoverAddress != "" {
-		_, err := sdk.AccAddressFromBech32(swapAndAction.DestinationRecoverAddress)
+		recoverAddr, err := sdk.AccAddressFromBech32(swapAndAction.DestinationRecoverAddress)
 		if err != nil {
 			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid destination_recover_address: %s", swapAndAction.DestinationRecoverAddress))
+		}
+		if k.isBlockedAddress(recoverAddr) {
+			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("destination_recover_address is a blocked address: %s", swapAndAction.DestinationRecoverAddress))
 		}
 	}
 
@@ -386,7 +394,7 @@ func (k Keeper) ExecuteSwapAndAction(ctx sdk.Context, sender sdk.AccAddress, swa
 		if swapAndAction.MinAsset != nil && swapAndAction.MinAsset.Native != nil {
 			var ok bool
 			tokenOutMinAmount, ok = osmomath.NewIntFromString(swapAndAction.MinAsset.Native.Amount)
-			if !ok {
+			if !ok || tokenOutMinAmount.IsNegative() {
 				return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid min_asset amount: %s", swapAndAction.MinAsset.Native.Amount))
 			}
 		}
@@ -571,8 +579,12 @@ func (k Keeper) ExecuteSwapAndAction(ctx sdk.Context, sender sdk.AccAddress, swa
 		}
 
 		recoverAddress := swapAndAction.PostSwapAction.IBCTransfer.IBCInfo.RecoverAddress
-		if _, err := sdk.AccAddressFromBech32(recoverAddress); err != nil {
+		recoverAddr, err := sdk.AccAddressFromBech32(recoverAddress)
+		if err != nil {
 			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid recover address: %s", recoverAddress))
+		}
+		if k.isBlockedAddress(recoverAddr) {
+			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("recover address is a blocked address: %s", recoverAddress))
 		}
 
 		// Send the outbound IBC transfer from the derived intermediate sender and record
@@ -633,9 +645,12 @@ func (k Keeper) ValidatePostSwapAction(ctx sdk.Context, postSwapAction *types.Po
 
 		// Validate recover address if provided
 		if ibcInfo.RecoverAddress != "" {
-			_, err := sdk.AccAddressFromBech32(ibcInfo.RecoverAddress)
+			recoverAddr, err := sdk.AccAddressFromBech32(ibcInfo.RecoverAddress)
 			if err != nil {
 				return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid ibc_transfer.ibc_info.recover_address: %s", ibcInfo.RecoverAddress))
+			}
+			if k.isBlockedAddress(recoverAddr) {
+				return types.NewCustomErrorAcknowledgement(fmt.Sprintf("ibc_transfer.ibc_info.recover_address is a blocked address: %s", ibcInfo.RecoverAddress))
 			}
 		}
 
@@ -651,9 +666,12 @@ func (k Keeper) ValidatePostSwapAction(ctx sdk.Context, postSwapAction *types.Po
 		}
 
 		// Validate to_address can be parsed as a valid address
-		_, err := sdk.AccAddressFromBech32(postSwapAction.Transfer.ToAddress)
+		toAddr, err := sdk.AccAddressFromBech32(postSwapAction.Transfer.ToAddress)
 		if err != nil {
 			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid transfer.to_address: %s", postSwapAction.Transfer.ToAddress))
+		}
+		if k.isBlockedAddress(toAddr) {
+			return types.NewCustomErrorAcknowledgement(fmt.Sprintf("transfer.to_address is a blocked address: %s", postSwapAction.Transfer.ToAddress))
 		}
 	}
 

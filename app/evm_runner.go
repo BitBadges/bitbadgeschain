@@ -60,14 +60,20 @@ const EVMParallelExecutionFlag = "evm.parallel-execution"
 func (app *App) configureTxRunner(appOpts servertypes.AppOptions) error {
 	txDecoder := app.txConfig.TxDecoder()
 
+	stmKeys := app.collectSTMStoreKeys()
+	if err := validateSTMStoreKeys(app.GetStoreKeys(), stmKeys); err != nil {
+		return fmt.Errorf("block-STM store key sanity check failed: %w", err)
+	}
+	app.stmStoreKeys = stmKeys
+
 	if !parallelExecutionEnabled(appOpts) {
 		vmrunner.SetRunner(app.BaseApp, txnrunner.NewDefaultRunner(txDecoder))
 		return nil
 	}
 
-	if len(app.evmNonTransientKeys) == 0 {
+	if len(app.stmStoreKeys) == 0 {
 		return fmt.Errorf(
-			"%s is set but no EVM store keys were collected; parallel execution cannot detect conflicts without them",
+			"%s is set but no store keys were collected; parallel execution cannot detect conflicts without them",
 			EVMParallelExecutionFlag,
 		)
 	}
@@ -81,17 +87,67 @@ func (app *App) configureTxRunner(appOpts servertypes.AppOptions) error {
 		"EVM parallel block execution (block-STM) is ENABLED — experimental; "+
 			"execution order is consensus-critical and every validator must agree on this setting",
 		"workers", workers,
-		"stores", len(app.evmNonTransientKeys),
+		"stores", len(app.stmStoreKeys),
 	)
 
 	vmrunner.SetRunner(app.BaseApp, txnrunner.NewSTMRunner(
 		txDecoder,
-		app.evmNonTransientKeys,
+		app.stmStoreKeys,
 		workers,
 		true, // estimate: pre-scan each tx's likely read/write set
 		func(storetypes.MultiStore) string { return evmtypes.GetEVMCoinDenom() },
 	))
 	return nil
+}
+
+// collectSTMStoreKeys returns the complete store-key surface for block-STM:
+// every mounted store key in app.GetStoreKeys() (including transient and memory
+// stores such as customhooks_transient) plus EVM object stores mounted directly
+// on BaseApp. Omitting any mounted store key would cause block-STM's map lookup
+// to return zero and silently alias writes onto store index 0.
+func (app *App) collectSTMStoreKeys() []storetypes.StoreKey {
+	mounted := app.GetStoreKeys()
+	keys := make([]storetypes.StoreKey, 0, len(mounted)+len(app.evmObjectKeys))
+	seen := make(map[storetypes.StoreKey]struct{}, len(mounted)+len(app.evmObjectKeys))
+
+	for _, k := range mounted {
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	for _, k := range app.evmObjectKeys {
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// validateSTMStoreKeys verifies that every store key in mountedKeys is present
+// in stmKeys so block-STM can never alias an omitted key to store index 0.
+func validateSTMStoreKeys(mountedKeys, stmKeys []storetypes.StoreKey) error {
+	present := make(map[storetypes.StoreKey]struct{}, len(stmKeys))
+	for _, k := range stmKeys {
+		present[k] = struct{}{}
+	}
+	for _, k := range mountedKeys {
+		if _, ok := present[k]; !ok {
+			return fmt.Errorf("mounted store key %q (%T) is missing from STM runner store keys", k.Name(), k)
+		}
+	}
+	return nil
+}
+
+// STMStoreKeys returns a copy of the complete store-key list configured for the
+// block-STM runner.
+func (app *App) STMStoreKeys() []storetypes.StoreKey {
+	out := make([]storetypes.StoreKey, len(app.stmStoreKeys))
+	copy(out, app.stmStoreKeys)
+	return out
 }
 
 func parallelExecutionEnabled(appOpts servertypes.AppOptions) bool {

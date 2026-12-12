@@ -56,7 +56,7 @@ func (suite *AITestSuite) SetupTest() {
 
 	// Create mock keepers
 	mockBankKeeper := &MockBankKeeper{}
-	mockDistributionKeeper := &MockDistributionKeeper{}
+	mockDistributionKeeper := &MockDistributionKeeper{bankKeeper: mockBankKeeper}
 
 	k := keeper.NewKeeper(
 		encCfg.Codec,
@@ -195,9 +195,18 @@ func (m *MockBankKeeper) SetBalance(addr sdk.AccAddress, coin sdk.Coin) {
 }
 
 // MockDistributionKeeper is a mock implementation of DistributionKeeper for testing
-type MockDistributionKeeper struct{}
+type MockDistributionKeeper struct {
+	bankKeeper *MockBankKeeper
+}
 
 func (m *MockDistributionKeeper) FundCommunityPool(ctx context.Context, amount sdk.Coins, sender sdk.AccAddress) error {
+	return nil
+}
+
+func (m *MockDistributionKeeper) DistributeFromFeePool(ctx context.Context, amount sdk.Coins, receiveAddr sdk.AccAddress) error {
+	if m.bankKeeper != nil {
+		return m.bankKeeper.SendCoinsFromModuleToAccount(ctx, "distribution", receiveAddr, amount)
+	}
 	return nil
 }
 

@@ -175,9 +175,17 @@ type App struct {
 	// EVM mempool and pending tx listeners for JSON-RPC support
 	EVMMempool         sdkmempool.ExtMempool
 	evmModule          evmmodule.AppModule
-	// evmNonTransientKeys is the KV + object store surface the EVM snapshotter
-	// uses; block-STM needs the same set for conflict detection.
+	// evmNonTransientKeys is the KV + object store surface strictly for the EVM
+	// snapshotter (transient stores are excluded because snapshotmulti.Store does
+	// not support them).
 	evmNonTransientKeys []storetypes.StoreKey
+	// evmObjectKeys holds object store keys mounted directly on BaseApp (outside
+	// runtime.App.GetStoreKeys).
+	evmObjectKeys []storetypes.StoreKey
+	// stmStoreKeys is the complete set of mounted store keys (all GetStoreKeys +
+	// evmObjectKeys, including transient/memory stores) passed to block-STM so
+	// no store key can silently alias to store index 0.
+	stmStoreKeys       []storetypes.StoreKey
 	pendingTxListeners []evmante.PendingTxListener
 
 	// closeOnce guards Close; see the note there.
@@ -291,6 +299,16 @@ func New(
 		// this line is used by starport scaffolding # stargate/app/keeperDefinition
 	); err != nil {
 		panic(err)
+	}
+
+	// Block all static precompile addresses (Ethereum 0x0001..0x000a + Osaka,
+	// Cosmos EVM defaults 0x0400/0x0800..0x0807, and custom 0x1001..0x1003)
+	// from receiving bank sends. x/bank's depinject BlockedModuleAccountsOverride
+	// hashes every entry via authtypes.NewModuleAddress(name), so raw precompile
+	// bech32 addresses must be registered directly in the keeper's blocked map.
+	blockedAddrs := app.BankKeeper.GetBlockedAddresses()
+	for _, addr := range GetBlockedPrecompileAddresses() {
+		blockedAddrs[sdk.AccAddress(addr.Bytes()).String()] = true
 	}
 
 	// Register legacy IBC types for backward compatibility during genesis import
@@ -697,6 +715,9 @@ func BlockedAddresses() map[string]bool {
 		for addr := range GetMaccPerms() {
 			result[addr] = true
 		}
+	}
+	for _, addr := range GetBlockedPrecompileAddresses() {
+		result[sdk.AccAddress(addr.Bytes()).String()] = true
 	}
 	return result
 }

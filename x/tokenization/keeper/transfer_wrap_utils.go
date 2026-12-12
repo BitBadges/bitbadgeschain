@@ -1,6 +1,8 @@
 package keeper
 
 import (
+	"math/big"
+
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -124,7 +126,11 @@ func (k Keeper) calculateConversionMultiplier(
 
 	conversionBalancesMultiplied := types.DeepCopyBalances(conversionBalances)
 	for _, balance := range conversionBalancesMultiplied {
-		balance.Amount = balance.Amount.Mul(multiplier)
+		prod := new(big.Int).Mul(balance.Amount.BigInt(), multiplier.BigInt())
+		if prod.BitLen() > sdkmath.MaxBitLen {
+			return sdkmath.NewUint(0), sdkerrors.Wrap(types.ErrOverflow, "conversion balance amount exceeds 256-bit maximum")
+		}
+		balance.Amount = sdkmath.NewUintFromBigInt(prod)
 	}
 
 	// Assert that the conversion is evenly divisible for all combinations, not just our first one we checked

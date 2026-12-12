@@ -276,6 +276,20 @@ func (suite *QueryParityTestSuite) TestGetTradingPairTakerFee() {
 	suite.Require().NoError(err)
 	suite.True(gotDec.Equal(override), "expected override taker fee 0.005, got %s", feeStr)
 
+	// Alias denom (badgeslp: / badges:) as denom_0 must be exempt (0 taker fee) via EffectiveTakerFee (Precompile L-1)
+	aliasDenom := "badgeslp:1:lp"
+	suite.TestSuite.App.PoolManagerKeeper.SetDenomPairTakerFee(suite.TestSuite.Ctx, aliasDenom, "uatom", override)
+	out, err = suite.callReadOnly(gamm.GetTradingPairTakerFeeMethod, map[string]interface{}{
+		"denom_0": aliasDenom,
+		"denom_1": "uatom",
+	})
+	suite.Require().NoError(err)
+	feeStr, ok = out[0].(string)
+	suite.Require().True(ok)
+	gotDec, err = osmomath.NewDecFromStr(feeStr)
+	suite.Require().NoError(err)
+	suite.True(gotDec.IsZero(), "expected 0 effective taker fee for badgeslp: alias denom, got %s", feeStr)
+
 	// Empty denoms must error
 	_, err = suite.callReadOnly(gamm.GetTradingPairTakerFeeMethod, map[string]interface{}{
 		"denom_0": "",

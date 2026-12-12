@@ -25,6 +25,9 @@ var _ types.MsgServer = msgServer{}
 // SendWithAliasRouting handles MsgSendWithAliasRouting by routing through sendmanager
 // to support both standard coins and alias denoms (e.g., badgeslp:).
 func (k msgServer) SendWithAliasRouting(goCtx context.Context, msg *types.MsgSendWithAliasRouting) (*types.MsgSendWithAliasRoutingResponse, error) {
+	if msg == nil {
+		return nil, sdkerrors.Wrap(errortypes.ErrInvalidRequest, "message cannot be nil")
+	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
 	fromAddress, err := sdk.AccAddressFromBech32(msg.FromAddress)

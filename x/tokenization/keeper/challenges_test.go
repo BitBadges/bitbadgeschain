@@ -5095,35 +5095,7 @@ func (suite *TestSuite) TestETHSignatureChallenge_EmptyChallenge() {
 		collectionsToCreate[0].CollectionApprovals[0].ApprovalCriteria.OverridesFromOutgoingApprovals = true
 
 		err := CreateCollections(suite, wctx, collectionsToCreate)
-		suite.Require().NoError(err)
-
-		msg := &types.MsgTransferTokens{
-			Creator:      alice,
-			CollectionId: sdkmath.NewUint(1),
-			Transfers: []*types.Transfer{
-				{
-					From:        bob,
-					ToAddresses: []string{alice},
-					Balances: []*types.Balance{
-						{
-							Amount:         sdkmath.NewUint(1),
-							TokenIds:       GetTopHalfUintRanges(),
-							OwnershipTimes: GetFullUintRanges(),
-						},
-					},
-					PrioritizedApprovals: GetDefaultPrioritizedApprovals(suite.ctx, suite.app.TokenizationKeeper, sdkmath.NewUint(1)),
-					EthSignatureProofs: []*types.ETHSignatureProof{
-						{
-							Nonce:     "test-nonce",
-							Signature: "0x1234",
-						},
-					},
-				},
-			},
-		}
-
-		err = TransferTokens(suite, wctx, msg)
-		suite.Require().Error(err, "Empty signer should cause error")
+		suite.Require().Error(err, "Empty signer should be rejected during approval validation")
 	})
 }
 

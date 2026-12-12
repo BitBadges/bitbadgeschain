@@ -3,6 +3,7 @@ package keeper
 import (
 	"fmt"
 	"math"
+	"math/big"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -34,7 +35,11 @@ func GetBalancesToTransferWithAlias(collection *tokenizationtypes.TokenCollectio
 	multiplierToUse := amount.Quo(conversionAmount)
 	balancesToTransfer := tokenizationtypes.DeepCopyBalances(path.Conversion.SideB)
 	for _, balance := range balancesToTransfer {
-		balance.Amount = balance.Amount.Mul(multiplierToUse)
+		prod := new(big.Int).Mul(balance.Amount.BigInt(), multiplierToUse.BigInt())
+		if prod.BitLen() > sdkmath.MaxBitLen {
+			return nil, sdkerrors.Wrap(tokenizationtypes.ErrOverflow, "alias conversion balance amount exceeds 256-bit maximum")
+		}
+		balance.Amount = sdkmath.NewUintFromBigInt(prod)
 	}
 
 	return balancesToTransfer, nil
@@ -67,6 +72,46 @@ func setAutoApprovalFlagsIfNeeded(balance *tokenizationtypes.UserBalanceStore) b
 	return flagsChanged
 }
 
+// initCleanSystemBalanceStore ensures a system address (pool, intermediate, wrapper/backed path)
+// has auto-approval flags enabled without ever inheriting collection DefaultBalances approvals or permissions.
+func (k *Keeper) initCleanSystemBalanceStore(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, address string) error {
+	if tokenizationtypes.IsMintAddress(address) || tokenizationtypes.IsTotalAddress(address) || k.IsSpecialBackedAddress(ctx, collection, address) {
+		return nil
+	}
+
+	balanceKey := ConstructBalanceKey(address, collection.CollectionId)
+	currBalances, found := k.GetUserBalanceFromStore(ctx, balanceKey)
+	changed := false
+	if !found {
+		currBalances = &tokenizationtypes.UserBalanceStore{
+			Balances:        []*tokenizationtypes.Balance{},
+			UserPermissions: &tokenizationtypes.UserPermissions{},
+		}
+		changed = true
+	} else {
+		if currBalances.UserPermissions == nil {
+			currBalances.UserPermissions = &tokenizationtypes.UserPermissions{}
+		}
+		if len(currBalances.OutgoingApprovals) > 0 {
+			currBalances.OutgoingApprovals = nil
+			changed = true
+		}
+		if len(currBalances.IncomingApprovals) > 0 {
+			currBalances.IncomingApprovals = nil
+			changed = true
+		}
+	}
+
+	if setAutoApprovalFlagsIfNeeded(currBalances) {
+		changed = true
+	}
+
+	if changed {
+		return k.SetBalanceForAddress(ctx, collection, address, currBalances)
+	}
+	return nil
+}
+
 // This function follows the same pattern as setAutoApproveFlagsForPathAddress to ensure
 // consistent behavior and prevent unintended overrides of user-configured settings.
 //
@@ -75,19 +120,9 @@ func setAutoApprovalFlagsIfNeeded(balance *tokenizationtypes.UserBalanceStore) b
 // system addresses that require auto-approval to function correctly. This function should only be
 // called from properly gated pool integration entry points (e.g., GAMM swap handlers).
 func (k *Keeper) SetAllAutoApprovalFlagsForPoolAddress(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, address string) error {
-	currBalances, _, err := k.GetBalanceOrApplyDefault(ctx, collection, address)
-	if err != nil {
-		return err
+	if err := k.initCleanSystemBalanceStore(ctx, collection, address); err != nil {
+		return sdkerrors.Wrapf(err, "failed to set auto-approve flags for pool/path address: %s", address)
 	}
-
-	// Set flags if needed (DRY helper)
-	if setAutoApprovalFlagsIfNeeded(currBalances) {
-		err := k.SetBalanceForAddress(ctx, collection, address, currBalances)
-		if err != nil {
-			return sdkerrors.Wrapf(err, "failed to set auto-approve flags for pool/path address: %s", address)
-		}
-	}
-
 	return nil
 }
 
@@ -98,24 +133,11 @@ func (k *Keeper) SetAllAutoApprovalFlagsForPoolAddress(ctx sdk.Context, collecti
 //
 // Security:
 //   - Only sets flags if they're not already set (prevents overriding existing settings)
-//   - Each flag is checked individually before setting
-//   - This function does not validate that the address is a pool/path address since
-//     intermediate addresses are a different type of system address
+//   - Never inherits DefaultBalances approvals or permissions
 func (k *Keeper) SetAllAutoApprovalFlagsForIntermediateAddress(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, address string) error {
-	// Get current balances
-	currBalances, _, err := k.GetBalanceOrApplyDefault(ctx, collection, address)
-	if err != nil {
-		return err
+	if err := k.initCleanSystemBalanceStore(ctx, collection, address); err != nil {
+		return sdkerrors.Wrapf(err, "failed to set auto-approve flags for intermediate address: %s", address)
 	}
-
-	// Set flags if needed (DRY helper)
-	if setAutoApprovalFlagsIfNeeded(currBalances) {
-		err := k.SetBalanceForAddress(ctx, collection, address, currBalances)
-		if err != nil {
-			return sdkerrors.Wrapf(err, "failed to set auto-approve flags for intermediate address: %s", address)
-		}
-	}
-
 	return nil
 }
 
@@ -184,9 +206,13 @@ func (k *Keeper) SendNativeTokensFromAddressWithPoolApprovals(ctx sdk.Context, f
 	// directly via SetBalanceForAddress (matching SetAllAutoApprovalFlagsForPoolAddress)
 	// so pools can always withdraw tokens even when collection DefaultBalances.UserPermissions
 	// restricts outgoing approval updates for regular users.
-	poolBalances, _, err := k.GetBalanceOrApplyDefault(ctx, collection, fromAddress)
+	poolBalances, appliedDefault, err := k.GetBalanceOrApplyDefault(ctx, collection, fromAddress)
 	if err != nil {
 		return sdkerrors.Wrapf(err, "failed to load pool balance store: %s", fromAddress)
+	}
+	if appliedDefault {
+		poolBalances.IncomingApprovals = nil
+		poolBalances.UserPermissions = &tokenizationtypes.UserPermissions{}
 	}
 	setAutoApprovalFlagsIfNeeded(poolBalances)
 
@@ -367,10 +393,17 @@ func (k *Keeper) SendCoinsToPoolWithAliasRouting(ctx sdk.Context, from sdk.AccAd
 // IMPORTANT: Should ONLY be called when from address is a pool address
 // bankKeeper is required for sending non-tokenization coins
 func (k *Keeper) SendCoinsFromPoolWithAliasRouting(ctx sdk.Context, from sdk.AccAddress, to sdk.AccAddress, coins sdk.Coins) error {
+	if k.bankKeeper.BlockedAddr(to) {
+		return sdkerrors.Wrapf(tokenizationtypes.ErrInvalidAddress, "recipient %s is a blocked address", to.String())
+	}
+
 	// if denom is a tokenization denom, unwrap it
 	for _, coin := range coins {
-		if coin.Amount.IsNil() || coin.Amount.IsNegative() {
+		if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
 			return sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "invalid coin amount for %s", coin.Denom)
+		}
+		if err := k.bankKeeper.IsSendEnabledCoins(ctx, coin); err != nil {
+			return err
 		}
 		if k.CheckIsAliasDenom(ctx, coin.Denom) {
 			err := k.SendNativeTokensFromAddressWithPoolApprovals(ctx, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))

@@ -253,11 +253,22 @@ func ParseHookDataFromMemo(memo string) (*HookData, error) {
 
 	var memoObj map[string]interface{}
 	if err := json.Unmarshal([]byte(memo), &memoObj); err != nil {
-		return nil, err
+		// Standard ICS-20 memos may be arbitrary plaintext (e.g. exchange deposit tags like "123456")
+		// or non-object JSON. Pass through cleanly as having no custom hook data.
+		return nil, nil
+	}
+	if memoObj == nil {
+		return nil, nil
 	}
 
-	_, hasSwapAndAction := memoObj["swap_and_action"]
-	_, hasTransferTokens := memoObj["transfer_tokens"]
+	swapAndActionVal, hasSwapAndAction := memoObj["swap_and_action"]
+	if swapAndActionVal == nil {
+		hasSwapAndAction = false
+	}
+	transferTokensVal, hasTransferTokens := memoObj["transfer_tokens"]
+	if transferTokensVal == nil {
+		hasTransferTokens = false
+	}
 
 	// Enforce mutual exclusivity
 	if hasSwapAndAction && hasTransferTokens {
@@ -266,7 +277,7 @@ func ParseHookDataFromMemo(memo string) (*HookData, error) {
 
 	// Check for swap_and_action key
 	if hasSwapAndAction {
-		swapAndActionBytes, err := json.Marshal(memoObj["swap_and_action"])
+		swapAndActionBytes, err := json.Marshal(swapAndActionVal)
 		if err != nil {
 			return nil, err
 		}
@@ -283,7 +294,7 @@ func ParseHookDataFromMemo(memo string) (*HookData, error) {
 
 	// Check for transfer_tokens key
 	if hasTransferTokens {
-		transferTokensBytes, err := json.Marshal(memoObj["transfer_tokens"])
+		transferTokensBytes, err := json.Marshal(transferTokensVal)
 		if err != nil {
 			return nil, err
 		}

@@ -11,6 +11,9 @@ var (
 )
 
 func (msg MsgSwapExactAmountOut) TokenInDenom() string {
+	if len(msg.Routes) == 0 {
+		return ""
+	}
 	return msg.Routes[0].GetTokenInDenom()
 }
 
@@ -32,6 +35,9 @@ func (msg MsgSwapExactAmountIn) TokenInDenom() string {
 }
 
 func (msg MsgSwapExactAmountIn) TokenOutDenom() string {
+	if len(msg.Routes) == 0 {
+		return ""
+	}
 	lastRouteIndex := len(msg.Routes) - 1
 	return msg.Routes[lastRouteIndex].GetTokenOutDenom()
 }

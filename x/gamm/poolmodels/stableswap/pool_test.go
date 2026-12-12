@@ -963,6 +963,10 @@ func TestInverseJoinPoolExitPool(t *testing.T) {
 			// we join then exit the pool
 			shares, _ := p.JoinPool(ctx, tc.tokensIn, tc.spreadFactor)
 			tokenOut, err := p.ExitPool(ctx, shares, defaultExitFee)
+			if len(tc.tokensIn) == 0 {
+				require.Error(t, err)
+				return
+			}
 			require.NoError(t, err)
 
 			// if single asset join, we swap output tokens to input denom to test the full inverse relationship

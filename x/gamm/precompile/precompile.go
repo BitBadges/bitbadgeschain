@@ -43,6 +43,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
+	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	gammkeeper "github.com/bitbadges/bitbadgeschain/x/gamm/keeper"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/poolmodels/balancer"
 	gammtypes "github.com/bitbadges/bitbadgeschain/x/gamm/types"
@@ -289,6 +290,11 @@ func (p Precompile) Run(evm *vm.EVM, contract *vm.Contract, readonly bool) ([]by
 		return nil, fmt.Errorf("gamm precompile unavailable: ABI failed to load: %w", abiLoadError)
 	}
 
+	// Reject any value transfer: gamm precompile is strictly non-payable
+	if v := contract.Value(); v != nil && v.Sign() > 0 {
+		return nil, fmt.Errorf("gamm precompile is non-payable: cannot accept msg.value %s", v.String())
+	}
+
 	return evmcompat.RunNativeAction(p.Precompile, evm, contract, func(ctx sdk.Context) ([]byte, error) {
 		result, methodName, err := p.ExecuteWithMethodName(ctx, contract, readonly)
 
@@ -309,6 +315,12 @@ func (p Precompile) Execute(ctx sdk.Context, contract *vm.Contract, readOnly boo
 // ExecuteWithMethodName executes the precompiled contract and returns the method name for logging.
 // This avoids the double MethodById() lookup that occurs when logging separately.
 func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract, readOnly bool) ([]byte, string, error) {
+	if contract != nil {
+		if v := contract.Value(); v != nil && v.Sign() > 0 {
+			return nil, "unknown", fmt.Errorf("gamm precompile is non-payable: cannot accept msg.value %s", v.String())
+		}
+	}
+
 	method, args, err := cmn.SetupABI(p.ABI, contract, readOnly, p.IsTransaction)
 	if err != nil {
 		return nil, "unknown", err
@@ -540,7 +552,15 @@ func (p Precompile) HandleQuery(ctx sdk.Context, method *abi.Method, jsonStr str
 		if req.Denom_0 == "" || req.Denom_1 == "" {
 			return nil, ErrInvalidInput("denom_0 and denom_1 cannot be empty")
 		}
-		takerFee, feeErr := p.gammKeeper.GetTradingPairTakerFee(ctx, req.Denom_0, req.Denom_1)
+		var takerFee osmomath.Dec
+		var feeErr error
+		if pm, ok := p.gammKeeper.GetPoolManager().(interface {
+			EffectiveTakerFee(ctx sdk.Context, tokenInDenom, tokenOutDenom string) (osmomath.Dec, error)
+		}); ok {
+			takerFee, feeErr = pm.EffectiveTakerFee(ctx, req.Denom_0, req.Denom_1)
+		} else {
+			takerFee, feeErr = p.gammKeeper.GetTradingPairTakerFee(ctx, req.Denom_0, req.Denom_1)
+		}
 		if feeErr != nil {
 			err = feeErr
 		} else {

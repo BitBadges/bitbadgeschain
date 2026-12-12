@@ -77,6 +77,15 @@ func (k Keeper) getBalanceOrApplyDefault(ctx sdk.Context, collection *types.Toke
 	balance, found := k.GetUserBalanceFromStore(ctx, balanceKey)
 	appliedDefault := false
 	if !found {
+		// Reserved protocol addresses (GAMM pools, wrapper/backed paths, etc.) must NEVER
+		// inherit collection DefaultBalances (OutgoingApprovals, IncomingApprovals, UserPermissions).
+		if k.IsAddressReservedProtocolInStore(ctx, userAddress) || k.IsBackedOrWrappingPathAddress(ctx, collection, userAddress) {
+			return &types.UserBalanceStore{
+				Balances:        []*types.Balance{},
+				UserPermissions: &types.UserPermissions{},
+			}, false, nil
+		}
+
 		balance = getDefaultBalanceStoreForCollection(collection)
 		appliedDefault = true
 

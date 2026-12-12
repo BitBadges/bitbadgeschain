@@ -285,9 +285,9 @@ func (s *KeeperTestSuite) TestJoinPool_Events() {
 // TestExitPool_Events tests that events are correctly emitted
 // when calling ExitPool.
 func (s *KeeperTestSuite) TestExitPool_Events() {
-	const (
-		tokenOutMinAmount = 1
-		shareIn           = 110
+	var (
+		tokenOutMinAmount = int64(1_000_000_000_000)
+		shareIn           = types.OneShare
 	)
 
 	testcases := map[string]struct {
@@ -300,14 +300,14 @@ func (s *KeeperTestSuite) TestExitPool_Events() {
 	}{
 		"successful exit": {
 			poolId:                        1,
-			shareInAmount:                 osmomath.NewInt(shareIn),
+			shareInAmount:                 shareIn,
 			tokenOutMins:                  sdk.NewCoins(),
 			expectedRemoveLiquidityEvents: 1,
 			expectedMessageEvents:         2, // 1 gamm + 1 event emitted by other keeper methods.
 		},
 		"invalid tokenOutMins": {
 			poolId:        1,
-			shareInAmount: osmomath.NewInt(shareIn),
+			shareInAmount: shareIn,
 			tokenOutMins:  sdk.NewCoins(sdk.NewCoin("foo", osmomath.NewInt(tokenOutMinAmount))),
 			expectError:   true,
 		},
@@ -327,7 +327,7 @@ func (s *KeeperTestSuite) TestExitPool_Events() {
 			joinPoolResponse, err := msgServer.JoinPool(ctx, &types.MsgJoinPool{
 				Sender:         sender,
 				PoolId:         tc.poolId,
-				ShareOutAmount: osmomath.NewInt(shareIn),
+				ShareOutAmount: tc.shareInAmount,
 				TokenInMaxs: sdk.NewCoins(
 					sdk.NewCoin("foo", osmomath.NewInt(int64Max)),
 					sdk.NewCoin("bar", osmomath.NewInt(int64Max)),

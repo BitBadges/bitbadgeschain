@@ -52,7 +52,10 @@ func (msg *MsgTransferTokens) CheckAndCleanMsg(ctx sdk.Context, canChangeValues 
 		return sdkerrors.Wrapf(ErrInvalidTransfers, "transfers cannot be empty")
 	}
 
-	for _, transfer := range msg.Transfers {
+	for i, transfer := range msg.Transfers {
+		if transfer == nil {
+			return sdkerrors.Wrapf(ErrInvalidTransfers, "transfer at index %d cannot be nil", i)
+		}
 		err = ValidateTransfer(ctx, transfer, canChangeValues)
 		if err != nil {
 			return err

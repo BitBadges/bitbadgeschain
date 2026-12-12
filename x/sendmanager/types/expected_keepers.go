@@ -32,6 +32,7 @@ type BankKeeper interface {
 // DistributionKeeper defines the expected interface for the Distribution module.
 type DistributionKeeper interface {
 	FundCommunityPool(context.Context, sdk.Coins, sdk.AccAddress) error
+	DistributeFromFeePool(context.Context, sdk.Coins, sdk.AccAddress) error
 }
 
 // ParamSubspace defines the expected Subspace interface for parameters.

@@ -53,6 +53,11 @@ func (k Keeper) validateCollectionBeforeStore(ctx sdk.Context, collection *types
 					}
 				}
 			}
+			if collection.Invariants.NoForcefulPostMintTransfers {
+				if err := types.ValidateDefaultBalancesWithNoForcefulPostMintTransfers(collection.DefaultBalances, true); err != nil {
+					return err
+				}
+			}
 		}
 	}
 
