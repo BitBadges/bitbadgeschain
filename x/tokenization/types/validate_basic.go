@@ -1636,8 +1636,9 @@ func ValidateStrictETHAddress(address string) error {
 }
 
 // ValidateDefaultBalancesWithNoForcefulPostMintTransfers ensures DefaultBalances cannot be used
-// to bypass the NoForcefulPostMintTransfers invariant by pre-installing approvals, auto-approving
-// all incoming transfers, or freezing user approval/auto-approve update permissions.
+// to bypass the NoForcefulPostMintTransfers invariant by pre-installing approvals or freezing
+// user approval/auto-approve update permissions (while preserving legitimate opt-out defaults
+// such as autoApproveAllIncomingTransfers=true when users retain full permission to change it).
 func ValidateDefaultBalancesWithNoForcefulPostMintTransfers(defaultBalances *UserBalanceStore, noForcefulPostMintTransfers bool) error {
 	if !noForcefulPostMintTransfers || defaultBalances == nil {
 		return nil
@@ -1647,9 +1648,6 @@ func ValidateDefaultBalancesWithNoForcefulPostMintTransfers(defaultBalances *Use
 	}
 	if len(defaultBalances.IncomingApprovals) > 0 {
 		return sdkerrors.Wrap(ErrInvalidRequest, "noForcefulPostMintTransfers invariant is enabled: defaultBalances.incomingApprovals must be empty")
-	}
-	if defaultBalances.AutoApproveAllIncomingTransfers {
-		return sdkerrors.Wrap(ErrInvalidRequest, "noForcefulPostMintTransfers invariant is enabled: defaultBalances.autoApproveAllIncomingTransfers cannot be true")
 	}
 	if defaultBalances.UserPermissions != nil {
 		for _, perm := range defaultBalances.UserPermissions.CanUpdateOutgoingApprovals {

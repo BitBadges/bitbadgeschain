@@ -497,11 +497,11 @@ func (suite *TestSuite) TestSecurity_H4_NoForcefulPostMintTransfersBlocksDefault
 	_, err = suite.msgServer.UniversalUpdateCollection(wctx, c2)
 	suite.Require().Error(err)
 
-	// Case 3: DefaultBalances.AutoApproveAllIncomingTransfers == true -> rejected
+	// Case 3: DefaultBalances.AutoApproveAllIncomingTransfers == true (with unfrozen user permission) -> accepted
 	c3 := newBase()
 	c3.DefaultBalances.AutoApproveAllIncomingTransfers = true
 	_, err = suite.msgServer.UniversalUpdateCollection(wctx, c3)
-	suite.Require().Error(err)
+	suite.Require().NoError(err)
 
 	// Case 4: PermanentlyForbiddenTimes on CanUpdateOutgoingApprovals -> rejected
 	c4 := newBase()
