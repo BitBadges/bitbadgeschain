@@ -118,6 +118,36 @@ func TestSignArbitrary_RejectsEthSecp256k1(t *testing.T) {
 	}
 }
 
+// TestSignArbitrary_RejectsMlDsa65 confirms ADR-36 sign-arbitrary rejects
+// ml_dsa_65 keys with a clear error explaining that off-chain ADR-36 verifiers
+// are secp256k1-only while ML-DSA-65 is supported for on-chain Cosmos txs.
+func TestSignArbitrary_RejectsMlDsa65(t *testing.T) {
+	kr, _, _ := newInMemoryKeyring(t, "pqkey", hd.MlDsa65)
+
+	cmd := SignArbitraryCmd()
+	out := &bytes.Buffer{}
+	cmd.SetOut(out)
+	cmd.SetErr(out)
+	cmd.SetArgs([]string{"pqkey", "hello"})
+
+	cmd.SetContext(context.Background())
+	clientCtx := client.Context{}.WithKeyring(kr)
+	if err := client.SetCmdClientContext(cmd, clientCtx); err != nil {
+		t.Fatalf("set cmd ctx: %v", err)
+	}
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatalf("expected error rejecting ml_dsa_65, got success: %s", out.String())
+	}
+	if !strings.Contains(err.Error(), string(hd.MlDsa65Type)) || !strings.Contains(err.Error(), "secp256k1") {
+		t.Fatalf("error should mention both ml_dsa_65 and secp256k1 for clarity, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "on-chain") {
+		t.Fatalf("error should clarify ml_dsa_65 works for on-chain transactions, got: %v", err)
+	}
+}
+
 func TestReadMessage_Modes(t *testing.T) {
 	t.Run("positional and file are mutually exclusive", func(t *testing.T) {
 		cmd := SignArbitraryCmd()
@@ -153,7 +183,7 @@ func newInMemoryKeyring(t *testing.T, name string, algo keyring.SignatureAlgo) (
 	cryptocodec.RegisterInterfaces(registry)
 	evmcryptocodec.RegisterInterfaces(registry)
 	cdc := codec.NewProtoCodec(registry)
-	kr := keyring.NewInMemory(cdc, evmhd.EthSecp256k1Option())
+	kr := keyring.NewInMemory(cdc, BitBadgesKeyringOption())
 
 	rec, _, err := kr.NewMnemonic(
 		name,

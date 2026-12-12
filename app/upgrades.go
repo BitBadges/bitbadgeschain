@@ -4,6 +4,7 @@ import (
 	v34 "github.com/bitbadges/bitbadgeschain/app/upgrades/v34"
 	v35 "github.com/bitbadges/bitbadgeschain/app/upgrades/v35"
 	v36 "github.com/bitbadges/bitbadgeschain/app/upgrades/v36"
+	v37 "github.com/bitbadges/bitbadgeschain/app/upgrades/v37"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 )
@@ -46,6 +47,16 @@ func (app *App) RegisterUpgradeHandlers() {
 			},
 		),
 	)
+	app.UpgradeKeeper.SetUpgradeHandler(
+		v37.UpgradeName,
+		v37.CreateUpgradeHandler(
+			app.ModuleManager,
+			app.Configurator(),
+			v37.Keepers{
+				Account: app.AccountKeeper,
+			},
+		),
+	)
 
 	// When a planned upgrade height is reached, the old binary will panic
 	// writing on disk the height and name of the upgrade that triggered it
@@ -81,6 +92,12 @@ func (app *App) RegisterUpgradeHandlers() {
 			// store — but leaving them behind keeps dead state around and is
 			// inconsistent with how crisis is handled.
 			Deleted: []string{"crisis", "group"},
+			Added:   []string{},
+		}
+	case v37.UpgradeName:
+		storeUpgrades = &storetypes.StoreUpgrades{
+			Renamed: []storetypes.StoreRename{},
+			Deleted: []string{},
 			Added:   []string{},
 		}
 	}

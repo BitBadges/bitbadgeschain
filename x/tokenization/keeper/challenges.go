@@ -8,6 +8,7 @@ import (
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/storyicon/sigverify"
@@ -37,21 +38,8 @@ func (k Keeper) HandleMerkleChallenges(
 	challenges := approval.ApprovalCriteria.MerkleChallenges
 	merkleProofs := transfer.MerkleProofs
 
-	if len(merkleProofs) > types.MaxMerkleProofs {
-		detErrMsg := fmt.Sprintf("too many merkle proofs: %d exceeds maximum %d", len(merkleProofs), types.MaxMerkleProofs)
-		return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-	}
-	for i, proof := range merkleProofs {
-		if proof == nil {
-			detErrMsg := fmt.Sprintf("merkle proof at index %d is nil", i)
-			return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-		}
-		for j, aunt := range proof.Aunts {
-			if aunt == nil {
-				detErrMsg := fmt.Sprintf("merkle proof[%d].aunts[%d] is nil", i, j)
-				return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-			}
-		}
+	if err := types.ValidateMerkleProofs(merkleProofs); err != nil {
+		return err.Error(), numIncrements, err
 	}
 
 	// Sanity check to make sure the challenge tracker id is valid
@@ -95,6 +83,32 @@ func (k Keeper) HandleMerkleChallenges(
 		root := challenge.Root
 		hasValidSolution := false
 
+		// Validate / pre-decode algorithm-specific leaf signer once per challenge.
+		var mldsaLeafPubKey *mldsa65.PubKey
+		switch challenge.LeafSignerAlgorithm {
+		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
+			// Legacy behavior: optional ETH leafSigner.
+		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
+			if challenge.LeafSigner == "" {
+				detErrMsg := "empty leaf signer for ETH secp256k1 leafSignerAlgorithm"
+				return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
+			}
+		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+			if challenge.LeafSigner == "" {
+				detErrMsg := "empty leaf signer for ML-DSA-65 leafSignerAlgorithm"
+				return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
+			}
+			pubBytes, err := types.ValidateMLDSA65PublicKeyHex(challenge.LeafSigner)
+			if err != nil {
+				detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
+				return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
+			}
+			mldsaLeafPubKey = &mldsa65.PubKey{Key: pubBytes}
+		default:
+			detErrMsg := fmt.Sprintf("unknown leaf signer algorithm: %d", challenge.LeafSignerAlgorithm)
+			return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+
 		baseErrorStr := ""
 		if challenge.UseCreatorAddressAsLeaf {
 			baseErrorStr = "does not satisfy whitelist"
@@ -127,25 +141,71 @@ func (k Keeper) HandleMerkleChallenges(
 				if challenge.LeafSigner != "" {
 					leafSignature := proof.LeafSignature
 
-					leafSignerEthAddress := challenge.LeafSigner
-					if leafSignerEthAddress == "" {
-						detailedErrorStr = "empty leaf signer"
-						continue
-					}
-
-					ethAddress := ethcommon.HexToAddress(leafSignerEthAddress)
-
-					leafSignatureString := leafValue + "-" + creatorAddress
-					ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
-					isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
-						ethAddress,
-						[]byte(leafSignatureString),
-						leafSignature,
-					)
-
-					if !isValid || err != nil {
-						detailedErrorStr = "invalid leaf signature"
-						continue
+					switch challenge.LeafSignerAlgorithm {
+					case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
+						if len(leafSignature) > types.MaxETHSecp256k1SignatureHexLength {
+							detailedErrorStr = "invalid leaf signature"
+							continue
+						}
+						ethAddress := ethcommon.HexToAddress(challenge.LeafSigner)
+						leafSignatureString := leafValue + "-" + creatorAddress
+						ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+						isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
+							ethAddress,
+							[]byte(leafSignatureString),
+							leafSignature,
+						)
+						if !isValid || err != nil {
+							detailedErrorStr = "invalid leaf signature"
+							continue
+						}
+					case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
+						if len(leafSignature) > types.MaxETHSecp256k1SignatureHexLength {
+							detailedErrorStr = "invalid leaf signature"
+							continue
+						}
+						ethAddress := ethcommon.HexToAddress(challenge.LeafSigner)
+						leafSignatureString := types.MerkleLeafSignatureMessage(
+							ctx.ChainID(),
+							leafValue,
+							creatorAddress,
+							collectionId.String(),
+							approverAddress,
+							approvalLevel,
+							approval.ApprovalId,
+							challengeId,
+						)
+						ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+						isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
+							ethAddress,
+							[]byte(leafSignatureString),
+							leafSignature,
+						)
+						if !isValid || err != nil {
+							detailedErrorStr = "invalid leaf signature"
+							continue
+						}
+					case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+						sigBytes, err := types.DecodeMLDSA65SignatureHex(leafSignature)
+						if err != nil {
+							detailedErrorStr = "invalid leaf signature"
+							continue
+						}
+						leafSignatureString := types.MerkleLeafSignatureMessage(
+							ctx.ChainID(),
+							leafValue,
+							creatorAddress,
+							collectionId.String(),
+							approverAddress,
+							approvalLevel,
+							approval.ApprovalId,
+							challengeId,
+						)
+						ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 leaf signature verify")
+						if !mldsaLeafPubKey.VerifySignature([]byte(leafSignatureString), sigBytes) {
+							detailedErrorStr = "invalid leaf signature"
+							continue
+						}
 					}
 				}
 
@@ -263,6 +323,25 @@ func (k Keeper) HandleETHSignatureChallenges(
 		signerAddress := challenge.Signer
 		hasValidSolution := false
 
+		var (
+			ethAddress  ethcommon.Address
+			mldsaPubKey *mldsa65.PubKey
+		)
+		switch challenge.Algorithm {
+		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
+			ethAddress = ethcommon.HexToAddress(signerAddress)
+		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+			pubBytes, err := types.ValidateMLDSA65PublicKeyHex(signerAddress)
+			if err != nil {
+				detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
+			}
+			mldsaPubKey = &mldsa65.PubKey{Key: pubBytes}
+		default:
+			detErrMsg := fmt.Sprintf("unknown signature algorithm: %d", challenge.Algorithm)
+			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+
 		// We check that 1 of N proofs is valid
 		for _, proof := range ethSignatureProofs {
 			if proof.Nonce == "" || proof.Signature == "" {
@@ -270,18 +349,31 @@ func (k Keeper) HandleETHSignatureChallenges(
 			}
 
 			// Verify the signature
-			ethAddress := ethcommon.HexToAddress(signerAddress)
 			signatureString := types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
 
-			ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
-			isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
-				ethAddress,
-				[]byte(signatureString),
-				proof.Signature,
-			)
-
-			if !isValid || err != nil {
-				continue
+			switch challenge.Algorithm {
+			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
+				if len(proof.Signature) > types.MaxETHSecp256k1SignatureHexLength {
+					continue
+				}
+				ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+				isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
+					ethAddress,
+					[]byte(signatureString),
+					proof.Signature,
+				)
+				if !isValid || err != nil {
+					continue
+				}
+			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+				sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.Signature)
+				if err != nil {
+					continue
+				}
+				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
+				if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
+					continue
+				}
 			}
 
 			// Usage is tracked per nonce: the signed message binds the nonce to this exact
@@ -304,16 +396,22 @@ func (k Keeper) HandleETHSignatureChallenges(
 				continue
 			}
 
+			// Hash oversized signatures (e.g. 6.6KB ML-DSA-65 hex) before embedding in event type/attributes.
+			eventSig := proof.Signature
+			if len(eventSig) > 200 {
+				eventSig = fmt.Sprintf("%x", sha256.Sum256([]byte(proof.Signature)))
+			}
+
 			// Currently added for indexer, but note that it is planned to be deprecated
 			ctx.EventManager().EmitEvent(
-				sdk.NewEvent("ethSignatureChallenge"+fmt.Sprint(approval.ApprovalId)+fmt.Sprint(challengeId)+fmt.Sprint(proof.Signature)+fmt.Sprint(approverAddress)+fmt.Sprint(approvalLevel)+fmt.Sprint(newNumUsed),
+				sdk.NewEvent("ethSignatureChallenge"+fmt.Sprint(approval.ApprovalId)+fmt.Sprint(challengeId)+eventSig+fmt.Sprint(approverAddress)+fmt.Sprint(approvalLevel)+fmt.Sprint(newNumUsed),
 					sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
 					sdk.NewAttribute("creator", initiatorAddress),
 					sdk.NewAttribute("initiator", initiatorAddress),
 					sdk.NewAttribute("collectionId", fmt.Sprint(collectionId)),
 					sdk.NewAttribute("challengeTrackerId", fmt.Sprint(challengeId)),
 					sdk.NewAttribute("approvalId", fmt.Sprint(approval.ApprovalId)),
-					sdk.NewAttribute("signature", fmt.Sprint(proof.Signature)),
+					sdk.NewAttribute("signature", eventSig),
 					sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
 					sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
 					sdk.NewAttribute("numUsed", fmt.Sprint(newNumUsed)),

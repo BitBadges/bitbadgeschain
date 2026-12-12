@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"regexp"
@@ -8,6 +9,7 @@ import (
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -735,18 +737,8 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				return sdkerrors.Wrapf(err, "invalid challenges")
 			}
 
-			for j, ethChallenge := range approvalCriteria.EthSignatureChallenges {
-				if ethChallenge == nil {
-					return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d is nil", j)
-				}
-				if err := ValidateStrictETHAddress(ethChallenge.Signer); err != nil {
-					return sdkerrors.Wrapf(err, "ETH signature challenge at index %d has invalid signer", j)
-				}
-				if ethChallenge.ChallengeTrackerId != "" {
-					if err := ValidateApprovalId(ethChallenge.ChallengeTrackerId); err != nil {
-						return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d has invalid challengeTrackerId: %s", j, err)
-					}
-				}
+			if err := ValidateETHSignatureChallenges(approvalCriteria.EthSignatureChallenges); err != nil {
+				return err
 			}
 
 			if err := ValidateEVMQueryChallenges(approvalCriteria.EvmQueryChallenges); err != nil {
@@ -1228,10 +1220,29 @@ func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTr
 			}
 		}
 
-		if challenge.LeafSigner != "" {
+		switch challenge.LeafSignerAlgorithm {
+		case SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
+			if challenge.LeafSigner != "" {
+				if err := ValidateStrictETHAddress(challenge.LeafSigner); err != nil {
+					return sdkerrors.Wrapf(err, "merkle challenge at index %d has invalid leafSigner", i)
+				}
+			}
+		case SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
+			if challenge.LeafSigner == "" {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle challenge at index %d has empty leafSigner with leafSignerAlgorithm %s", i, challenge.LeafSignerAlgorithm.String())
+			}
 			if err := ValidateStrictETHAddress(challenge.LeafSigner); err != nil {
 				return sdkerrors.Wrapf(err, "merkle challenge at index %d has invalid leafSigner", i)
 			}
+		case SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+			if challenge.LeafSigner == "" {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle challenge at index %d has empty leafSigner with leafSignerAlgorithm %s", i, challenge.LeafSignerAlgorithm.String())
+			}
+			if _, err := ValidateMLDSA65PublicKeyHex(challenge.LeafSigner); err != nil {
+				return sdkerrors.Wrapf(err, "merkle challenge at index %d has invalid ML-DSA-65 leafSigner", i)
+			}
+		default:
+			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle challenge at index %d has unknown leafSignerAlgorithm: %d", i, challenge.LeafSignerAlgorithm)
 		}
 
 		maxOneUsePerLeaf := challenge.MaxUsesPerLeaf.Equal(sdkmath.NewUint(1))
@@ -1344,18 +1355,8 @@ func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool)
 		return err
 	}
 
-	if len(transfer.MerkleProofs) > MaxMerkleProofs {
-		return sdkerrors.Wrapf(ErrInvalidRequest, "too many merkle proofs: %d exceeds maximum %d", len(transfer.MerkleProofs), MaxMerkleProofs)
-	}
-	for i, proof := range transfer.MerkleProofs {
-		if proof == nil {
-			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof at index %d cannot be nil", i)
-		}
-		for j, aunt := range proof.Aunts {
-			if aunt == nil {
-				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] cannot be nil", i, j)
-			}
-		}
+	if err := ValidateMerkleProofs(transfer.MerkleProofs); err != nil {
+		return err
 	}
 	var err error
 
@@ -1614,6 +1615,34 @@ func ValidateEVMQueryChallenges(challenges []*EVMQueryChallenge) error {
 	return nil
 }
 
+// ValidateETHSignatureChallenges validates a slice of ETHSignatureChallenges, dispatching
+// signer format checks according to each challenge's SignatureAlgorithm.
+func ValidateETHSignatureChallenges(challenges []*ETHSignatureChallenge) error {
+	for j, ethChallenge := range challenges {
+		if ethChallenge == nil {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d is nil", j)
+		}
+		switch ethChallenge.Algorithm {
+		case SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
+			if err := ValidateStrictETHAddress(ethChallenge.Signer); err != nil {
+				return sdkerrors.Wrapf(err, "ETH signature challenge at index %d has invalid signer", j)
+			}
+		case SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+			if _, err := ValidateMLDSA65PublicKeyHex(ethChallenge.Signer); err != nil {
+				return sdkerrors.Wrapf(err, "ETH signature challenge at index %d has invalid ML-DSA-65 signer", j)
+			}
+		default:
+			return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d has unknown algorithm: %d", j, ethChallenge.Algorithm)
+		}
+		if ethChallenge.ChallengeTrackerId != "" {
+			if err := ValidateApprovalId(ethChallenge.ChallengeTrackerId); err != nil {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d has invalid challengeTrackerId: %s", j, err)
+			}
+		}
+	}
+	return nil
+}
+
 // ValidateStrictETHAddress validates that address is strictly "0x" followed by 40 hex characters
 // and is not the zero address (0x0000...0000).
 func ValidateStrictETHAddress(address string) error {
@@ -1633,6 +1662,60 @@ func ValidateStrictETHAddress(address string) error {
 		return sdkerrors.Wrapf(ErrInvalidAddress, "ETH address cannot be the zero address")
 	}
 	return nil
+}
+
+// ValidateMLDSA65PublicKeyHex validates a hex-encoded FIPS 204 ML-DSA-65 public key
+// (optional 0x/0X prefix), checking exact length (1952 bytes), non-all-zero bytes,
+// and FIPS 204 packed deserialization.
+func ValidateMLDSA65PublicKeyHex(pubKeyHex string) ([]byte, error) {
+	trimmed := pubKeyHex
+	if strings.HasPrefix(trimmed, "0x") || strings.HasPrefix(trimmed, "0X") {
+		trimmed = trimmed[2:]
+	}
+	if len(trimmed) != cmtmldsa65.PubKeySize*2 {
+		return nil, sdkerrors.Wrapf(ErrInvalidAddress, "ML-DSA-65 public key must be %d hex-encoded bytes (%d hex chars), got %d hex chars", cmtmldsa65.PubKeySize, cmtmldsa65.PubKeySize*2, len(trimmed))
+	}
+	bz, err := hex.DecodeString(trimmed)
+	if err != nil {
+		return nil, sdkerrors.Wrapf(ErrInvalidAddress, "ML-DSA-65 public key contains invalid hex: %s", err)
+	}
+	if len(bz) != cmtmldsa65.PubKeySize {
+		return nil, sdkerrors.Wrapf(ErrInvalidAddress, "ML-DSA-65 public key must be %d bytes, got %d", cmtmldsa65.PubKeySize, len(bz))
+	}
+	allZero := true
+	for _, b := range bz {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return nil, sdkerrors.Wrap(ErrInvalidAddress, "ML-DSA-65 public key cannot be all zeros")
+	}
+	if _, err := cmtmldsa65.NewPubKeyFromBytes(bz); err != nil {
+		return nil, sdkerrors.Wrapf(ErrInvalidAddress, "invalid ML-DSA-65 public key: %s", err)
+	}
+	return bz, nil
+}
+
+// DecodeMLDSA65SignatureHex decodes a hex-encoded FIPS 204 ML-DSA-65 signature
+// (optional 0x/0X prefix) and verifies it is exactly 3309 bytes.
+func DecodeMLDSA65SignatureHex(sigHex string) ([]byte, error) {
+	trimmed := sigHex
+	if strings.HasPrefix(trimmed, "0x") || strings.HasPrefix(trimmed, "0X") {
+		trimmed = trimmed[2:]
+	}
+	if len(trimmed) != cmtmldsa65.SignatureSize*2 {
+		return nil, sdkerrors.Wrapf(ErrInvalidRequest, "ML-DSA-65 signature must be %d hex-encoded bytes (%d hex chars), got %d hex chars", cmtmldsa65.SignatureSize, cmtmldsa65.SignatureSize*2, len(trimmed))
+	}
+	bz, err := hex.DecodeString(trimmed)
+	if err != nil {
+		return nil, sdkerrors.Wrapf(ErrInvalidRequest, "ML-DSA-65 signature contains invalid hex: %s", err)
+	}
+	if len(bz) != cmtmldsa65.SignatureSize {
+		return nil, sdkerrors.Wrapf(ErrInvalidRequest, "ML-DSA-65 signature must be %d bytes, got %d", cmtmldsa65.SignatureSize, len(bz))
+	}
+	return bz, nil
 }
 
 // ValidateDefaultBalancesWithNoForcefulPostMintTransfers ensures DefaultBalances cannot be used

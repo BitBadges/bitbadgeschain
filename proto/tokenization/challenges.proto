@@ -5,6 +5,24 @@ import "gogoproto/gogo.proto";
 
 option go_package = "github.com/bitbadges/bitbadgeschain/x/tokenization/types";
 
+// SignatureAlgorithm identifies the cryptographic signature scheme used to verify
+// challenge proofs and Merkle leaf signer proofs.
+enum SignatureAlgorithm {
+  // Legacy default: ETH secp256k1. For MerkleChallenge.leafSigner, preserves the
+  // legacy leaf + "-" + creatorAddress signing format. For ETHSignatureChallenge,
+  // verifies ETH secp256k1 over ETHSignatureChallengeMessage.
+  SIGNATURE_ALGORITHM_UNSPECIFIED = 0;
+
+  // Explicit ETH secp256k1. For MerkleChallenge.leafSigner, signs the domain-separated
+  // MerkleLeafSignatureMessage. For ETHSignatureChallenge, signs ETHSignatureChallengeMessage.
+  SIGNATURE_ALGORITHM_ETH_SECP256K1 = 1;
+
+  // Post-quantum NIST FIPS 204 ML-DSA-65. Signer / leafSigner is a hex-encoded 1952-byte
+  // ML-DSA-65 public key (optional 0x prefix), and signatures are hex-encoded 3309-byte
+  // ML-DSA-65 signatures (optional 0x prefix).
+  SIGNATURE_ALGORITHM_ML_DSA_65 = 2;
+}
+
 /*
   Challenges define a rule for the approval in the form of a Merkle challenge.
 
@@ -39,9 +57,14 @@ message MerkleChallenge {
   // The ID of this Merkle challenge for tracking the number of uses per leaf.
   string challengeTrackerId = 7;
 
-  // Ethereum address that must sign the leaf. Used to protect against man-in-the-middle attacks.
-  // Signature scheme: sign(leaf + "-" + creatorAddress), verified using elliptic curve signature verification.
+  // Signer public key or Ethereum address that must sign the leaf. Used to protect against man-in-the-middle attacks.
+  // When leafSignerAlgorithm is UNSPECIFIED: 0x-prefixed 40-hex ETH address signing (leaf + "-" + creatorAddress).
+  // When leafSignerAlgorithm is ETH_SECP256K1: 0x-prefixed 40-hex ETH address signing MerkleLeafSignatureMessage(...).
+  // When leafSignerAlgorithm is ML_DSA_65: hex-encoded 1952-byte ML-DSA-65 public key (optional 0x prefix) signing MerkleLeafSignatureMessage(...).
   string leafSigner = 8;
+
+  // Cryptographic algorithm used to verify leafSigner signatures.
+  SignatureAlgorithm leafSignerAlgorithm = 9;
 }
 
 /*
@@ -67,6 +90,10 @@ message ETHSignatureChallenge {
 
   // Arbitrary custom data associated with this ETH signature challenge.
   string customData = 4;
+
+  // Cryptographic algorithm used to verify signatures for this challenge.
+  // UNSPECIFIED and ETH_SECP256K1 use ETH secp256k1; ML_DSA_65 uses FIPS 204 ML-DSA-65.
+  SignatureAlgorithm algorithm = 5;
 }
 
 // MerklePathItem represents an item in a Merkle path.

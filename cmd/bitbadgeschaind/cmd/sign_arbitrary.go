@@ -10,6 +10,7 @@ import (
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/client/flags"
+	"github.com/cosmos/cosmos-sdk/crypto/hd"
 	cryptokeyring "github.com/cosmos/cosmos-sdk/crypto/keyring"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	signingtypes "github.com/cosmos/cosmos-sdk/types/tx/signing"
@@ -21,6 +22,7 @@ const (
 	flagOutputMode  = "output"
 
 	algoSecp256k1 = "secp256k1"
+	algoMlDsa65   = string(hd.MlDsa65Type)
 	formatADR36   = "adr36"
 )
 
@@ -34,8 +36,12 @@ const (
 // makeADR36AminoSignDoc(...)) and verify via @keplr-wallet/cosmos
 // verifyADR36Amino.
 //
-// v1 supports secp256k1 keys only; eth_secp256k1 keys are rejected
-// with a clear error pointing at a future --format eip191 flag.
+// v1 supports secp256k1 keys only:
+//   - eth_secp256k1 keys are rejected with a clear error pointing at a future
+//     --format eip191 flag.
+//   - ml_dsa_65 keys are rejected with a clear error because off-chain ADR-36
+//     verifiers (@keplr-wallet/cosmos verifyADR36Amino) are secp256k1-only
+//     (ML-DSA-65 keys remain fully supported for on-chain Cosmos transactions).
 func SignArbitraryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sign-arbitrary <key-name-or-address> [message]",
@@ -49,6 +55,12 @@ no transaction is broadcast. It exists to bridge the BitBadges CLI
 auth flow ('bitbadges-cli auth verify --signature ...') with keys
 held in the chain binary's keyring, without exposing the raw private
 key.
+
+Key algorithm support (v1): only secp256k1 keys are accepted because
+ADR-36 verification in @keplr-wallet/cosmos verifyADR36Amino is
+secp256k1-only. eth_secp256k1 and ml_dsa_65 keys are rejected with an
+actionable error (ml_dsa_65 keys are supported for on-chain Cosmos
+transactions).
 
 Message is read from (in order): positional argument, --message-file,
 or stdin when piped. Reading from a TTY without a message source
@@ -79,7 +91,18 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("get pubkey: %w", err)
 			}
-			if pub.Type() != algoSecp256k1 {
+			switch pub.Type() {
+			case algoSecp256k1:
+				// supported
+			case algoMlDsa65:
+				return fmt.Errorf(
+					"key %q has algo %q; ADR-36 arbitrary message signing only supports %q in v1 "+
+						"(off-chain ADR-36 verifiers such as @keplr-wallet/cosmos verifyADR36Amino do not yet support ML-DSA-65; "+
+						"ML-DSA-65 keys are supported for on-chain Cosmos transactions). "+
+						"Create a compatible key with: bitbadgeschaind keys add <name> --key-type secp256k1",
+					args[0], pub.Type(), algoSecp256k1,
+				)
+			default:
 				return fmt.Errorf(
 					"key %q has algo %q; only %q is supported in v1 "+
 						"(eth_secp256k1 / EIP-191 personal_sign support is a planned --format eip191 follow-up). "+

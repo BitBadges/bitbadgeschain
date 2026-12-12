@@ -46,6 +46,11 @@ func criteriaIsAbsent(m proto.Message) bool {
 	return v.Kind() == reflect.Ptr && v.IsNil()
 }
 
+// CompareApprovalCriteria compares two protobuf approval criteria messages for canonical equality.
+func CompareApprovalCriteria(a, b proto.Message) bool {
+	return compareApprovalCriteria(a, b)
+}
+
 // compareApprovalCriteria compares two protobuf messages for equality using
 // canonical binary marshaling. proto.MarshalTextString is not deterministic
 // across gogo/protobuf versions (whitespace, field ordering), so binary Marshal
