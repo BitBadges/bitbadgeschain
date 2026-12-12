@@ -11,8 +11,6 @@ import (
 	abci "github.com/cometbft/cometbft/abci/types"
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
-	precisebanktypes "github.com/cosmos/evm/contrib/x/precisebank/types"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 	"github.com/cosmos/gogoproto/proto"
 	ethcommon "github.com/ethereum/go-ethereum/common"
@@ -183,30 +181,18 @@ func assertEVMParityAndBankConservation(t *testing.T, bbApp *App, ctx sdk.Contex
 		return false
 	})
 
-	// 2. PreciseBank reserve solvency (9-decimal ubadge <-> 18-decimal abadge, factor 1e9).
-	factor := precisebanktypes.ConversionFactor()
-	require.Equal(t, sdkmath.NewInt(1_000_000_000), factor)
-	sumFrac := bbApp.PreciseBankKeeper.GetTotalSumFractionalBalances(ctx)
-	rem := bbApp.PreciseBankKeeper.GetRemainderAmount(ctx)
-	reserveAddr := authtypes.NewModuleAddress(precisebanktypes.ModuleName)
-	reserveInt := bbApp.BankKeeper.GetBalance(ctx, reserveAddr, precisebanktypes.IntegerCoinDenom()).Amount
-	require.True(t, sumFrac.Add(rem).Equal(reserveInt.Mul(factor)),
-		"precisebank reserve insolvent: frac(%s)+rem(%s) != reserve(%s)*1e9", sumFrac, rem, reserveInt)
-
-	// 3. Per-address EVM <-> Cosmos balance parity.
+	// 2. Per-address EVM <-> Cosmos 1:1 balance parity (18-decimal abadge).
 	for _, ethAddr := range addrs {
 		acc := sdk.AccAddress(ethAddr.Bytes())
 		bankAmt := bbApp.BankKeeper.GetBalance(ctx, acc, appparams.BaseCoinUnit).Amount
-		frac := bbApp.PreciseBankKeeper.GetFractionalBalance(ctx, acc)
-		expectedWei := bankAmt.Mul(factor).Add(frac)
 		evmRes, err := bbApp.EVMKeeper.Balance(ctx, &evmtypes.QueryBalanceRequest{Address: ethAddr.Hex()})
 		require.NoError(t, err)
-		require.Equal(t, expectedWei.String(), evmRes.Balance,
-			"EVM/Cosmos parity mismatch for %s: evm=%s != expected=%s", ethAddr.Hex(), evmRes.Balance, expectedWei)
+		require.Equal(t, bankAmt.String(), evmRes.Balance,
+			"EVM/Cosmos parity mismatch for %s: evm=%s != expected=%s", ethAddr.Hex(), evmRes.Balance, bankAmt)
 	}
 }
 
-func fundAccountUbadge(t *testing.T, bbApp *App, ctx sdk.Context, addr ethcommon.Address, amount int64) {
+func fundAccountBase(t *testing.T, bbApp *App, ctx sdk.Context, addr ethcommon.Address, amount int64) {
 	t.Helper()
 	coins := sdk.NewCoins(sdk.NewInt64Coin(appparams.BaseCoinUnit, amount))
 	require.NoError(t, bbApp.BankKeeper.MintCoins(ctx, "mint", coins))
@@ -285,7 +271,7 @@ func TestCrossModuleEVMPrecompileRevertAtomicityViaFinalizeBlock(t *testing.T) {
 		// so all setup funding and collection creation live cleanly in initial state.
 		predictedSendReverter := ethcrypto.CreateAddress(eoa, 0)
 		predictedTokReverter := ethcrypto.CreateAddress(eoa, 1)
-		fundAccountUbadge(t, bbApp, ctx, predictedSendReverter, 10_000)
+		fundAccountBase(t, bbApp, ctx, predictedSendReverter, 10_000)
 		collID := createCollectionManagedBy(t, bbApp, ctx, predictedTokReverter, "initial-immutable-custom-data")
 
 		// Deploy CallThenRevert contracts targeting sendmanager (block 1) and tokenization (block 2).
@@ -327,14 +313,14 @@ func TestCrossModuleEVMPrecompileRevertAtomicityViaFinalizeBlock(t *testing.T) {
 			"sendReverter bank balance must be completely restored on outer revert")
 		require.True(t,
 			bbApp.BankKeeper.GetBalance(ctx, sdk.AccAddress(recipient.Bytes()), appparams.BaseCoinUnit).Amount.IsZero(),
-			"recipient must receive 0 ubadge when outer EVM call reverts")
+			"recipient must receive 0 abadge when outer EVM call reverts")
 		eoaAfter := bbApp.BankKeeper.GetBalance(ctx, sdk.AccAddress(eoa.Bytes()), appparams.BaseCoinUnit).Amount
 		require.True(t, eoaAfter.LT(eoaBefore), "EOA must pay gas for reverted EVM tx")
 		require.Equal(t, nonce+1, nonceOf(t, bbApp, eoa), "EOA nonce must increment on reverted EVM tx")
 		assertEVMParityAndBankConservation(t, bbApp, ctx, eoa, sendReverter, recipient)
 
 		// --- Case (a2): tokenization precompile succeeds inside CallThenRevert, then outer frame reverts ---
-		tokPrecompile := tokenizationprecompile.NewPrecompile(bbApp.TokenizationKeeper, bbApp.PreciseBankKeeper)
+		tokPrecompile := tokenizationprecompile.NewPrecompile(bbApp.TokenizationKeeper, bbApp.BankKeeper)
 		tokMsgJSON := fmt.Sprintf(`{"collectionId":%q,"customData":"SHOULD_BE_ROLLED_BACK"}`, collID.String())
 		tokInput, err := tokPrecompile.ABI.Pack("setCustomData", tokMsgJSON)
 		require.NoError(t, err)
@@ -380,17 +366,17 @@ func TestCrossModuleEVMPrecompileRevertAtomicityViaFinalizeBlock(t *testing.T) {
 		predictedOrch := ethcrypto.CreateAddress(eoa, 1)
 
 		collID := createCollectionManagedBy(t, bbApp, ctx, predictedOrch, "before-try-catch")
-		fundAccountUbadge(t, bbApp, ctx, predictedInnerReverter, 5_000)
-		fundAccountUbadge(t, bbApp, ctx, predictedOrch, 5_000)
+		fundAccountBase(t, bbApp, ctx, predictedInnerReverter, 5_000)
+		fundAccountBase(t, bbApp, ctx, predictedOrch, 5_000)
 
 		// Deploy inner reverting contract (block 1) that calls sendmanager precompile and then reverts.
 		innerReverter := deployContractViaBlock(t, bbApp, key, eoa, bbApp.LastBlockHeight()+1, buildCallThenRevertInitCode(sendPrecompileAddr))
 		require.Equal(t, predictedInnerReverter, innerReverter)
 
 		// Prepare 4 subcall payloads to concatenate into orchestrator calldata:
-		//  Subcall 0 -> innerReverter: transfers 500 ubadge from innerReverter -> victim, then reverts! (must return ok=0 and roll back!)
-		//  Subcall 1 -> sendmanager precompile directly: attempts to send 999_999_999 ubadge (exceeds balance -> fails, ok=0!)
-		//  Subcall 2 -> sendmanager precompile directly: sends 123 ubadge from orchestrator -> winner (succeeds, ok=1!)
+		//  Subcall 0 -> innerReverter: transfers 500 abadge from innerReverter -> victim, then reverts! (must return ok=0 and roll back!)
+		//  Subcall 1 -> sendmanager precompile directly: attempts to send 999_999_999 abadge (exceeds balance -> fails, ok=0!)
+		//  Subcall 2 -> sendmanager precompile directly: sends 123 abadge from orchestrator -> winner (succeeds, ok=1!)
 		//  Subcall 3 -> tokenization precompile directly: updates collection customData (succeeds, ok=1!)
 		pay0JSON := fmt.Sprintf(`{"to_address":%q,"amount":[{"denom":%q,"amount":"500"}]}`, victim.Hex(), appparams.BaseCoinUnit)
 		pay0, err := sendmanagerprecompile.ABI.Pack(sendmanagerprecompile.SendMethod, pay0JSON)
@@ -404,7 +390,7 @@ func TestCrossModuleEVMPrecompileRevertAtomicityViaFinalizeBlock(t *testing.T) {
 		pay2, err := sendmanagerprecompile.ABI.Pack(sendmanagerprecompile.SendMethod, pay2JSON)
 		require.NoError(t, err)
 
-		tokPrecompile := tokenizationprecompile.NewPrecompile(bbApp.TokenizationKeeper, bbApp.PreciseBankKeeper)
+		tokPrecompile := tokenizationprecompile.NewPrecompile(bbApp.TokenizationKeeper, bbApp.BankKeeper)
 		pay3JSON := fmt.Sprintf(`{"collectionId":%q,"customData":"committed-after-caught-revert"}`, collID.String())
 		pay3, err := tokPrecompile.ABI.Pack("setCustomData", pay3JSON)
 		require.NoError(t, err)
@@ -451,25 +437,25 @@ func TestCrossModuleEVMPrecompileRevertAtomicityViaFinalizeBlock(t *testing.T) {
 		require.Equal(t, ethcommon.BigToHash(big.NewInt(1)), bbApp.EVMKeeper.GetState(ctx, orchestrator, ethcommon.BigToHash(big.NewInt(3))), "subcall 3 (valid setCustomData) must have succeeded")
 		require.Equal(t, ethcommon.BigToHash(big.NewInt(0xCAFE)), bbApp.EVMKeeper.GetState(ctx, orchestrator, ethcommon.BigToHash(big.NewInt(0xFF))), "outer sentinel storage write must persist")
 
-		// 2. Bank state: reverted subcalls left victim with 0 and innerReverter untouched; outer send moved exact 123 ubadge to winner.
+		// 2. Bank state: reverted subcalls left victim with 0 and innerReverter untouched; outer send moved exact 123 abadge to winner.
 		require.True(t, bbApp.BankKeeper.GetBalance(ctx, sdk.AccAddress(victim.Bytes()), appparams.BaseCoinUnit).Amount.IsZero(),
-			"victim must hold 0 ubadge (reverted subcalls rolled back)")
+			"victim must hold 0 abadge (reverted subcalls rolled back)")
 		require.Equal(t, sdkmath.NewInt(5_000),
 			bbApp.BankKeeper.GetBalance(ctx, sdk.AccAddress(innerReverter.Bytes()), appparams.BaseCoinUnit).Amount,
 			"innerReverter balance must be untouched after subcall revert")
 		require.Equal(t, sdkmath.NewInt(123),
 			bbApp.BankKeeper.GetBalance(ctx, sdk.AccAddress(winner.Bytes()), appparams.BaseCoinUnit).Amount,
-			"winner must receive exact 123 ubadge from succeeding outer subcall")
+			"winner must receive exact 123 abadge from succeeding outer subcall")
 		require.Equal(t, sdkmath.NewInt(5_000-123),
 			bbApp.BankKeeper.GetBalance(ctx, sdk.AccAddress(orchestrator.Bytes()), appparams.BaseCoinUnit).Amount,
-			"orchestrator balance must decrease by exact 123 ubadge")
+			"orchestrator balance must decrease by exact 123 abadge")
 
 		// 3. Tokenization state: subcall 3 committed CustomData cleanly.
 		coll, found := bbApp.TokenizationKeeper.GetCollectionFromStore(ctx, collID)
 		require.True(t, found)
 		require.Equal(t, "committed-after-caught-revert", coll.CustomData)
 
-		// 4. Global EVM <-> Cosmos parity + precisebank solvency + bank supply conservation hold!
+		// 4. Global EVM <-> Cosmos parity + bank supply conservation hold!
 		assertEVMParityAndBankConservation(t, bbApp, ctx, eoa, innerReverter, orchestrator, victim, winner)
 	})
 }

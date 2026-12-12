@@ -77,7 +77,7 @@ func (s *KeeperTestSuite) TestSecurity_M2_M3_TakerFeeKeyPrefixAndZeroShortCircui
 	// CHAIN-M2: KeyTakerFeeShareDenomAccrualForAllDenoms must include trailing KeySeparator
 	// so prefix iteration for "uatom" never matches "uatom2".
 	keyAtom := string(types.KeyTakerFeeShareDenomAccrualForAllDenoms("uatom"))
-	keyAtom2Charged := string(types.KeyTakerFeeShareDenomAccrualForTakerFeeChargedDenom("uatom2", "ubadge"))
+	keyAtom2Charged := string(types.KeyTakerFeeShareDenomAccrualForTakerFeeChargedDenom("uatom2", "abadge"))
 	s.Require().True(strings.HasSuffix(keyAtom, types.KeySeparator), "all-denoms prefix key must end with KeySeparator")
 	s.Require().False(strings.HasPrefix(keyAtom2Charged, keyAtom), "prefix for uatom must not match uatom2")
 
@@ -98,12 +98,12 @@ func (s *KeeperTestSuite) TestSecurity_M2_M3_TakerFeeKeyPrefixAndZeroShortCircui
 	s.Require().NoError(err, "TakerFeeSkim with zero totalTakerFees must short-circuit cleanly")
 
 	// With non-zero taker fees, sum > 1.0 still errors as expected.
-	err = s.App.PoolManagerKeeper.TakerFeeSkim(s.Ctx, []string{"foo", "bar"}, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 100)))
+	err = s.App.PoolManagerKeeper.TakerFeeSkim(s.Ctx, []string{"foo", "bar"}, sdk.NewCoins(sdk.NewInt64Coin("abadge", 100)))
 	s.Require().Error(err, "TakerFeeSkim with non-zero fees and skim > 1.0 must fail")
 }
 
 // TestSecurity_M4_EstimateTradeBasedOnPriceImpactLargeInt verifies CHAIN-M4:
-// Amounts exceeding math.MaxInt64 must not panic inside calculatePriceDeviation (ToLegacyDec vs Int64).
+// Amounts exceeding math.MaxInt64 must not panic inside calculatePriceDeviation (NewDecFromInt vs Int64).
 func (s *KeeperTestSuite) TestSecurity_M4_EstimateTradeBasedOnPriceImpactLargeInt() {
 	s.SetupTest()
 
@@ -111,7 +111,7 @@ func (s *KeeperTestSuite) TestSecurity_M4_EstimateTradeBasedOnPriceImpactLargeIn
 	// Create a pool with liquidity > math.MaxInt64 so binary search tests amounts > math.MaxInt64.
 	hugeAmt := osmomath.NewIntFromUint64(math.MaxUint64).MulRaw(100)
 	s.FundAcc(creator, sdk.NewCoins(
-		sdk.NewInt64Coin("ubadge", 10_000_000_000_000),
+		sdk.NewInt64Coin("abadge", 10_000_000_000_000),
 		sdk.NewCoin("hugeA", hugeAmt.MulRaw(2)),
 		sdk.NewCoin("hugeB", hugeAmt.MulRaw(2)),
 	))

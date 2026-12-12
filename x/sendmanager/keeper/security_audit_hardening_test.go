@@ -128,25 +128,25 @@ func TestSecurity_H7_M4_BlockedAddrDistributeFromFeePoolAndPositiveCoin(t *testi
 
 	// 1. SendCoinWithAliasRouting rejects nil coin, zero coin, negative coin.
 	require.Error(t, k.SendCoinWithAliasRouting(ctx, from, normalTo, nil))
-	zeroCoin := sdk.NewInt64Coin("ubadge", 0)
+	zeroCoin := sdk.NewInt64Coin("abadge", 0)
 	require.Error(t, k.SendCoinWithAliasRouting(ctx, from, normalTo, &zeroCoin))
 	zeroAlias := sdk.NewInt64Coin("badgeslp:1:tok", 0)
 	require.Error(t, k.SendCoinWithAliasRouting(ctx, from, normalTo, &zeroAlias))
-	negCoin := sdk.Coin{Denom: "ubadge", Amount: sdkmath.NewInt(-1)}
+	negCoin := sdk.Coin{Denom: "abadge", Amount: sdkmath.NewInt(-1)}
 	require.Error(t, k.SendCoinWithAliasRouting(ctx, from, normalTo, &negCoin))
 
 	// 2. SpendFromCommunityPoolWithAliasRouting rejects blocked addr on BOTH alias and bank denoms.
 	require.Error(t, k.SpendFromCommunityPoolWithAliasRouting(ctx, blockedTo, sdk.NewCoins(sdk.NewInt64Coin("badgeslp:1:tok", 10))))
-	require.Error(t, k.SpendFromCommunityPoolWithAliasRouting(ctx, blockedTo, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10))))
+	require.Error(t, k.SpendFromCommunityPoolWithAliasRouting(ctx, blockedTo, sdk.NewCoins(sdk.NewInt64Coin("abadge", 10))))
 
 	// 3. SpendFromCommunityPoolWithAliasRouting uses DistributeFromFeePool (NOT bank SendCoinsFromModuleToAccount) for bank coins!
-	require.NoError(t, k.SpendFromCommunityPoolWithAliasRouting(ctx, normalTo, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10))))
+	require.NoError(t, k.SpendFromCommunityPoolWithAliasRouting(ctx, normalTo, sdk.NewCoins(sdk.NewInt64Coin("abadge", 10))))
 	require.Equal(t, 1, dk.distributeCalls, "must call distributionKeeper.DistributeFromFeePool")
 	require.Equal(t, 0, bk.modSendCalls, "must NOT bypass community pool accounting via bankKeeper.SendCoinsFromModuleToAccount")
 
 	// 4. SendCoinsFromModuleToAccountWithAliasRouting rejects blocked addr on BOTH alias and bank denoms.
 	require.Error(t, k.SendCoinsFromModuleToAccountWithAliasRouting(ctx, "distribution", blockedTo, sdk.NewCoins(sdk.NewInt64Coin("badgeslp:1:tok", 10))))
-	require.Error(t, k.SendCoinsFromModuleToAccountWithAliasRouting(ctx, "distribution", blockedTo, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10))))
+	require.Error(t, k.SendCoinsFromModuleToAccountWithAliasRouting(ctx, "distribution", blockedTo, sdk.NewCoins(sdk.NewInt64Coin("abadge", 10))))
 
 	// 5. CHAIN-M4: Nil msg/req guards on MsgServer.
 	msgServer := keeper.NewMsgServerImpl(k)

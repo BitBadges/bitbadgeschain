@@ -953,7 +953,7 @@ func newIBCRateLimitHarness(t testing.TB) *ibcRLHarness {
 	params.RateLimits = []ratelimittypes.RateLimitConfig{
 		{
 			ChannelId: "channel-0",
-			Denom:     "ubadge",
+			Denom:     appparams.BaseCoinUnit,
 			SupplyShiftLimits: []ratelimittypes.TimeframeLimit{
 				{
 					MaxAmount:         sdkmath.NewInt(1_000_000),
@@ -1060,7 +1060,7 @@ func TestStateMachineIBCRateLimitInvariants(t *testing.T) {
 
 		switch rng.Intn(8) {
 		case 0, 1: // Outbound SendPacket
-			pkt := makeICS20Packet(t, nextSeq, "channel-0", "channel-99", "ubadge", sender, amt)
+			pkt := makeICS20Packet(t, nextSeq, "channel-0", "channel-99", appparams.BaseCoinUnit, sender, amt)
 			ics4 := ibchooks.NewICS4Middleware(stubICS4Wrapper{seq: nextSeq}, nil)
 			seq, err := h.hooks.SendPacketOverride(ics4, h.ctx, pkt.SourcePort, pkt.SourceChannel, pkt.TimeoutHeight, pkt.TimeoutTimestamp, pkt.Data)
 			if err == nil {
@@ -1072,8 +1072,8 @@ func TestStateMachineIBCRateLimitInvariants(t *testing.T) {
 				opCounts["send_rejected"]++
 			}
 
-		case 2: // Inbound OnRecvPacket (returning native ubadge via receiver-is-source path transfer/channel-99/ubadge)
-			pkt := makeICS20Packet(t, nextSeq, "channel-99", "channel-0", "transfer/channel-99/ubadge", sender, amt)
+		case 2: // Inbound OnRecvPacket (returning native abadge via receiver-is-source path transfer/channel-99/abadge)
+			pkt := makeICS20Packet(t, nextSeq, "channel-99", "channel-0", "transfer/channel-99/"+appparams.BaseCoinUnit, sender, amt)
 			nextSeq++
 			useAsync := rng.Intn(2) == 0
 			im := syncIM
@@ -1094,10 +1094,10 @@ func TestStateMachineIBCRateLimitInvariants(t *testing.T) {
 			if len(sentPackets) > 0 {
 				rec := sentPackets[rng.Intn(len(sentPackets))]
 				flowBefore, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-					h.ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+					h.ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 				)
 				addrBefore, _ := h.bbApp.IBCRateLimitKeeper.GetAddressTransferData(
-					h.ctx, rec.sender, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+					h.ctx, rec.sender, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 				)
 
 				isErr := rng.Intn(2) == 0
@@ -1111,10 +1111,10 @@ func TestStateMachineIBCRateLimitInvariants(t *testing.T) {
 				if rec.settled {
 					// Duplicate ack MUST NOT refund again!
 					flowAfter, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-						h.ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+						h.ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 					)
 					addrAfter, _ := h.bbApp.IBCRateLimitKeeper.GetAddressTransferData(
-						h.ctx, rec.sender, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+						h.ctx, rec.sender, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 					)
 					require.Equal(t, flowBefore.NetFlow, flowAfter.NetFlow, "duplicate ack mutated NetFlow!")
 					require.Equal(t, addrBefore.TransferCount, addrAfter.TransferCount, "duplicate ack mutated TransferCount!")
@@ -1134,10 +1134,10 @@ func TestStateMachineIBCRateLimitInvariants(t *testing.T) {
 			if len(sentPackets) > 0 {
 				rec := sentPackets[rng.Intn(len(sentPackets))]
 				flowBefore, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-					h.ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+					h.ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 				)
 				addrBefore, _ := h.bbApp.IBCRateLimitKeeper.GetAddressTransferData(
-					h.ctx, rec.sender, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+					h.ctx, rec.sender, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 				)
 
 				err := h.hooks.OnTimeoutPacketOverride(syncIM, h.ctx, "channel-0", rec.pkt, relayer)
@@ -1146,10 +1146,10 @@ func TestStateMachineIBCRateLimitInvariants(t *testing.T) {
 				if rec.settled {
 					// Duplicate timeout MUST NOT double-refund!
 					flowAfter, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-						h.ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+						h.ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 					)
 					addrAfter, _ := h.bbApp.IBCRateLimitKeeper.GetAddressTransferData(
-						h.ctx, rec.sender, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+						h.ctx, rec.sender, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 					)
 					require.Equal(t, flowBefore.NetFlow, flowAfter.NetFlow, "duplicate timeout mutated NetFlow!")
 					require.Equal(t, addrBefore.TransferCount, addrAfter.TransferCount, "duplicate timeout mutated TransferCount!")
@@ -1524,7 +1524,7 @@ func FuzzIBCRateLimitFlows(f *testing.F) {
 
 			switch op {
 			case 0: // Outbound SendPacket
-				pkt := makeICS20Packet(t, seq, "channel-0", "channel-99", "ubadge", sender, amt)
+				pkt := makeICS20Packet(t, seq, "channel-0", "channel-99", appparams.BaseCoinUnit, sender, amt)
 				ics4 := ibchooks.NewICS4Middleware(stubICS4Wrapper{seq: seq}, nil)
 				if _, err := h.hooks.SendPacketOverride(ics4, ctx, pkt.SourcePort, pkt.SourceChannel, pkt.TimeoutHeight, pkt.TimeoutTimestamp, pkt.Data); err == nil {
 					sent = append(sent, pkt)
@@ -1532,19 +1532,19 @@ func FuzzIBCRateLimitFlows(f *testing.F) {
 					seq++
 				}
 			case 1: // Inbound OnRecvPacket
-				pkt := makeICS20Packet(t, seq, "channel-99", "channel-0", "transfer/channel-99/ubadge", sender, amt)
+				pkt := makeICS20Packet(t, seq, "channel-99", "channel-0", "transfer/channel-99/"+appparams.BaseCoinUnit, sender, amt)
 				seq++
 				_ = h.hooks.OnRecvPacketOverride(syncIM, ctx, "ics20-1", pkt, relayer)
 			case 2: // Error Ack (including duplicate replays)
 				if len(sent) > 0 {
 					idx := int(script[i+1]) % len(sent)
 					flowBefore, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-						ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+						ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 					)
 					require.NoError(t, h.hooks.OnAcknowledgementPacketOverride(syncIM, ctx, "channel-0", sent[idx], errAckBz, relayer))
 					if settled[idx] {
 						flowAfter, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-							ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+							ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 						)
 						require.Equal(t, flowBefore.NetFlow, flowAfter.NetFlow, "duplicate error ack double-refunded NetFlow")
 					}
@@ -1560,12 +1560,12 @@ func FuzzIBCRateLimitFlows(f *testing.F) {
 				if len(sent) > 0 {
 					idx := int(script[i+1]) % len(sent)
 					flowBefore, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-						ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+						ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 					)
 					require.NoError(t, h.hooks.OnTimeoutPacketOverride(syncIM, ctx, "channel-0", sent[idx], relayer))
 					if settled[idx] {
 						flowAfter, _ := h.bbApp.IBCRateLimitKeeper.GetChannelFlowWithTimeframe(
-							ctx, "channel-0", "ubadge", ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
+							ctx, "channel-0", appparams.BaseCoinUnit, ratelimittypes.TimeframeType_TIMEFRAME_TYPE_BLOCK, 20,
 						)
 						require.Equal(t, flowBefore.NetFlow, flowAfter.NetFlow, "duplicate timeout double-refunded NetFlow")
 					}
