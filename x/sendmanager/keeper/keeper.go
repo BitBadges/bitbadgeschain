@@ -125,8 +125,14 @@ func (k Keeper) SendCoinWithAliasRouting(
 	toAddressAcc sdk.AccAddress,
 	coin *sdk.Coin,
 ) error {
+	if coin == nil {
+		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin cannot be nil")
+	}
 	if coin.Denom == "" {
 		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
+	}
+	if err := coin.Validate(); err != nil {
+		return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
 	}
 
 	if k.bankKeeper.BlockedAddr(toAddressAcc) {
@@ -182,6 +188,9 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
 		}
+		if err := coin.Validate(); err != nil {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
+		}
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)
 		if found {
@@ -217,6 +226,9 @@ func (k Keeper) SpendFromCommunityPoolWithAliasRouting(
 	for _, coin := range coins {
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
+		}
+		if err := coin.Validate(); err != nil {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
 		}
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)
@@ -289,6 +301,9 @@ func (k Keeper) SendCoinsFromModuleToAccountWithAliasRouting(
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
 		}
+		if err := coin.Validate(); err != nil {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
+		}
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)
 		if found {
@@ -324,6 +339,9 @@ func (k Keeper) SendCoinsFromAccountToModuleWithAliasRouting(
 	for _, coin := range coins {
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
+		}
+		if err := coin.Validate(); err != nil {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
 		}
 
 		router, found := k.getRouterForDenom(ctx, coin.Denom)

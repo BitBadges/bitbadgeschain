@@ -1,0 +1,91 @@
+name: Guardrails (On-Demand)
+
+# Manually triggered only — keeps regular PR CI fast while providing one-click
+# deep verification (state-machine invariants, cross-module E2E, fuzz smoke,
+# Go race detector, and Quint formal spec checks).
+on:
+  workflow_dispatch:
+    inputs:
+      fuzz_seconds:
+        description: "Duration in seconds per fuzz target"
+        required: false
+        default: "5"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  GO_TEST_TIMEOUT: 30m
+
+jobs:
+  guardrails:
+    name: Invariants, Fuzz Smoke & Race Detector
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run guardrail suite (invariants + cross-module E2E + EVM precompile atomicity)
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
+        run: make test-guardrails
+
+      - name: Run fuzz smoke
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
+          FUZZ_TIME: "${{ github.event.inputs.fuzz_seconds || '5' }}s"
+        run: |
+          go test -tags=test -fuzz=^FuzzTokenizationTransfers$ -fuzztime="$FUZZ_TIME" ./testing/invariants/...
+          go test -tags=test -fuzz=^FuzzGammSwaps$ -fuzztime="$FUZZ_TIME" ./testing/invariants/...
+          go test -tags=test -fuzz=^FuzzIBCRateLimitFlows$ -fuzztime="$FUZZ_TIME" ./testing/invariants/...
+          go test -tags=test -fuzz=^FuzzSendWithAliasRouting$ -fuzztime="$FUZZ_TIME" ./x/sendmanager/ai_test/fuzz/messages/...
+          go test -tags=test -fuzz=^FuzzDenomRouting$ -fuzztime="$FUZZ_TIME" ./x/sendmanager/ai_test/fuzz/routing/...
+
+      - name: Run Go race detector on guardrail packages
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
+        run: |
+          go test -race -tags=test -timeout "$GO_TEST_TIMEOUT" -count=1 \
+            ./testing/invariants/... \
+            ./testing/cross_module/... \
+            ./x/sendmanager/ai_test/fuzz/...
+          go test -race -tags=test -timeout "$GO_TEST_TIMEOUT" -count=1 \
+            -run TestCrossModuleEVMPrecompileRevertAtomicity ./app
+
+  quint:
+    name: Quint Formal Spec Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Quint CLI
+        run: npm install -g @informalsystems/quint
+
+      - name: Type-check and simulate all 8 Quint formal specs
+        run: |
+          make quint-check
+          make quint-run-all
