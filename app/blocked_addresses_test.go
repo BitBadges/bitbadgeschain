@@ -24,8 +24,13 @@ func TestModuleAccountsBlockedFromBankSends(t *testing.T) {
 
 	blocked := BlockedAddresses()
 	precompiles := GetBlockedPrecompileAddresses()
-	require.Len(t, blocked, len(moduleAccPerms)-1+len(precompiles),
-		"all module accounts (except gov) plus all static precompiles must be blocked")
+	// All active module accounts except gov, plus the retired precisebank reserve,
+	// plus all static precompile addresses.
+	require.Len(t, blocked, len(moduleAccPerms)+len(precompiles),
+		"all module accounts (except gov), retired precisebank, and all static precompiles must be blocked")
+	require.True(t, blocked["precisebank"], "retired precisebank reserve must remain blocked")
+	require.True(t, app.BankKeeper.BlockedAddr(authtypes.NewModuleAddress("precisebank")),
+		"retired precisebank reserve must be blocked in BankKeeper")
 
 	for _, perm := range moduleAccPerms {
 		addr := authtypes.NewModuleAddress(perm.Account)
@@ -41,8 +46,8 @@ func TestModuleAccountsBlockedFromBankSends(t *testing.T) {
 
 // TestStaticPrecompilesBlockedFromBankSends verifies that every static precompile
 // address (Ethereum 0x0001..0x000a + Osaka, Cosmos defaults 0x0400/0x0800..0x0807,
-// and custom BitBadges 0x1001..0x1003) is blocked in BankKeeper, PreciseBankKeeper,
-// and BlockedAddresses(), and that MsgSend to a custom precompile is rejected.
+// and custom BitBadges 0x1001..0x1003) is blocked in BankKeeper and
+// BlockedAddresses(), and that MsgSend to a custom precompile is rejected.
 func TestStaticPrecompilesBlockedFromBankSends(t *testing.T) {
 	app := Setup(false)
 	ctx := app.NewContext(false)
@@ -79,8 +84,6 @@ func TestStaticPrecompilesBlockedFromBankSends(t *testing.T) {
 		accAddr := sdk.AccAddress(evmAddr.Bytes())
 		require.True(t, app.BankKeeper.BlockedAddr(accAddr),
 			"BankKeeper.BlockedAddr must return true for precompile %s (%s)", evmAddr.Hex(), accAddr.String())
-		require.True(t, app.PreciseBankKeeper.BlockedAddr(accAddr),
-			"PreciseBankKeeper.BlockedAddr must return true for precompile %s (%s)", evmAddr.Hex(), accAddr.String())
 		require.True(t, blocked[accAddr.String()],
 			"BlockedAddresses() must contain precompile %s (%s)", evmAddr.Hex(), accAddr.String())
 	}

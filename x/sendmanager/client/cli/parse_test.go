@@ -20,20 +20,20 @@ func TestParseSend_positionalOnly(t *testing.T) {
 	t.Parallel()
 
 	got, err := ParseSend(
-		[]string{"alice", "bb1to", "1000ubadge", "7uqa"},
+		[]string{"alice", "bb1to", "1000abadge", "7uqa"},
 		SendFlagValues{},
 	)
 	require.NoError(t, err)
 	require.Equal(t, "alice", got.FromAddress)
 	require.Equal(t, "bb1to", got.ToAddress)
-	require.True(t, got.Amount.Equal(coins(t, "1000ubadge,7uqa")))
+	require.True(t, got.Amount.Equal(coins(t, "1000abadge,7uqa")))
 
 	got, err = ParseSend(
-		[]string{"alice", "bb1to", "1000ubadge,7uqa"},
+		[]string{"alice", "bb1to", "1000abadge,7uqa"},
 		SendFlagValues{},
 	)
 	require.NoError(t, err)
-	require.True(t, got.Amount.Equal(coins(t, "7uqa,1000ubadge")))
+	require.True(t, got.Amount.Equal(coins(t, "7uqa,1000abadge")))
 }
 
 func TestParseSend_flagsOnly(t *testing.T) {
@@ -44,13 +44,13 @@ func TestParseSend_flagsOnly(t *testing.T) {
 		FromSet:   true,
 		ToAddress: "bb1to",
 		ToSet:     true,
-		Amount:    []string{"1000ubadge", "7uqa"},
+		Amount:    []string{"1000abadge", "7uqa"},
 		AmountSet: true,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "alice", got.FromAddress)
 	require.Equal(t, "bb1to", got.ToAddress)
-	require.True(t, got.Amount.Equal(coins(t, "1000ubadge,7uqa")))
+	require.True(t, got.Amount.Equal(coins(t, "1000abadge,7uqa")))
 }
 
 func TestParseSend_mixedFields(t *testing.T) {
@@ -75,28 +75,28 @@ func TestParseSend_matchingBothForms(t *testing.T) {
 	t.Parallel()
 
 	got, err := ParseSend(
-		[]string{"alice", "bb1to", "1000ubadge", "7uqa"},
+		[]string{"alice", "bb1to", "1000abadge", "7uqa"},
 		SendFlagValues{
 			From:      "alice",
 			FromSet:   true,
 			ToAddress: "bb1to",
 			ToSet:     true,
-			Amount:    []string{"1000ubadge,7uqa"},
+			Amount:    []string{"1000abadge,7uqa"},
 			AmountSet: true,
 		},
 	)
 	require.NoError(t, err)
 	require.Equal(t, "alice", got.FromAddress)
 	require.Equal(t, "bb1to", got.ToAddress)
-	require.True(t, got.Amount.Equal(coins(t, "1000ubadge,7uqa")))
+	require.True(t, got.Amount.Equal(coins(t, "1000abadge,7uqa")))
 }
 
 func TestParseSend_conflicts(t *testing.T) {
 	t.Parallel()
 
 	_, err := ParseSend(
-		[]string{"alice", "bb1to", "1000ubadge"},
-		SendFlagValues{From: "bob", FromSet: true, ToAddress: "bb1to", ToSet: true, Amount: []string{"1000ubadge"}, AmountSet: true},
+		[]string{"alice", "bb1to", "1000abadge"},
+		SendFlagValues{From: "bob", FromSet: true, ToAddress: "bb1to", ToSet: true, Amount: []string{"1000abadge"}, AmountSet: true},
 	)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "conflicting from address")
@@ -104,7 +104,7 @@ func TestParseSend_conflicts(t *testing.T) {
 	require.Contains(t, err.Error(), "bob")
 
 	_, err = ParseSend(
-		[]string{"alice", "bb1to", "1000ubadge"},
+		[]string{"alice", "bb1to", "1000abadge"},
 		SendFlagValues{ToAddress: "bb1other", ToSet: true},
 	)
 	require.Error(t, err)
@@ -112,7 +112,7 @@ func TestParseSend_conflicts(t *testing.T) {
 	require.Contains(t, err.Error(), "--to-address")
 
 	_, err = ParseSend(
-		[]string{"alice", "bb1to", "1000ubadge"},
+		[]string{"alice", "bb1to", "1000abadge"},
 		SendFlagValues{Amount: []string{"7uqa"}, AmountSet: true},
 	)
 	require.Error(t, err)
@@ -135,14 +135,14 @@ func TestParseSend_missing(t *testing.T) {
 	require.Contains(t, err.Error(), "missing amount")
 
 	_, err = ParseSend(nil, SendFlagValues{
-		ToAddress: "bb1to", ToSet: true, Amount: []string{"1ubadge"}, AmountSet: true,
+		ToAddress: "bb1to", ToSet: true, Amount: []string{"1abadge"}, AmountSet: true,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "missing from address")
 	require.Contains(t, err.Error(), "--from")
 
 	_, err = ParseSend(nil, SendFlagValues{
-		From: "alice", FromSet: true, Amount: []string{"1ubadge"}, AmountSet: true,
+		From: "alice", FromSet: true, Amount: []string{"1abadge"}, AmountSet: true,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "missing to address")
@@ -212,7 +212,7 @@ func TestParseBalance_conflicts(t *testing.T) {
 	require.Contains(t, err.Error(), "conflicting address")
 	require.Contains(t, err.Error(), "--address")
 
-	_, err = ParseBalance([]string{"bb1acct", "uqa"}, BalanceFlagValues{Denom: "ubadge", DenomSet: true})
+	_, err = ParseBalance([]string{"bb1acct", "uqa"}, BalanceFlagValues{Denom: "abadge", DenomSet: true})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "conflicting denom")
 	require.Contains(t, err.Error(), "--denom")
@@ -270,7 +270,7 @@ func TestCobraParse_sendFlagsAndPositionals(t *testing.T) {
 	require.NoError(t, cmd.Flags().Parse([]string{
 		"--from", "alice",
 		"--to-address", "bb1to",
-		"--amount", "1000ubadge",
+		"--amount", "1000abadge",
 		"--amount", "7uqa",
 	}))
 	from, err := cmd.Flags().GetString("from")
@@ -287,10 +287,10 @@ func TestCobraParse_sendFlagsAndPositionals(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "alice", got.FromAddress)
 	require.Equal(t, "bb1to", got.ToAddress)
-	require.True(t, got.Amount.Equal(coins(t, "1000ubadge,7uqa")))
+	require.True(t, got.Amount.Equal(coins(t, "1000abadge,7uqa")))
 
 	cmd = CmdSendWithAliasRouting()
-	require.NoError(t, cmd.Flags().Parse([]string{"alice", "bb1to", "1000ubadge", "7uqa"}))
+	require.NoError(t, cmd.Flags().Parse([]string{"alice", "bb1to", "1000abadge", "7uqa"}))
 	got, err = ParseSend(cmd.Flags().Args(), SendFlagValues{
 		FromSet:   cmd.Flags().Changed("from"),
 		ToSet:     cmd.Flags().Changed(flagToAddress),
@@ -299,7 +299,7 @@ func TestCobraParse_sendFlagsAndPositionals(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "alice", got.FromAddress)
 	require.Equal(t, "bb1to", got.ToAddress)
-	require.True(t, got.Amount.Equal(coins(t, "1000ubadge,7uqa")))
+	require.True(t, got.Amount.Equal(coins(t, "1000abadge,7uqa")))
 }
 
 func TestCobraParse_balanceFlagsAndPositionals(t *testing.T) {

@@ -105,8 +105,8 @@ func (s *KeeperTestSuite) TestSecurity_C3_MultiAliasCheckPoolLiquidityInvariantA
 	})
 	s.Require().NoError(err)
 
-	// Fund creator with ubadge for pool creation fee.
-	s.FundAcc(creator, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10_000_000_000_000)))
+	// Fund creator with abadge for pool creation fee.
+	s.FundAcc(creator, sdk.NewCoins(sdk.NewInt64Coin("abadge", 10_000_000_000_000)))
 
 	denomA := tokenizationkeeper.AliasDenomPrefix + "1:tokA"
 	denomB := tokenizationkeeper.AliasDenomPrefix + "1:tokB"
@@ -178,7 +178,7 @@ func (s *KeeperTestSuite) TestSecurity_H1_BalancerExitSwapRoundingAndBounds() {
 	// Case 3: tokenOut < pool balance, but fee-included >= pool balance (pool with 10% swap fee)
 	creator := s.TestAccs[0]
 	s.FundAcc(creator, sdk.NewCoins(
-		sdk.NewInt64Coin("ubadge", 10_000_000_000_000),
+		sdk.NewInt64Coin("abadge", 10_000_000_000_000),
 		sdk.NewInt64Coin("foo", 1_000_000),
 		sdk.NewInt64Coin("bar", 1_000_000),
 	))

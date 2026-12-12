@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"strconv"
@@ -156,6 +157,58 @@ func (k Keeper) GetCollectionsFromStore(ctx sdk.Context) (collections []*types.T
 		collections = append(collections, &collection)
 	}
 	return
+}
+
+// PruneNonCanonicalCollectionKeys removes legacy non-canonical entries under
+// CollectionKey (e.g., decimal-string keys like 0x01||"36" left behind by an
+// earlier migration before fixed-width 8-byte big-endian keys were introduced).
+//
+// If the canonical big-endian key already exists, the stale non-canonical key
+// is deleted without overwriting canonical state. If only a non-canonical entry
+// exists for a collection ID, it is promoted to its canonical key before the
+// legacy key is deleted.
+func (k Keeper) PruneNonCanonicalCollectionKeys(ctx sdk.Context) (pruned int, promoted int, err error) {
+	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
+	store := prefix.NewStore(storeAdapter, []byte{})
+
+	type legacyEntry struct {
+		key        []byte
+		collection *types.TokenCollection
+	}
+	var orphans []legacyEntry
+
+	iterator := storetypes.KVStorePrefixIterator(store, CollectionKey)
+	for ; iterator.Valid(); iterator.Next() {
+		var collection types.TokenCollection
+		k.cdc.MustUnmarshal(iterator.Value(), &collection)
+		if collection.CollectionId.IsNil() || !collection.CollectionId.BigInt().IsUint64() {
+			continue
+		}
+		canonicalKey := collectionStoreKey(collection.CollectionId)
+		if !bytes.Equal(iterator.Key(), canonicalKey) {
+			rawKey := make([]byte, len(iterator.Key()))
+			copy(rawKey, iterator.Key())
+			colCopy := collection
+			orphans = append(orphans, legacyEntry{key: rawKey, collection: &colCopy})
+		}
+	}
+	if closeErr := iterator.Close(); closeErr != nil {
+		return 0, 0, closeErr
+	}
+
+	for _, orphan := range orphans {
+		canonicalKey := collectionStoreKey(orphan.collection.CollectionId)
+		if !store.Has(canonicalKey) {
+			if setErr := k.SetCollectionInStore(ctx, orphan.collection, true); setErr != nil {
+				return pruned, promoted, setErr
+			}
+			promoted++
+		}
+		store.Delete(orphan.key)
+		pruned++
+	}
+
+	return pruned, promoted, nil
 }
 
 // StoreHasCollectionID determines whether the specified collectionId exists

@@ -202,7 +202,7 @@ func TestQueryResolveDenom(t *testing.T) {
 	require.Nil(t, aliasResp.WrapperPath)
 
 	// 5. Invalid / unknown denoms
-	for _, bad := range []string{"", "ubadge", "badges:9999:mycoin", "badges:" + cid.String() + ":unknown", "badgeslp:" + cid.String() + ":unknown"} {
+	for _, bad := range []string{"", "abadge", "badges:9999:mycoin", "badges:" + cid.String() + ":unknown", "badgeslp:" + cid.String() + ":unknown"} {
 		_, err = k.ResolveDenom(suite.ctx, &types.QueryResolveDenomRequest{Denom: bad})
 		require.Error(t, err, "expected error for denom %q", bad)
 	}

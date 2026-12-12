@@ -159,7 +159,7 @@ func FuzzDenomRouting(f *testing.F) {
 	f.Add("badgeslp:1:gold", true, int64(100))
 	f.Add("badgeslp:1:orphaned", false, int64(100))
 	f.Add("badges:1:wrapped", true, int64(50))
-	f.Add("ubadge", false, int64(500))
+	f.Add("abadge", false, int64(500))
 	f.Add("uatom", true, int64(250))
 	f.Add("", false, int64(10))
 	f.Add("0", true, int64(45)) // invalid denom regression found by fuzzer
