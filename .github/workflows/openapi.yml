@@ -338,7 +338,7 @@ jobs:
 
       - name: Open PR
         id: pr
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           base: master
@@ -362,8 +362,9 @@ jobs:
             every `$ref` resolves, no operation left tagged only `Query`/`Msg`,
             zero gRPC pseudo-paths, GET-only, embedded spec under the size
             ceiling.
-          author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
-          committer: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+          # Default branches require signed commits (BB-445). With GITHUB_TOKEN this
+          # commits through the GitHub API as github-actions[bot], signed by GitHub.
+          sign-commits: true
 
       - name: Report
         run: |
