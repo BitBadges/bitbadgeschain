@@ -7,7 +7,7 @@ name: Bump install.sh SDK pin
 # - repository_dispatch type sdk-version-bump: fired by the bitbadgesjs
 #   "Publish to npm" workflow after a successful publish (requires
 #   INSTALL_SH_BUMP_PAT on that repo). Payload: {"version": "X.Y.Z"}.
-# - schedule: hourly backup if the dispatch secret is not configured.
+# - schedule: daily backup if the dispatch secret is not configured.
 # - workflow_dispatch: manual run or dry-run (default).
 # - pull_request: unit tests + dry-run only, never commits.
 #
@@ -18,7 +18,7 @@ on:
   repository_dispatch:
     types: [sdk-version-bump]
   schedule:
-    - cron: '23 * * * *'
+    - cron: '17 9 * * *'
   workflow_dispatch:
     inputs:
       version:
