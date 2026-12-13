@@ -9,13 +9,16 @@ import (
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+
+	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 )
 
 const UpgradeName = "v37"
 
 // Keepers is the set of keepers the v37 upgrade handler needs.
 type Keepers struct {
-	Account authkeeper.AccountKeeper
+	Account      authkeeper.AccountKeeper
+	Tokenization *tokenizationkeeper.Keeper
 }
 
 // CustomUpgradeHandlerLogic runs the chain-specific v37 upgrade logic.
@@ -25,7 +28,23 @@ func CustomUpgradeHandlerLogic(ctx context.Context, k Keepers) error {
 	if err := EnsureMLDSA65AuthParams(sdkCtx, k.Account); err != nil {
 		return fmt.Errorf("v37: ensure ML-DSA-65 auth params: %w", err)
 	}
+	if k.Tokenization != nil {
+		if _, err := k.Tokenization.MigrateVerifiedStandards(sdkCtx); err != nil {
+			return fmt.Errorf("v37: backfill verified standards: %w", err)
+		}
+	}
 	return nil
+}
+
+// BackfillVerifiedStandards delegates to TokenizationKeeper.BackfillVerifiedStandards.
+// Retained for direct caller compatibility; every upgrade registered via
+// app.registerUpgradeHandler in app/upgrades.go automatically runs this maintenance
+// pass post-migration via upgrades.WrapUpgradeHandlerWithStandardMaintenance.
+func BackfillVerifiedStandards(ctx sdk.Context, k *tokenizationkeeper.Keeper) (int, error) {
+	if k == nil {
+		return 0, nil
+	}
+	return k.BackfillVerifiedStandards(ctx)
 }
 
 // EnsureMLDSA65AuthParams backfills x/auth Params.SigVerifyCostMlDsa65 on chains
