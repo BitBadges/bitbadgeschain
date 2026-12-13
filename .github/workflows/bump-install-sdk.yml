@@ -128,30 +128,22 @@ jobs:
           steps.bump.outputs.changed == 'true' &&
           github.event_name != 'pull_request' &&
           (github.event_name != 'workflow_dispatch' || github.event.inputs.dry_run != 'true')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.target.outputs.version }}
-          RESULT: ${{ steps.bump.outputs.result }}
-        run: |
-          set -euo pipefail
-          branch="chore/bump-install-sdk-${VERSION}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$branch"
-          git add install.sh
-          git commit -m "chore(installer): bump pinned SDK_VERSION to ${VERSION}"
-          git push -u origin "$branch"
-          existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
-          if [ -n "$existing" ]; then
-            echo "Updated existing PR #${existing}"
-          else
-            gh pr create \
-              --title "chore(installer): bump pinned SDK_VERSION to ${VERSION}" \
-              --body "$(printf '%s\n' \
-                "Automated bump of the \`SDK_VERSION\` pin in \`install.sh\` so \`install.bitbadges.io\` installs \`bitbadges@${VERSION}\`." \
-                "" \
-                "Result: \`${RESULT}\`." \
-                "" \
-                "This is a tooling pin only. No chain binary or consensus change." \
-                "Idempotent: re-running is a no-op once the pin matches.")"
-          fi
+        # Default branches require signed commits (BB-445), so this commits through
+        # the GitHub API (sign-commits) instead of git commit + push. With
+        # GITHUB_TOKEN the commit is made and signed as github-actions[bot].
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          sign-commits: true
+          base: master
+          branch: chore/bump-install-sdk-${{ steps.target.outputs.version }}
+          add-paths: install.sh
+          commit-message: "chore(installer): bump pinned SDK_VERSION to ${{ steps.target.outputs.version }}"
+          title: "chore(installer): bump pinned SDK_VERSION to ${{ steps.target.outputs.version }}"
+          body: |
+            Automated bump of the `SDK_VERSION` pin in `install.sh` so `install.bitbadges.io` installs `bitbadges@${{ steps.target.outputs.version }}`.
+
+            Result: `${{ steps.bump.outputs.result }}`.
+
+            This is a tooling pin only. No chain binary or consensus change.
+            Idempotent: re-running is a no-op once the pin matches.
