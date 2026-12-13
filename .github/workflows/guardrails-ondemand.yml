@@ -1,9 +1,12 @@
 name: Guardrails (On-Demand)
 
-# Manually triggered only — keeps regular PR CI fast while providing one-click
-# deep verification (state-machine invariants, cross-module E2E, fuzz smoke,
-# Go race detector, and Quint formal spec checks).
+# Runs weekly on Sundays (07:00 UTC) and on-demand via workflow_dispatch — keeps
+# regular PR CI fast while providing automated & one-click deep verification
+# (state-machine invariants, cross-module E2E, fuzz smoke, Go race detector,
+# and Quint formal spec checks).
 on:
+  schedule:
+    - cron: '0 7 * * 0'
   workflow_dispatch:
     inputs:
       fuzz_seconds:
