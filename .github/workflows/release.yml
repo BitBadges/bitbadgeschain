@@ -15,13 +15,15 @@ permissions:
 
 jobs:
   # While go.mod pins core dependencies to private modules, this workflow cannot
-  # build: the runner has no access to those modules, so every build job fails on
-  # `go mod download`. The release binaries are built locally and uploaded to
-  # the release by hand for those releases -- see docs/release.md.
+  # build without credentials: every build job fails on `go mod download`. The
+  # release binaries are built locally and uploaded to the release by hand for
+  # those releases -- see docs/release.md.
   #
-  # This gate makes that an explicit, green skip rather than a wall of red
-  # failures on the release tag, and stops the release job from running with
-  # partial artifacts and overwriting hand-uploaded assets.
+  # The one exception is github.com/bitbadges/bb-cosmos-evm: when the
+  # BB_COSMOS_EVM_READ_TOKEN secret (read-only, Contents: read on that repo
+  # only) is available, CI can fetch it, so the tag is buildable. Mirroring
+  # build.yml keeps the gate honest while turning unbuildable tags into an
+  # explicit, green skip rather than partial artifacts.
   preflight:
     name: Can CI build this tag?
     runs-on: ubuntu-latest
@@ -30,15 +32,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: check
+        env:
+          BB_COSMOS_EVM_READ_TOKEN: "${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}"
         run: |
           PRIVATE_RE='^\s*(replace\s+)?github\.com/(cosmos/(evm|cosmos-sdk)|cometbft/cometbft)(\S*)?\s+=>'
-          if grep -qE "$PRIVATE_RE" go.mod; then
-            echo "go.mod redirects one or more modules to a private repository; CI cannot build it." >&2
+          if ! grep -qE "$PRIVATE_RE" go.mod; then
+            echo "can_build=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$BB_COSMOS_EVM_READ_TOKEN" ] && ! grep -E "$PRIVATE_RE" go.mod | grep -qvF 'github.com/bitbadges/bb-cosmos-evm'; then
+            echo "go.mod redirects only to the private bb-cosmos-evm repository and a read token is available; CI can build it."
+            echo "can_build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "go.mod redirects one or more modules to a private repository CI has no credentials for; CI cannot build it." >&2
             grep -E "$PRIVATE_RE" go.mod >&2
             echo "Release binaries for this tag are built locally and uploaded by hand." >&2
             echo "can_build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "can_build=true" >> "$GITHUB_OUTPUT"
           fi
 
   # Builds run in parallel, but publication requires passing tests.
@@ -58,6 +65,13 @@ jobs:
       # -timeout makes a hang produce a goroutine dump rather than run until
       # the runner kills the job with a bare, undiagnosable exit 143.
       - name: Run tests
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          # Per-process git config: the token is never written to disk.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
         run: go test -tags=test -timeout 45m ./... -count=1
 
   build-linux-windows:
@@ -91,6 +105,13 @@ jobs:
           fi
 
       - name: Build all Linux + Windows binaries
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          # Per-process git config: the token is never written to disk.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
         run: make build-all-cross VERSION=${{ steps.version.outputs.tag }}
 
       - name: Upload artifacts
@@ -133,6 +154,13 @@ jobs:
           fi
 
       - name: Build all darwin binaries
+        env:
+          GOPRIVATE: github.com/bitbadges/bb-cosmos-evm
+          GONOSUMDB: github.com/bitbadges/bb-cosmos-evm
+          # Per-process git config: the token is never written to disk.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: "url.https://x-access-token:${{ secrets.BB_COSMOS_EVM_READ_TOKEN }}@github.com/bitbadges/bb-cosmos-evm.insteadOf"
+          GIT_CONFIG_VALUE_0: "https://github.com/bitbadges/bb-cosmos-evm"
         run: |
           make build-mainnet-darwin/amd64 VERSION=${{ steps.version.outputs.tag }}
           make build-mainnet-darwin/arm64 VERSION=${{ steps.version.outputs.tag }}
