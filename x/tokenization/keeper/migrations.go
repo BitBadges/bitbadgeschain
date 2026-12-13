@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	sdkmath "cosmossdk.io/math"
@@ -597,4 +598,33 @@ func migrateV35ReservedProtocolAddressKeys(ctx sdk.Context, store storetypes.KVS
 		store.Delete(rw.oldKey)
 		return nil
 	})
+}
+
+// BackfillVerifiedStandards recomputes and persists the chain-computed read-only
+// VerifiedStandards field for every existing TokenCollection in store.
+//
+// Idempotent and consensus-deterministic: designed to run automatically on EVERY
+// chain upgrade (via app/upgrades/common.go WrapUpgradeHandlerWithStandardMaintenance)
+// so any micro-change to on-chain standard verification predicates is reflected across
+// all existing collections with zero per-upgrade boilerplate.
+func (k Keeper) BackfillVerifiedStandards(ctx sdk.Context) (int, error) {
+	collections := k.GetCollectionsFromStore(ctx)
+	count := 0
+	for _, collection := range collections {
+		if collection == nil {
+			continue
+		}
+		collection.VerifiedStandards = newtypes.VerifyAllStandards(collection)
+		if err := k.SetCollectionInStore(ctx, collection, true); err != nil {
+			return count, fmt.Errorf("collection %s: %w", collection.CollectionId.String(), err)
+		}
+		count++
+	}
+	return count, nil
+}
+
+// MigrateVerifiedStandards is an alias for BackfillVerifiedStandards for explicit
+// use in module migration handlers and upgrade scripts.
+func (k Keeper) MigrateVerifiedStandards(ctx sdk.Context) (int, error) {
+	return k.BackfillVerifiedStandards(ctx)
 }

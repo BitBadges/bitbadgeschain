@@ -11,7 +11,6 @@ import (
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
-	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
 const UpgradeName = "v37"
@@ -30,34 +29,22 @@ func CustomUpgradeHandlerLogic(ctx context.Context, k Keepers) error {
 		return fmt.Errorf("v37: ensure ML-DSA-65 auth params: %w", err)
 	}
 	if k.Tokenization != nil {
-		if _, err := BackfillVerifiedStandards(sdkCtx, k.Tokenization); err != nil {
+		if _, err := k.Tokenization.MigrateVerifiedStandards(sdkCtx); err != nil {
 			return fmt.Errorf("v37: backfill verified standards: %w", err)
 		}
 	}
 	return nil
 }
 
-// BackfillVerifiedStandards recomputes and persists the chain-computed read-only
-// VerifiedStandards field for every existing TokenCollection in store.
-// Idempotent: safe to run multiple times and always derives VerifiedStandards
-// strictly from on-chain structural state.
+// BackfillVerifiedStandards delegates to TokenizationKeeper.BackfillVerifiedStandards.
+// Retained for direct caller compatibility; every upgrade registered via
+// app.registerUpgradeHandler in app/upgrades.go automatically runs this maintenance
+// pass post-migration via upgrades.WrapUpgradeHandlerWithStandardMaintenance.
 func BackfillVerifiedStandards(ctx sdk.Context, k *tokenizationkeeper.Keeper) (int, error) {
 	if k == nil {
 		return 0, nil
 	}
-	collections := k.GetCollectionsFromStore(ctx)
-	count := 0
-	for _, collection := range collections {
-		if collection == nil {
-			continue
-		}
-		collection.VerifiedStandards = tokenizationtypes.VerifyAllStandards(collection)
-		if err := k.SetCollectionInStore(ctx, collection, true); err != nil {
-			return count, fmt.Errorf("collection %s: %w", collection.CollectionId.String(), err)
-		}
-		count++
-	}
-	return count, nil
+	return k.BackfillVerifiedStandards(ctx)
 }
 
 // EnsureMLDSA65AuthParams backfills x/auth Params.SigVerifyCostMlDsa65 on chains

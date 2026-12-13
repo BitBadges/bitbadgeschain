@@ -78,17 +78,17 @@ func TestVerifiedStandards_AutoRecomputedOnCreateUpdateAndGenesis(t *testing.T) 
 	suite.SetupTest()
 
 	creator := sdk.AccAddress(bytes.Repeat([]byte{0x22}, 20)).String()
+	burnAddr := sdk.AccAddress(make([]byte, 20)).String()
 	fullTimes := GetFullUintRanges()
+	tokenOne := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
 
-	// 1. Create an NFT collection that claims "Non-Transferable" without freezing approvals,
-	// and has a scoped address-list approval (concrete creator address).
+	// 1. Create a 1-of-1 NFT + Address List collection that claims "Non-Transferable"
+	// without freezing approvals, and has manager-add (Mint -> All) + manager-remove (!Mint -> burn).
 	createMsg := &types.MsgCreateCollection{
-		Creator: creator,
-		Manager: creator,
-		ValidTokenIds: []*types.UintRange{
-			{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(100)},
-		},
-		Standards: []string{types.StandardNonTransferable, types.StandardVault},
+		Creator:       creator,
+		Manager:       creator,
+		ValidTokenIds: tokenOne,
+		Standards:     []string{types.StandardNonTransferable, types.StandardVault},
 		Invariants: &types.InvariantsAddObject{
 			MaxSupplyPerId:         sdkmath.NewUint(1),
 			NoCustomOwnershipTimes: true,
@@ -96,12 +96,24 @@ func TestVerifiedStandards_AutoRecomputedOnCreateUpdateAndGenesis(t *testing.T) 
 		CollectionPermissions: &types.CollectionPermissions{},
 		CollectionApprovals: []*types.CollectionApproval{
 			{
-				ApprovalId:        "mint-scoped",
+				ApprovalId:        "manager-add",
 				FromListId:        "Mint",
-				ToListId:          creator,
+				ToListId:          "All",
 				InitiatedByListId: creator,
 				TransferTimes:     fullTimes,
-				TokenIds:          fullTimes,
+				TokenIds:          tokenOne,
+				OwnershipTimes:    fullTimes,
+				ApprovalCriteria: &types.ApprovalCriteria{
+					OverridesFromOutgoingApprovals: true,
+				},
+			},
+			{
+				ApprovalId:        "manager-remove",
+				FromListId:        "!Mint",
+				ToListId:          burnAddr,
+				InitiatedByListId: creator,
+				TransferTimes:     fullTimes,
+				TokenIds:          tokenOne,
 				OwnershipTimes:    fullTimes,
 				ApprovalCriteria: &types.ApprovalCriteria{
 					OverridesFromOutgoingApprovals: true,

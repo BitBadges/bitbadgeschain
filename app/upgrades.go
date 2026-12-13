@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/bitbadges/bitbadgeschain/app/upgrades"
 	v34 "github.com/bitbadges/bitbadgeschain/app/upgrades/v34"
 	v35 "github.com/bitbadges/bitbadgeschain/app/upgrades/v35"
 	v36 "github.com/bitbadges/bitbadgeschain/app/upgrades/v36"
@@ -8,6 +9,19 @@ import (
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 )
+
+// registerUpgradeHandler registers an upgrade handler wrapped with automatic
+// post-upgrade VerifiedStandards maintenance (app/upgrades/common.go).
+//
+// EVERY new chain upgrade (v37, v38, ...) MUST be registered through this helper
+// so that micro-changes to standard verification rules automatically re-verify all
+// existing TokenCollections in store without per-upgrade boilerplate.
+func (app *App) registerUpgradeHandler(name string, handler upgradetypes.UpgradeHandler) {
+	app.UpgradeKeeper.SetUpgradeHandler(
+		name,
+		upgrades.WrapUpgradeHandlerWithStandardMaintenance(handler, app.TokenizationKeeper),
+	)
+}
 
 // RegisterUpgradeHandlers registers all upgrade handlers
 func (app *App) RegisterUpgradeHandlers() {
@@ -47,7 +61,9 @@ func (app *App) RegisterUpgradeHandlers() {
 			},
 		),
 	)
-	app.UpgradeKeeper.SetUpgradeHandler(
+	// All upgrades v37+ are registered via registerUpgradeHandler so that
+	// VerifiedStandards is automatically recomputed across all collections on every upgrade.
+	app.registerUpgradeHandler(
 		v37.UpgradeName,
 		v37.CreateUpgradeHandler(
 			app.ModuleManager,
