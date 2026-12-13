@@ -605,6 +605,9 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 		return nil, err
 	}
 
+	// Recompute read-only chain-verified standards from final collection state.
+	collection.VerifiedStandards = types.VerifyAllStandards(collection)
+
 	if err := k.SetCollectionInStore(ctx, collection, false); err != nil {
 		return nil, err
 	}

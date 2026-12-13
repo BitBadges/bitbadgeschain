@@ -53,7 +53,8 @@ func (app *App) RegisterUpgradeHandlers() {
 			app.ModuleManager,
 			app.Configurator(),
 			v37.Keepers{
-				Account: app.AccountKeeper,
+				Account:      app.AccountKeeper,
+				Tokenization: app.TokenizationKeeper,
 			},
 		),
 	)

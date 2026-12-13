@@ -85,6 +85,10 @@ message TokenCollection {
 
   // The Unix timestamp in milliseconds at which this collection was created (0 for pre-upgrade collections).
   uint64 createdTimestamp = 18;
+
+  // Chain-computed, read-only canonical standards verified deterministically from on-chain collection structure.
+  // Never user-writable; always recomputed by the chain on every collection create, update, genesis init, and migration.
+  repeated string verifiedStandards = 19;
 }
 
 // Conversion defines a bidirectional conversion between a cosmos coin (with denom) and token balances.

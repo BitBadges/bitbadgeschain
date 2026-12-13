@@ -105,6 +105,10 @@ func (k Keeper) SetCollectionInStore(ctx sdk.Context, collection *types.TokenCol
 		}
 	}
 
+	// Recompute chain-owned, read-only verifiedStandards deterministically on every write,
+	// overwriting any stale or tampered value before verifiers or marshaling run.
+	collection.VerifiedStandards = types.VerifyAllStandards(collection)
+
 	// Run custom collection verifiers
 	for _, verifier := range k.customCollectionVerifiers {
 		if err := verifier.VerifyCollection(ctx, collection); err != nil {

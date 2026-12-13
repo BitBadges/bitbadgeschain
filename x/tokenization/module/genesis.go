@@ -44,6 +44,7 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 	}
 
 	for _, collection := range genState.Collections {
+		collection.VerifiedStandards = types.VerifyAllStandards(collection)
 		if err := k.SetCollectionInStore(ctx, collection, true); err != nil {
 			panic(err)
 		}
