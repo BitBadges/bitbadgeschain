@@ -830,3 +830,242 @@ func (suite *TestSuite) TestCompareApprovalCriteria_DetectsAlgorithmChangesAndBu
 	suite.Require().NoError(err)
 	suite.Require().Equal(sdkmath.NewUint(2), col.CollectionApprovals[0].Version, "MerkleChallenge.LeafSignerAlgorithm change must bump approval version")
 }
+
+func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
+	privValid, pubValidHex := deterministicMLDSA65Key(60)
+	privWrong, _ := deterministicMLDSA65Key(61)
+
+	meta := keeper.TransferMetadata{
+		InitiatedBy:     alice,
+		ApproverAddress: "",
+		ApprovalLevel:   "collection",
+	}
+
+	// Build a valid Merkle tree for MerkleChallenge subtests.
+	aliceLeaf := "gas-leaf-" + alice
+	bobLeaf := "gas-leaf-" + bob
+	charlieLeaf := "gas-leaf-" + charlie
+	rootHex, leafHashes, levelTwoHashes := buildTestMerkleTree([]string{aliceLeaf, bobLeaf, charlieLeaf, charlieLeaf})
+	aliceAunts := []*types.MerklePathItem{
+		{Aunt: hex.EncodeToString(leafHashes[1]), OnRight: true},
+		{Aunt: hex.EncodeToString(levelTwoHashes[1]), OnRight: true},
+	}
+
+	ethApproval := &types.CollectionApproval{
+		ApprovalId: "pq-gas-eth",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			EthSignatureChallenges: []*types.ETHSignatureChallenge{
+				{
+					Signer:             pubValidHex,
+					ChallengeTrackerId: "pq-gas-ch",
+					Algorithm:          types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65,
+				},
+			},
+		},
+	}
+	merkleApproval := &types.CollectionApproval{
+		ApprovalId: "pq-gas-merkle",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			MerkleChallenges: []*types.MerkleChallenge{
+				{
+					Root:                rootHex,
+					ExpectedProofLength: sdkmath.NewUint(2),
+					MaxUsesPerLeaf:      sdkmath.NewUint(1),
+					ChallengeTrackerId:  "pq-gas-m",
+					LeafSigner:          pubValidHex,
+					LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65,
+				},
+			},
+		},
+	}
+
+	// (a) 0 proofs on ML-DSA-65 challenges must perform 0 pubkey unpacks and consume 0 gas.
+	suite.Run("ZeroProofsNoUnpack", func() {
+		ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+		unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, ethApproval, meta)
+			suite.Require().Error(err)
+			_, _, err = suite.app.TokenizationKeeper.HandleMerkleChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, merkleApproval, meta, true)
+			suite.Require().Error(err)
+		})
+		suite.Require().Equal(int64(0), unpacks, "0 proofs must not unpack ML-DSA-65 public keys")
+		suite.Require().Equal(uint64(0), ctx.GasMeter().GasConsumed(), "0 proofs must not consume pubkey unpack or verify gas")
+
+		// Non-ML-DSA-65-length proofs (e.g. ETH-sized signatures) must also skip unpacking.
+		ctx2 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+		ethSizedSig := "0x" + strings.Repeat("ab", 65)
+		unpacks2 := keeper.CountMLDSA65PubKeyUnpacks(func() {
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(
+				ctx2,
+				sdkmath.NewUint(1),
+				&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "n1", Signature: ethSizedSig}}},
+				ethApproval,
+				meta,
+			)
+			suite.Require().Error(err)
+			_, _, err = suite.app.TokenizationKeeper.HandleMerkleChallenges(
+				ctx2,
+				sdkmath.NewUint(1),
+				&types.Transfer{MerkleProofs: []*types.MerkleProof{{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: ethSizedSig}}},
+				merkleApproval,
+				meta,
+				true,
+			)
+			suite.Require().Error(err)
+		})
+		suite.Require().Equal(int64(0), unpacks2, "non-ML-DSA-65-length proofs must not unpack ML-DSA-65 public keys")
+		suite.Require().Equal(uint64(0), ctx2.GasMeter().GasConsumed())
+	})
+
+	// (b) Valid-length proofs with invalid trailing hex must consume gas strictly proportional to proof count.
+	suite.Run("InvalidTrailingHexBilledProportionally", func() {
+		// Exact ML-DSA-65 hex length (0x + 6618 chars) with invalid hex at the very end.
+		malformedTailSig := "0x" + strings.Repeat("ab", 3308) + "zz"
+
+		runETHMalformed := func(n int) (uint64, int64) {
+			proofs := make([]*types.ETHSignatureProof, n)
+			for i := 0; i < n; i++ {
+				proofs[i] = &types.ETHSignatureProof{Nonce: fmt.Sprintf("n-%d", i), Signature: malformedTailSig}
+			}
+			ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+			unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
+				_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: proofs}, ethApproval, meta)
+				suite.Require().Error(err)
+			})
+			return ctx.GasMeter().GasConsumed(), unpacks
+		}
+
+		gas1, unpacks1 := runETHMalformed(1)
+		gas5, unpacks5 := runETHMalformed(5)
+		suite.Require().Equal(int64(0), unpacks1)
+		suite.Require().Equal(int64(0), unpacks5)
+		suite.Require().Equal(types.MLDSA65SignatureDecodeGas, gas1)
+		suite.Require().Equal(5*types.MLDSA65SignatureDecodeGas, gas5)
+
+		runMerkleMalformed := func(n int) (uint64, int64) {
+			proofs := make([]*types.MerkleProof, n)
+			for i := 0; i < n; i++ {
+				proofs[i] = &types.MerkleProof{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: malformedTailSig}
+			}
+			ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+			unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
+				_, _, err := suite.app.TokenizationKeeper.HandleMerkleChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{MerkleProofs: proofs}, merkleApproval, meta, true)
+				suite.Require().Error(err)
+			})
+			return ctx.GasMeter().GasConsumed(), unpacks
+		}
+
+		mGas1, mUnpacks1 := runMerkleMalformed(1)
+		mGas5, mUnpacks5 := runMerkleMalformed(5)
+		suite.Require().Equal(int64(0), mUnpacks1)
+		suite.Require().Equal(int64(0), mUnpacks5)
+		suite.Require().Equal(types.MLDSA65SignatureDecodeGas, mGas1)
+		suite.Require().Equal(5*types.MLDSA65SignatureDecodeGas, mGas5)
+	})
+
+	// (c) Multi-proof verification must unpack the public key only once per challenge.
+	suite.Run("MultiProofUnpacksOncePerChallenge", func() {
+		const numWrong = 4
+		ethProofs := make([]*types.ETHSignatureProof, 0, numWrong+1)
+		for i := 0; i < numWrong; i++ {
+			nonce := fmt.Sprintf("wrong-%d", i)
+			msg := types.ETHSignatureChallengeMessage("bitbadges-1", nonce, alice, "1", "", "collection", "pq-gas-eth", "pq-gas-ch")
+			ethProofs = append(ethProofs, &types.ETHSignatureProof{
+				Nonce:     nonce,
+				Signature: signMLDSA65Hex(privWrong, msg, true),
+			})
+		}
+		validNonce := "valid-final"
+		validEthMsg := types.ETHSignatureChallengeMessage("bitbadges-1", validNonce, alice, "1", "", "collection", "pq-gas-eth", "pq-gas-ch")
+		ethProofs = append(ethProofs, &types.ETHSignatureProof{
+			Nonce:     validNonce,
+			Signature: signMLDSA65Hex(privValid, validEthMsg, true),
+		})
+
+		ctxETH := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+		ethUnpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxETH, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs}, ethApproval, meta)
+			suite.Require().NoError(err)
+		})
+		suite.Require().Equal(int64(1), ethUnpacks, "5-proof ETHSignatureChallenge must unpack ML-DSA-65 pubkey exactly once")
+		expectedMinETHGas := types.MLDSA65PubKeyUnpackGas + uint64(len(ethProofs))*(types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas)
+		suite.Require().GreaterOrEqual(ctxETH.GasMeter().GasConsumed(), expectedMinETHGas)
+
+		// Compare 5 failing proofs vs 1 failing proof to confirm unpack gas is charged once (not per proof).
+		ctxFail1 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+		uFail1 := keeper.CountMLDSA65PubKeyUnpacks(func() {
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail1, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:1]}, ethApproval, meta)
+			suite.Require().Error(err)
+		})
+		ctxFail4 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+		uFail4 := keeper.CountMLDSA65PubKeyUnpacks(func() {
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail4, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:numWrong]}, ethApproval, meta)
+			suite.Require().Error(err)
+		})
+		suite.Require().Equal(int64(1), uFail1)
+		suite.Require().Equal(int64(1), uFail4)
+		suite.Require().Equal(types.MLDSA65PubKeyUnpackGas+types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas, ctxFail1.GasMeter().GasConsumed())
+		suite.Require().Equal(types.MLDSA65PubKeyUnpackGas+numWrong*(types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas), ctxFail4.GasMeter().GasConsumed())
+
+		// Same single-unpack guarantee for MerkleChallenge with ML-DSA-65 leaf signer.
+		leafMsg := types.MerkleLeafSignatureMessage("bitbadges-1", aliceLeaf, alice, "1", "", "collection", "pq-gas-merkle", "pq-gas-m")
+		wrongLeafSig := signMLDSA65Hex(privWrong, leafMsg, true)
+		validLeafSig := signMLDSA65Hex(privValid, leafMsg, true)
+
+		merkleProofs := make([]*types.MerkleProof, 0, numWrong+1)
+		for i := 0; i < numWrong; i++ {
+			merkleProofs = append(merkleProofs, &types.MerkleProof{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: wrongLeafSig})
+		}
+		merkleProofs = append(merkleProofs, &types.MerkleProof{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: validLeafSig})
+
+		ctxMerkle := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+		merkleUnpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
+			_, _, err := suite.app.TokenizationKeeper.HandleMerkleChallenges(ctxMerkle, sdkmath.NewUint(1), &types.Transfer{MerkleProofs: merkleProofs}, merkleApproval, meta, true)
+			suite.Require().NoError(err)
+		})
+		suite.Require().Equal(int64(1), merkleUnpacks, "5-proof MerkleChallenge must unpack ML-DSA-65 leaf signer pubkey exactly once")
+		expectedMinMerkleGas := types.MLDSA65PubKeyUnpackGas +
+			uint64(len(merkleProofs))*(types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas) +
+			types.MerklePathBaseGas + uint64(len(aliceAunts))*types.MerklePathStepGas
+		suite.Require().GreaterOrEqual(ctxMerkle.GasMeter().GasConsumed(), expectedMinMerkleGas)
+	})
+
+	// (d) Native validators enforce challenge count caps and reject duplicate ChallengeTrackerIds.
+	suite.Run("ChallengeCountCapsAndDuplicateTrackerIds", func() {
+		tooManyETH := make([]*types.ETHSignatureChallenge, types.MaxETHSignatureChallenges+1)
+		for i := range tooManyETH {
+			tooManyETH[i] = &types.ETHSignatureChallenge{
+				Signer:             pubValidHex,
+				ChallengeTrackerId: fmt.Sprintf("ch-%d", i),
+				Algorithm:          types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65,
+			}
+		}
+		suite.Require().Error(types.ValidateETHSignatureChallenges(tooManyETH))
+		suite.Require().NoError(types.ValidateETHSignatureChallenges(tooManyETH[:types.MaxETHSignatureChallenges]))
+
+		// Duplicate ChallengeTrackerId rejected in ValidateETHSignatureChallenges.
+		suite.Require().Error(types.ValidateETHSignatureChallenges([]*types.ETHSignatureChallenge{
+			{Signer: pubValidHex, ChallengeTrackerId: "dup-id", Algorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65},
+			{Signer: pubValidHex, ChallengeTrackerId: "dup-id", Algorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65},
+		}))
+		suite.Require().Error(types.ValidateETHSignatureChallenges([]*types.ETHSignatureChallenge{
+			{Signer: pubValidHex, ChallengeTrackerId: "", Algorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65},
+			{Signer: pubValidHex, ChallengeTrackerId: "", Algorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65},
+		}))
+
+		// Challenge count cap in ValidateMerkleChallenges.
+		tooManyMerkle := make([]*types.MerkleChallenge, types.MaxMerkleChallenges+1)
+		for i := range tooManyMerkle {
+			tooManyMerkle[i] = &types.MerkleChallenge{
+				Root:                rootHex,
+				ExpectedProofLength: sdkmath.NewUint(2),
+				MaxUsesPerLeaf:      sdkmath.NewUint(1),
+				ChallengeTrackerId:  fmt.Sprintf("m-%d", i),
+				LeafSigner:          pubValidHex,
+				LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65,
+			}
+		}
+		suite.Require().Error(types.ValidateMerkleChallenges(tooManyMerkle, false, ""))
+		suite.Require().NoError(types.ValidateMerkleChallenges(tooManyMerkle[:types.MaxMerkleChallenges], false, ""))
+	})
+}
