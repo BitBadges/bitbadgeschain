@@ -75,7 +75,7 @@ async function deploy() {
     
     // Verify deployment by calling getCount
     try {
-      const initialCount = await contract.getCount();
+      const initialCount = await (contract as unknown as { getCount: () => Promise<bigint> }).getCount();
       console.log("Initial count:", initialCount.toString());
     } catch (e) {
       console.warn("Could not verify contract (this is ok)");
