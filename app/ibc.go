@@ -264,21 +264,10 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 	icaControllerStack = icaCallbacks
 	app.ICAControllerKeeper.WithICS4Wrapper(icaCallbacks)
 
-	// Create Transfer Stack (IBC v10 - callbacks wraps transfer, packetforward wraps callbacks)
+	// Create Transfer Stack (IBC v11 - packetforward wraps transfer directly)
 	var transferStack porttypes.IBCModule
 	// Create IBC module for transfer using ibc-go transfer module (v0.6.0: ERC20 handled by ICS20 precompile)
 	transferStack = ibctransfer.NewIBCModule(app.TransferKeeper)
-	// callbacks wraps the transfer stack as its base app, and uses PacketForwardKeeper as the ICS4Wrapper
-	// i.e. packet-forward-middleware is higher on the stack and sits between callbacks and the ibc channel keeper
-	// Since this is the lowest level middleware of the transfer stack, it should be the first entrypoint for transfer keeper's
-	// WriteAcknowledgement.
-	// IBC callbacks: use no-op implementation for ContractKeeper
-	// If callbacks are needed in the future, we'll need to create a ContractKeeper adapter
-	// callbackGasLimit must be non-zero even though we use a no-op keeper (it's used for validation)
-	// Using a reasonable default: 1,000,000 gas units
-	cbStack := ibccallbacks.NewIBCMiddleware(NewNoopContractKeeper(), 1_000_000)
-	cbStack.SetUnderlyingApplication(transferStack)
-	cbStack.SetICS4Wrapper(app.PacketForwardKeeper)
 	// PFM v11 splits construction from wiring: the underlying app is attached
 	// via SetUnderlyingApplication rather than passed to the constructor.
 	pfmStack := packetforward.NewIBCMiddleware(
@@ -286,7 +275,7 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 		0, // retries on timeout
 		packetforwardkeeper.DefaultForwardTransferPacketTimeoutTimestamp, // forward timeout
 	)
-	pfmStack.SetUnderlyingApplication(cbStack)
+	pfmStack.SetUnderlyingApplication(transferStack)
 	transferStack = pfmStack
 	app.TransferICS4Wrapper = app.PacketForwardKeeper
 
@@ -338,7 +327,7 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 		app.IBCKeeper.ChannelKeeper,
 		combinedHooks,
 	)
-	// Outbound path: transfer -> callbacks -> PFM -> hooks (rate limit) -> channel.
+	// Outbound path: transfer -> PFM -> hooks (rate limit) -> channel.
 	// PFM defaults its ICS4Wrapper to the channel keeper, which would leave the
 	// SendPacket hooks out of the outbound chain.
 	app.PacketForwardKeeper.SetICS4Wrapper(&app.HooksICS4Wrapper)
@@ -349,7 +338,7 @@ func (app *App) registerIBCModules(appOpts servertypes.AppOptions) error {
 	// SetICS4Wrapper, which IBCMiddleware implements on a pointer receiver.
 	hooksTransferModule := ibchooks.NewIBCMiddleware(transferStack, &app.HooksICS4Wrapper)
 	transferStack = &hooksTransferModule
-	app.TransferKeeper.WithICS4Wrapper(cbStack)
+	app.TransferKeeper.WithICS4Wrapper(app.PacketForwardKeeper)
 
 	// Add the transfer stack (with hooks) to the router
 	ibcRouter.AddRoute(ibctransfertypes.ModuleName, transferStack)

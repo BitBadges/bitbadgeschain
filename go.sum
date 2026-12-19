@@ -230,8 +230,8 @@ github.com/bgentry/go-netrc v0.0.0-20140422174119-9fd32a8b3d3d/go.mod h1:6QX/PXZ
 github.com/bgentry/speakeasy v0.1.0/go.mod h1:+zsyZBPWlz7T6j88CTgSN5bM796AkVf0kBD4zp0CCIs=
 github.com/bgentry/speakeasy v0.2.0 h1:tgObeVOf8WAvtuAX6DhJ4xks4CFNwPDZiqzGqIHE51E=
 github.com/bgentry/speakeasy v0.2.0/go.mod h1:+zsyZBPWlz7T6j88CTgSN5bM796AkVf0kBD4zp0CCIs=
-github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.1 h1:Aney4lVU0ZraRAguWS/dbm7Gx3LstDOfAaUWIgRJOJ0=
-github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.1/go.mod h1:C4oC4Wq3ROz8CdamRrJyqenCWzoITUi79xyKEAE40mo=
+github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.2 h1:C/T6Y8y17ll2smzSTZ9KQB9H0l7W61S/wzy3PwuROsM=
+github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.2/go.mod h1:C4oC4Wq3ROz8CdamRrJyqenCWzoITUi79xyKEAE40mo=
 github.com/bits-and-blooms/bitset v1.24.5 h1:654xBVHc23gJMAgOTkPNoCVfiRxuIOAUnAZFtopqJ4w=
 github.com/bits-and-blooms/bitset v1.24.5/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/bkielbasa/cyclop v1.2.3 h1:faIVMIGDIANuGPWH031CZJTi2ymOQBULs9H21HSMa5w=
