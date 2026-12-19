@@ -1,6 +1,7 @@
 package types_test
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 
@@ -84,4 +85,13 @@ func TestFormatModuleRouteKey(t *testing.T) {
 			require.Equal(t, tc.expectedSansPrefix, string(key[1:]))
 		})
 	}
+}
+
+func TestFormatRegisteredAlloyPoolKeyPoolIdOnlyPrefixIsolation(t *testing.T) {
+	prefix1 := types.FormatRegisteredAlloyPoolKeyPoolIdOnly(1)
+	key1 := types.FormatRegisteredAlloyPoolKey(1, "alloyed/uusd")
+	key12 := types.FormatRegisteredAlloyPoolKey(12, "alloyed/uusd")
+
+	require.True(t, bytes.HasPrefix(key1, prefix1), "pool 1 prefix must match pool 1 key")
+	require.False(t, bytes.HasPrefix(key12, prefix1), "pool 1 prefix must not match pool 12 key")
 }

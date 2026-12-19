@@ -47,8 +47,8 @@ func (k Keeper) SenderValidationSetDenomPairTakerFee(ctx sdk.Context, sender, de
 	if err := sdk.ValidateDenom(denom1); err != nil {
 		return fmt.Errorf("TokenOutDenom is invalid: %w", err)
 	}
-	if takerFee.IsNil() || takerFee.IsNegative() || takerFee.GTE(types.OneDec) {
-		return fmt.Errorf("taker fee must be between 0 and 1: %s", takerFee.String())
+	if takerFee.IsNil() || takerFee.IsNegative() || takerFee.GT(types.MaxDenomPairTakerFee) {
+		return fmt.Errorf("taker fee must be between 0 and %s: %s", types.MaxDenomPairTakerFee.String(), takerFee.String())
 	}
 
 	adminAddresses := k.GetParams(ctx).TakerFeeParams.AdminAddresses

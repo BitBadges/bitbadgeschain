@@ -96,6 +96,21 @@ func TestDenomPairTakerFeeProposal_ValidateBasic(t *testing.T) {
 		return record
 	}
 
+	withMaxTakerFee := func(record types.DenomPairTakerFee) types.DenomPairTakerFee {
+		record.TakerFee = types.MaxDenomPairTakerFee
+		return record
+	}
+
+	withAboveMaxTakerFee := func(record types.DenomPairTakerFee) types.DenomPairTakerFee {
+		record.TakerFee = types.MaxDenomPairTakerFee.Add(osmomath.SmallestDec())
+		return record
+	}
+
+	withNegativeTakerFee := func(record types.DenomPairTakerFee) types.DenomPairTakerFee {
+		record.TakerFee = osmomath.MustNewDecFromStr("-0.01")
+		return record
+	}
+
 	withInvalidRecord := func(record types.DenomPairTakerFee) types.DenomPairTakerFee {
 		record = types.DenomPairTakerFee{}
 		return record
@@ -110,6 +125,21 @@ func TestDenomPairTakerFeeProposal_ValidateBasic(t *testing.T) {
 			name:       "proper msg",
 			modifyFunc: func(record types.DenomPairTakerFee) types.DenomPairTakerFee { return record },
 			expectPass: true,
+		},
+		{
+			name:       "max allowed taker fee",
+			modifyFunc: withMaxTakerFee,
+			expectPass: true,
+		},
+		{
+			name:       "taker fee above max",
+			modifyFunc: withAboveMaxTakerFee,
+			expectPass: false,
+		},
+		{
+			name:       "negative taker fee",
+			modifyFunc: withNegativeTakerFee,
+			expectPass: false,
 		},
 		{
 			name:       "invalid denom pair",

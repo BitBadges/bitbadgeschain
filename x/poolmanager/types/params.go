@@ -23,6 +23,8 @@ var (
 
 	ZeroDec = osmomath.ZeroDec()
 	OneDec  = osmomath.OneDec()
+	// MaxDenomPairTakerFee caps per-pair taker fees at 5% (aligned with upstream Osmosis).
+	MaxDenomPairTakerFee = osmomath.MustNewDecFromStr("0.05")
 )
 
 func NewParams(poolCreationFee sdk.Coins,
@@ -241,8 +243,8 @@ func validateDenomPairTakerFees(pairs []DenomPairTakerFee) error {
 		}
 
 		takerFee := record.TakerFee
-		if takerFee.IsNil() || takerFee.IsNegative() || takerFee.GTE(OneDec) {
-			return fmt.Errorf("taker fee must be between 0 and 1: %s", takerFee.String())
+		if takerFee.IsNil() || takerFee.IsNegative() || takerFee.GT(MaxDenomPairTakerFee) {
+			return fmt.Errorf("taker fee must be between 0 and %s: %s", MaxDenomPairTakerFee.String(), takerFee.String())
 		}
 	}
 	return nil

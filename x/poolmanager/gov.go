@@ -11,6 +11,12 @@ import (
 )
 
 func (k Keeper) HandleDenomPairTakerFeeProposal(ctx sdk.Context, p *types.DenomPairTakerFeeProposal) error {
+	if p == nil {
+		return fmt.Errorf("proposal cannot be nil")
+	}
+	if err := p.ValidateBasic(); err != nil {
+		return err
+	}
 	for _, denomPair := range p.DenomPairTakerFee {
 		k.SetDenomPairTakerFee(ctx, denomPair.TokenInDenom, denomPair.TokenOutDenom, denomPair.TakerFee)
 	}

@@ -8,6 +8,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
+	poolmanagerKeeper "github.com/bitbadges/bitbadgeschain/x/poolmanager"
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/client"
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 )
@@ -131,4 +132,25 @@ func (s *KeeperTestSuite) TestSecurity_M4_EstimateTradeBasedOnPriceImpactLargeIn
 		})
 		s.Require().NoError(err, fmt.Sprintf("EstimateTradeBasedOnPriceImpact must handle amounts > MaxInt64 without panicking"))
 	})
+}
+
+// TestCalculatePriceDeviationLargeAmount directly verifies calculatePriceDeviation with
+// 18-decimal token amounts exceeding math.MaxInt64 (>= 1e19).
+func (s *KeeperTestSuite) TestCalculatePriceDeviationLargeAmount() {
+	fromAmt, ok := osmomath.NewIntFromString("10000000000000000000") // 1e19 > math.MaxInt64
+	s.Require().True(ok)
+	outAmt, ok := osmomath.NewIntFromString("4000000000000000000") // 4e18
+	s.Require().True(ok)
+	spotPrice := osmomath.NewDec(2)
+
+	var deviation osmomath.Dec
+	s.Require().NotPanics(func() {
+		deviation = poolmanagerKeeper.CalculatePriceDeviation(
+			sdk.NewCoin("hugeA", fromAmt),
+			sdk.NewCoin("hugeB", outAmt),
+			spotPrice,
+		)
+	})
+	// currTradePrice = 1e19 / 4e18 = 2.5; |2.5 - 2| / 2 = 0.25
+	s.Require().Equal(osmomath.MustNewDecFromStr("0.25"), deviation)
 }
