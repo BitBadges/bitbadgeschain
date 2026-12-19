@@ -116,6 +116,10 @@ func (k Keeper) GetRegisteredAlloyedPoolFromPoolId(ctx sdk.Context, poolId uint6
 	return k.getRegisteredAlloyedPoolFromPoolId(ctx, poolId)
 }
 
+func CalculatePriceDeviation(currFromCoin, tokenOut sdk.Coin, spotPrice osmomath.Dec) osmomath.Dec {
+	return calculatePriceDeviation(currFromCoin, tokenOut, spotPrice)
+}
+
 // nolint: unused
 
 // nolint: unused

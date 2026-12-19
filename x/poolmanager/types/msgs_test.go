@@ -638,6 +638,39 @@ func TestMsgSetDenomPairTakerFee(t *testing.T) {
 			}),
 			expectError: true,
 		},
+		"valid zero taker fee": {
+			msg: createMsg(func(msg types.MsgSetDenomPairTakerFee) types.MsgSetDenomPairTakerFee {
+				msg.DenomPairTakerFee[0].TakerFee = osmomath.ZeroDec()
+				return msg
+			}),
+		},
+		"valid max denom pair taker fee": {
+			msg: createMsg(func(msg types.MsgSetDenomPairTakerFee) types.MsgSetDenomPairTakerFee {
+				msg.DenomPairTakerFee[0].TakerFee = types.MaxDenomPairTakerFee
+				return msg
+			}),
+		},
+		"invalid taker fee slightly above max": {
+			msg: createMsg(func(msg types.MsgSetDenomPairTakerFee) types.MsgSetDenomPairTakerFee {
+				msg.DenomPairTakerFee[0].TakerFee = types.MaxDenomPairTakerFee.Add(osmomath.SmallestDec())
+				return msg
+			}),
+			expectError: true,
+		},
+		"invalid taker fee 0.06": {
+			msg: createMsg(func(msg types.MsgSetDenomPairTakerFee) types.MsgSetDenomPairTakerFee {
+				msg.DenomPairTakerFee[0].TakerFee = osmomath.MustNewDecFromStr("0.06")
+				return msg
+			}),
+			expectError: true,
+		},
+		"invalid negative taker fee": {
+			msg: createMsg(func(msg types.MsgSetDenomPairTakerFee) types.MsgSetDenomPairTakerFee {
+				msg.DenomPairTakerFee[0].TakerFee = osmomath.MustNewDecFromStr("-0.001")
+				return msg
+			}),
+			expectError: true,
+		},
 	}
 
 	for name, tc := range tests {

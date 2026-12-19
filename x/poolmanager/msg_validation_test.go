@@ -32,8 +32,10 @@ func (s *KeeperTestSuite) TestMsgServerValidatesTakerFeesAndShareAgreements() {
 		s.Require().Error(err)
 	})
 
-	// TakerFee >= 1 or negative must be rejected at both MsgServer and keeper levels
+	// TakerFee > MaxDenomPairTakerFee or negative must be rejected at both MsgServer and keeper levels
 	for _, invalidFee := range []osmomath.Dec{
+		types.MaxDenomPairTakerFee.Add(osmomath.SmallestDec()),
+		osmomath.MustNewDecFromStr("0.06"),
 		osmomath.OneDec(),
 		osmomath.MustNewDecFromStr("1.5"),
 		osmomath.MustNewDecFromStr("-0.01"),
@@ -49,6 +51,24 @@ func (s *KeeperTestSuite) TestMsgServerValidatesTakerFeesAndShareAgreements() {
 		s.Require().Error(err)
 		s.Require().Error(s.App.PoolManagerKeeper.SenderValidationSetDenomPairTakerFee(s.Ctx, admin, "foo", "bar", invalidFee))
 	}
+
+	// Verify state was not mutated by rejected updates and MaxDenomPairTakerFee succeeds.
+	gotFee, err := s.App.PoolManagerKeeper.GetTradingPairTakerFee(s.Ctx, "foo", "bar")
+	s.Require().NoError(err)
+	s.Require().Equal(s.App.PoolManagerKeeper.GetDefaultTakerFee(s.Ctx), gotFee)
+
+	_, err = msgServer.SetDenomPairTakerFee(s.Ctx, &types.MsgSetDenomPairTakerFee{
+		Sender: admin,
+		DenomPairTakerFee: []types.DenomPairTakerFee{{
+			TokenInDenom:  "foo",
+			TokenOutDenom: "bar",
+			TakerFee:      types.MaxDenomPairTakerFee,
+		}},
+	})
+	s.Require().NoError(err)
+	gotFee, err = s.App.PoolManagerKeeper.GetTradingPairTakerFee(s.Ctx, "foo", "bar")
+	s.Require().NoError(err)
+	s.Require().Equal(types.MaxDenomPairTakerFee, gotFee)
 
 	// Nil / out-of-range SkimPercent on MsgSetTakerFeeShareAgreementForDenom must return error without panicking
 	govAddr := s.App.AccountKeeper.GetModuleAccount(s.Ctx, govtypes.ModuleName).GetAddress().String()
@@ -137,4 +157,60 @@ func (s *KeeperTestSuite) TestMsgUpdateParams() {
 	got := s.App.PoolManagerKeeper.GetParams(s.Ctx)
 	s.Require().Equal(updated.TakerFeeParams.DefaultTakerFee, got.TakerFeeParams.DefaultTakerFee)
 	s.Require().Equal(updated.TakerFeeParams.AdminAddresses, got.TakerFeeParams.AdminAddresses)
+}
+
+func (s *KeeperTestSuite) TestHandleDenomPairTakerFeeProposalValidatesBasic() {
+	s.SetupTest()
+	k := s.App.PoolManagerKeeper
+	defaultFee := k.GetDefaultTakerFee(s.Ctx)
+
+	// Nil proposal rejected
+	s.Require().Error(k.HandleDenomPairTakerFeeProposal(s.Ctx, nil))
+
+	// Invalid proposals (bypassing ante) must be rejected without mutating state
+	for _, invalidFee := range []osmomath.Dec{
+		{},
+		types.MaxDenomPairTakerFee.Add(osmomath.SmallestDec()),
+		osmomath.MustNewDecFromStr("0.06"),
+		osmomath.OneDec(),
+		osmomath.MustNewDecFromStr("-0.01"),
+	} {
+		prop := &types.DenomPairTakerFeeProposal{
+			Title:       "set taker fee",
+			Description: "proposal description",
+			DenomPairTakerFee: []types.DenomPairTakerFee{{
+				TokenInDenom:  "foo",
+				TokenOutDenom: "bar",
+				TakerFee:      invalidFee,
+			}},
+		}
+		s.Require().NotPanics(func() {
+			s.Require().Error(k.HandleDenomPairTakerFeeProposal(s.Ctx, prop))
+		})
+		gotFee, err := k.GetTradingPairTakerFee(s.Ctx, "foo", "bar")
+		s.Require().NoError(err)
+		s.Require().Equal(defaultFee, gotFee)
+	}
+
+	// Empty records rejected
+	s.Require().Error(k.HandleDenomPairTakerFeeProposal(s.Ctx, &types.DenomPairTakerFeeProposal{
+		Title:             "empty",
+		Description:       "empty records",
+		DenomPairTakerFee: nil,
+	}))
+
+	// Valid proposal at MaxDenomPairTakerFee succeeds and updates state
+	validProp := &types.DenomPairTakerFeeProposal{
+		Title:       "valid taker fee",
+		Description: "set valid pair fee",
+		DenomPairTakerFee: []types.DenomPairTakerFee{{
+			TokenInDenom:  "foo",
+			TokenOutDenom: "bar",
+			TakerFee:      types.MaxDenomPairTakerFee,
+		}},
+	}
+	s.Require().NoError(k.HandleDenomPairTakerFeeProposal(s.Ctx, validProp))
+	gotFee, err := k.GetTradingPairTakerFee(s.Ctx, "foo", "bar")
+	s.Require().NoError(err)
+	s.Require().Equal(types.MaxDenomPairTakerFee, gotFee)
 }

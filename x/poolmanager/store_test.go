@@ -513,6 +513,26 @@ func (s *KeeperTestSuite) TestDeleteAllTakerFeeShareAccumulatorsForTakerFeeShare
 			takerFeeShareDenom:             denomC,
 			expectedNumOfAccumsAfterDelete: 1,
 		},
+		"delete prefix denom does not delete longer prefix-matching denom (uusd vs uusdc)": {
+			setupFunc: func() {
+				err := s.App.PoolManagerKeeper.SetTakerFeeShareDenomsToAccruedValue(s.Ctx, "uusd", OSMO, oneHundred)
+				s.Require().NoError(err)
+				err = s.App.PoolManagerKeeper.SetTakerFeeShareDenomsToAccruedValue(s.Ctx, "uusdc", OSMO, twoHundred)
+				s.Require().NoError(err)
+			},
+			takerFeeShareDenom:             "uusd",
+			expectedNumOfAccumsAfterDelete: 1,
+		},
+		"delete prefix denom does not delete longer prefix-matching denom (badgeslp:1 vs badgeslp:10)": {
+			setupFunc: func() {
+				err := s.App.PoolManagerKeeper.SetTakerFeeShareDenomsToAccruedValue(s.Ctx, "badgeslp:1", OSMO, oneHundred)
+				s.Require().NoError(err)
+				err = s.App.PoolManagerKeeper.SetTakerFeeShareDenomsToAccruedValue(s.Ctx, "badgeslp:10", OSMO, twoHundred)
+				s.Require().NoError(err)
+			},
+			takerFeeShareDenom:             "badgeslp:1",
+			expectedNumOfAccumsAfterDelete: 1,
+		},
 	}
 
 	for name, tc := range tests {
