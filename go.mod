@@ -593,4 +593,4 @@ tool (
 )
 
 // Use the BitBadges cosmos/evm fork.
-replace github.com/cosmos/evm => github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.1
+replace github.com/cosmos/evm => github.com/bitbadges/bb-cosmos-evm v0.7.5-bb.2
