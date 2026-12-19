@@ -1198,6 +1198,9 @@ func PredeterminedBalancesIsBasicallyNil(predeterminedBalances *PredeterminedBal
 }
 
 func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTransferOrder bool, challengeTrackerIdForTransferOrder string) error {
+	if len(challenges) > MaxMerkleChallenges {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "too many merkle challenges (max %d, got %d)", MaxMerkleChallenges, len(challenges))
+	}
 	for i, challenge := range challenges {
 		if challenge == nil {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle challenge at index %d is nil", i)
@@ -1618,6 +1621,10 @@ func ValidateEVMQueryChallenges(challenges []*EVMQueryChallenge) error {
 // ValidateETHSignatureChallenges validates a slice of ETHSignatureChallenges, dispatching
 // signer format checks according to each challenge's SignatureAlgorithm.
 func ValidateETHSignatureChallenges(challenges []*ETHSignatureChallenge) error {
+	if len(challenges) > MaxETHSignatureChallenges {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "too many ETH signature challenges (max %d, got %d)", MaxETHSignatureChallenges, len(challenges))
+	}
+	seenTrackerIDs := make(map[string]struct{}, len(challenges))
 	for j, ethChallenge := range challenges {
 		if ethChallenge == nil {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d is nil", j)
@@ -1639,6 +1646,10 @@ func ValidateETHSignatureChallenges(challenges []*ETHSignatureChallenge) error {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "ETH signature challenge at index %d has invalid challengeTrackerId: %s", j, err)
 			}
 		}
+		if _, dup := seenTrackerIDs[ethChallenge.ChallengeTrackerId]; dup {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate ETH signature challenge tracker id: %q", ethChallenge.ChallengeTrackerId)
+		}
+		seenTrackerIDs[ethChallenge.ChallengeTrackerId] = struct{}{}
 	}
 	return nil
 }
@@ -1665,8 +1676,9 @@ func ValidateStrictETHAddress(address string) error {
 }
 
 // ValidateMLDSA65PublicKeyHex validates a hex-encoded FIPS 204 ML-DSA-65 public key
-// (optional 0x/0X prefix), checking exact length (1952 bytes), non-all-zero bytes,
-// and FIPS 204 packed deserialization.
+// (optional 0x/0X prefix), checking exact length (1952 bytes), valid hex encoding,
+// and non-all-zero bytes. Every 1952-byte FIPS 204 packed public key is structurally
+// valid, so lattice matrix unpacking is deferred to signature verification.
 func ValidateMLDSA65PublicKeyHex(pubKeyHex string) ([]byte, error) {
 	trimmed := pubKeyHex
 	if strings.HasPrefix(trimmed, "0x") || strings.HasPrefix(trimmed, "0X") {
@@ -1692,10 +1704,17 @@ func ValidateMLDSA65PublicKeyHex(pubKeyHex string) ([]byte, error) {
 	if allZero {
 		return nil, sdkerrors.Wrap(ErrInvalidAddress, "ML-DSA-65 public key cannot be all zeros")
 	}
-	if _, err := cmtmldsa65.NewPubKeyFromBytes(bz); err != nil {
-		return nil, sdkerrors.Wrapf(ErrInvalidAddress, "invalid ML-DSA-65 public key: %s", err)
-	}
 	return bz, nil
+}
+
+// HasMLDSA65SignatureHexLength reports in O(1) whether sigHex has the exact length
+// of a hex-encoded FIPS 204 ML-DSA-65 signature (with optional 0x/0X prefix).
+func HasMLDSA65SignatureHexLength(sigHex string) bool {
+	trimmed := sigHex
+	if strings.HasPrefix(trimmed, "0x") || strings.HasPrefix(trimmed, "0X") {
+		trimmed = trimmed[2:]
+	}
+	return len(trimmed) == cmtmldsa65.SignatureSize*2
 }
 
 // DecodeMLDSA65SignatureHex decodes a hex-encoded FIPS 204 ML-DSA-65 signature
