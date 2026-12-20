@@ -376,6 +376,42 @@ func (s *KeeperTestSuite) TestInitializePool() {
 	}
 }
 
+type unregisteredCFMMPool struct {
+	*balancer.Pool
+}
+
+func (s *KeeperTestSuite) TestInitializePoolPersistsBeforeMinting() {
+	s.SetupTest()
+
+	gammKeeper := s.App.GammKeeper
+	bankKeeper := s.App.BankKeeper
+	sender := s.TestAccs[0]
+
+	balancerPool, err := balancer.NewBalancerPool(
+		defaultPoolId,
+		defaultPoolParams,
+		defaultPoolAssets,
+		time.Now(),
+	)
+	s.Require().NoError(err)
+
+	senderBalBefore := bankKeeper.GetAllBalances(s.Ctx, sender)
+	shareDenom := types.GetPoolShareDenom(defaultPoolId)
+
+	// An unregistered CFMMPoolI implementation passes type assertion and exit-fee checks
+	// but fails during setPool marshaling. Because setPool runs before minting shares and
+	// setting metadata, neither bank balances/supply nor metadata should be mutated.
+	err = gammKeeper.InitializePool(s.Ctx, &unregisteredCFMMPool{Pool: &balancerPool}, sender)
+	s.Require().Error(err)
+
+	s.Require().Equal(senderBalBefore, bankKeeper.GetAllBalances(s.Ctx, sender))
+	s.Require().True(bankKeeper.GetSupply(s.Ctx, shareDenom).Amount.IsZero())
+	_, found := bankKeeper.GetDenomMetaData(s.Ctx, shareDenom)
+	s.Require().False(found)
+	_, err = gammKeeper.GetPoolAndPoke(s.Ctx, defaultPoolId)
+	s.Require().Error(err)
+}
+
 // This test creates several pools, and tests that:
 // the condition is in a case where the balancer return value returns an overflowing value
 // the SpotPrice query does not
