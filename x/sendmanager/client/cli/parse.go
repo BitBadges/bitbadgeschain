@@ -163,7 +163,7 @@ func pickAmount(positional, flagVals []string, flagSet bool) (sdk.Coins, error) 
 }
 
 // parseAmountValues accepts one or more coin strings. Each value may be a
-// single coin (1000ubadge) or a comma-separated coins string (1000ubadge,7uqa),
+// single coin (1000abadge) or a comma-separated coins string (1000abadge,7uqa),
 // matching bank send and the repeated --amount flag form.
 func parseAmountValues(vals []string) (sdk.Coins, error) {
 	if len(vals) == 0 {

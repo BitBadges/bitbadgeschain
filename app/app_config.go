@@ -60,7 +60,6 @@ import (
 
 	ibcratelimittypes "github.com/bitbadges/bitbadgeschain/x/ibc-rate-limit/types"
 
-	precisebanktypes "github.com/cosmos/evm/contrib/x/precisebank/types"
 	erc20types "github.com/cosmos/evm/x/erc20/types"
 	feemarkettypes "github.com/cosmos/evm/x/feemarket/types"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
@@ -80,7 +79,7 @@ var (
 		// delivers the genesis txs, and those run through the EVM ante handler,
 		// which needs the process-global EVM coin config that x/vm InitGenesis
 		// installs. They also come after banktypes because x/vm resolves its
-		// coin info from the bank denom metadata for ubadge.
+		// coin info from the bank denom metadata for abadge.
 		//
 		// Order within the group: feemarket, then vm, then erc20 (erc20 depends
 		// on the EVM keeper). This matches the intent the comments always
@@ -88,8 +87,6 @@ var (
 		feemarkettypes.ModuleName,
 		evmtypes.ModuleName,
 		erc20types.ModuleName,
-		// precisebank must come after EVM: its InitGenesis needs the EVM keeper.
-		precisebanktypes.ModuleName,
 		distrtypes.ModuleName,
 		stakingtypes.ModuleName,
 		slashingtypes.ModuleName,
@@ -144,8 +141,7 @@ var (
 		sendmanagermoduletypes.ModuleName,
 		feemarkettypes.ModuleName, // FeeMarket must come before EVM
 		evmtypes.ModuleName,
-		erc20types.ModuleName,       // ERC20 must come after EVM (depends on EVM keeper)
-		precisebanktypes.ModuleName, // PreciseBank must come after EVM (depends on EVM keeper)
+		erc20types.ModuleName, // ERC20 must come after EVM (depends on EVM keeper)
 		// this line is used by starport scaffolding # stargate/app/beginBlockers
 	}
 
@@ -170,8 +166,7 @@ var (
 		sendmanagermoduletypes.ModuleName,
 		feemarkettypes.ModuleName, // FeeMarket must come before EVM
 		evmtypes.ModuleName,
-		erc20types.ModuleName,       // ERC20 must come after EVM (depends on EVM keeper)
-		precisebanktypes.ModuleName, // PreciseBank must come after EVM (depends on EVM keeper)
+		erc20types.ModuleName, // ERC20 must come after EVM (depends on EVM keeper)
 		// this line is used by starport scaffolding # stargate/app/endBlockers
 	}
 
@@ -200,7 +195,6 @@ var (
 		{Account: feemarkettypes.ModuleName, Permissions: []string{}},                               // FeeMarket module account
 		{Account: erc20types.ModuleName, Permissions: []string{authtypes.Minter, authtypes.Burner}}, // ERC20 module account
 		{Account: evmtypes.ModuleName, Permissions: []string{authtypes.Minter, authtypes.Burner}},
-		{Account: precisebanktypes.ModuleName, Permissions: []string{authtypes.Minter, authtypes.Burner}}, // PreciseBank reserve: mints/burns the integer coin that backs fractional balances
 		// this line is used by starport scaffolding # stargate/app/maccPerms
 	}
 
@@ -332,14 +326,16 @@ var (
 	})
 )
 
-// blockedModuleAccounts returns the names of all module accounts except gov.
+// blockedModuleAccounts returns the names of all module accounts except gov,
+// plus the retired precisebank reserve address so coins cannot be stranded on it.
 func blockedModuleAccounts() []string {
-	blocked := make([]string, 0, len(moduleAccPerms))
+	blocked := make([]string, 0, len(moduleAccPerms)+1)
 	for _, perm := range moduleAccPerms {
 		if perm.Account == govtypes.ModuleName {
 			continue
 		}
 		blocked = append(blocked, perm.Account)
 	}
+	blocked = append(blocked, "precisebank")
 	return blocked
 }

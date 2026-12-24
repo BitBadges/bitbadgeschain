@@ -20,7 +20,6 @@ import (
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
-	precisebanktypes "github.com/cosmos/evm/contrib/x/precisebank/types"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
@@ -45,9 +44,9 @@ type InvariantOptions struct {
 	PoolIDs []uint64
 	// CheckAllPools verifies every GAMM pool currently stored in x/gamm.
 	CheckAllPools bool
-	// EVMParityAddrs specifies addresses whose EVM <-> Bank + PreciseBank parity is verified.
+	// EVMParityAddrs specifies addresses whose EVM <-> Bank 1:1 parity is verified.
 	EVMParityAddrs []sdk.AccAddress
-	// SkipEVMParity disables the EVM + precisebank check when true.
+	// SkipEVMParity disables the EVM <-> Bank parity check when true.
 	SkipEVMParity bool
 	// SkipIBCRateLimit disables the x/ibc-rate-limit store check when true.
 	SkipIBCRateLimit bool
@@ -56,7 +55,7 @@ type InvariantOptions struct {
 }
 
 // DefaultInvariantOptions returns an option set that checks every collection,
-// every GAMM pool, bank supply conservation, precisebank/EVM parity, and IBC rate limits.
+// every GAMM pool, bank supply conservation, EVM/bank parity, and IBC rate limits.
 func DefaultInvariantOptions(evmAddrs ...sdk.AccAddress) InvariantOptions {
 	return InvariantOptions{
 		CheckAllCollections: true,
@@ -645,57 +644,34 @@ func AssertBankSupplyConservation(t testing.TB, bbApp *app.App, ctx sdk.Context)
 	}
 }
 
-// AssertEVMCosmosBalanceParity verifies:
-//  1. 9-decimal ubadge <-> 18-decimal abadge conversion factor is 1e9.
-//  2. x/precisebank reserve solvency: sum(all fractional balances) + remainder ==
-//     precisebank_module_account_ubadge * 1e9, with every fractional balance in (0, 1e9)
-//     and remainder in [0, 1e9).
+// AssertEVMCosmosBalanceParity verifies on the 18-decimal abadge chain:
+//  1. EVM base & extended denoms both equal appparams.BaseCoinUnit ("abadge").
+//  2. The retired x/precisebank reserve holds zero abadge and zero ubadge.
 //  3. For every address in addrs, EVMKeeper.Balance(addr) ==
-//     BankKeeper.GetBalance(addr, ubadge) * 1e9 + PreciseBankKeeper.GetFractionalBalance(addr).
+//     BankKeeper.GetBalance(addr, abadge) (exact 1:1 18-decimal parity).
 func AssertEVMCosmosBalanceParity(t testing.TB, bbApp *app.App, ctx sdk.Context, addrs ...sdk.AccAddress) {
 	t.Helper()
 	rctx := readCtx(ctx)
 
-	factor := precisebanktypes.ConversionFactor()
-	require.Equal(t, sdkmath.NewInt(1_000_000_000), factor,
-		"expected 9-decimal ubadge -> 18-decimal abadge conversion factor 1e9, got %s", factor)
+	require.Equal(t, appparams.BaseCoinUnit, evmtypes.GetEVMCoinDenom(),
+		"expected 18-decimal EVM base denom %s, got %s", appparams.BaseCoinUnit, evmtypes.GetEVMCoinDenom())
+	require.Equal(t, appparams.BaseCoinUnit, evmtypes.GetEVMCoinExtendedDenom(),
+		"expected 18-decimal EVM extended denom %s, got %s", appparams.BaseCoinUnit, evmtypes.GetEVMCoinExtendedDenom())
 
-	sumFrac := sdkmath.ZeroInt()
-	bbApp.PreciseBankKeeper.IterateFractionalBalances(rctx, func(addr sdk.AccAddress, amount sdkmath.Int) bool {
-		require.True(t, amount.IsPositive() && amount.LT(factor),
-			"x/precisebank invalid fractional balance for %s: %s (must be in (0, %s))", addr, amount, factor)
-		sumFrac = sumFrac.Add(amount)
-		return false
-	})
-
-	keeperSum := bbApp.PreciseBankKeeper.GetTotalSumFractionalBalances(rctx)
-	require.True(t, sumFrac.Equal(keeperSum),
-		"x/precisebank fractional sum mismatch: iterated=%s != GetTotalSumFractionalBalances=%s", sumFrac, keeperSum)
-
-	remainder := bbApp.PreciseBankKeeper.GetRemainderAmount(rctx)
-	require.True(t, !remainder.IsNegative() && remainder.LT(factor),
-		"x/precisebank invalid remainder amount: %s (must be in [0, %s))", remainder, factor)
-
-	reserveAddr := authtypes.NewModuleAddress(precisebanktypes.ModuleName)
-	reserveInt := bbApp.BankKeeper.GetBalance(rctx, reserveAddr, precisebanktypes.IntegerCoinDenom()).Amount
-	expectedBacked := reserveInt.Mul(factor)
-	require.True(t, sumFrac.Add(remainder).Equal(expectedBacked),
-		"x/precisebank reserve insolvent: sumFractional(%s) + remainder(%s) != reserveInt(%s) * factor(%s) (%s)",
-		sumFrac, remainder, reserveInt, factor, expectedBacked)
+	retiredReserveAddr := authtypes.NewModuleAddress("precisebank")
+	require.True(t, bbApp.BankKeeper.GetBalance(rctx, retiredReserveAddr, appparams.BaseCoinUnit).Amount.IsZero(),
+		"retired precisebank reserve must hold zero %s", appparams.BaseCoinUnit)
+	require.True(t, bbApp.BankKeeper.GetBalance(rctx, retiredReserveAddr, "ubadge").Amount.IsZero(),
+		"retired precisebank reserve must hold zero legacy ubadge")
 
 	for _, addr := range addrs {
-		bankUbadge := bbApp.BankKeeper.GetBalance(rctx, addr, appparams.BaseCoinUnit).Amount
-		frac := bbApp.PreciseBankKeeper.GetFractionalBalance(rctx, addr)
-		require.True(t, !frac.IsNegative() && frac.LT(factor),
-			"address %s fractional balance out of bounds: %s", addr, frac)
-
-		expectedWei := bankUbadge.Mul(factor).Add(frac)
+		bankAmt := bbApp.BankKeeper.GetBalance(rctx, addr, appparams.BaseCoinUnit).Amount
 		evmAddr := ethcommon.BytesToAddress(addr.Bytes())
 		evmRes, err := bbApp.EVMKeeper.Balance(rctx, &evmtypes.QueryBalanceRequest{Address: evmAddr.Hex()})
 		require.NoError(t, err, "EVMKeeper.Balance failed for %s (%s)", addr, evmAddr.Hex())
-		require.Equal(t, expectedWei.String(), evmRes.Balance,
-			"EVM <-> Cosmos balance parity violated for %s (%s): EVM=%s != bank(%s)*1e9 + frac(%s) = %s",
-			addr, evmAddr.Hex(), evmRes.Balance, bankUbadge, frac, expectedWei)
+		require.Equal(t, bankAmt.String(), evmRes.Balance,
+			"EVM <-> Cosmos 1:1 balance parity violated for %s (%s): EVM=%s != bank=%s",
+			addr, evmAddr.Hex(), evmRes.Balance, bankAmt)
 	}
 }
 
@@ -952,8 +928,8 @@ func AssertIBCRateLimitInvariantsOnStore(
 }
 
 // AssertAllCoreInvariants is a one-call meta-invariant checker verifying all
-// enabled core invariants across x/tokenization, x/gamm, x/bank, x/evm +
-// x/precisebank, and x/ibc-rate-limit.
+// enabled core invariants across x/tokenization, x/gamm, x/bank, x/evm,
+// and x/ibc-rate-limit.
 func AssertAllCoreInvariants(t testing.TB, bbApp *app.App, ctx sdk.Context, opts InvariantOptions) {
 	t.Helper()
 	rctx := readCtx(ctx)
@@ -1008,7 +984,7 @@ func AssertAllCoreInvariants(t testing.TB, bbApp *app.App, ctx sdk.Context, opts
 		AssertBankSupplyConservation(t, bbApp, rctx)
 	}
 
-	// 4. EVM <-> Cosmos + precisebank parity.
+	// 4. EVM <-> Cosmos 1:1 balance parity.
 	if !opts.SkipEVMParity {
 		AssertEVMCosmosBalanceParity(t, bbApp, rctx, opts.EVMParityAddrs...)
 	}

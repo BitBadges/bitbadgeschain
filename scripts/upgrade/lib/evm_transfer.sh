@@ -14,7 +14,9 @@
 KRT=(--keyring-backend test)
 
 hex_addr()  { "$BIN" debug addr "$1" 2>&1 | grep -i 'hex' | head -1 | awk '{print $NF}' | sed 's/^/0x/'; }
-bank_ubadge() { "$BIN" query bank balances "$1" --home "$HOME_DIR" --output json 2>/dev/null | jq -r '[.balances[] | select(.denom=="ubadge") | .amount][0] // "0"'; }
+bank_denom() { "$BIN" query bank balances "$1" --home "$HOME_DIR" --output json 2>/dev/null | jq -r --arg d "$2" '[.balances[] | select(.denom==$d) | .amount][0] // "0"'; }
+bank_ubadge() { bank_denom "$1" ubadge; }
+bank_abadge() { bank_denom "$1" abadge; }
 eth_balance() {
   curl -s --max-time 15 -X POST -H 'Content-Type: application/json' \
     --data "{\"jsonrpc\":\"2.0\",\"method\":\"eth_getBalance\",\"params\":[\"$1\",\"latest\"],\"id\":1}" "$RPC_URL" \
@@ -22,6 +24,7 @@ eth_balance() {
 }
 abadge_owners() { curl -s --max-time 10 "$API_URL/cosmos/bank/v1beta1/denom_owners/abadge" | jq -r '.denom_owners | length'; }
 abadge_supply() { curl -s --max-time 10 "$API_URL/cosmos/bank/v1beta1/supply/by_denom?denom=abadge" | jq -r '.amount.amount // "0"'; }
+ubadge_supply() { curl -s --max-time 10 "$API_URL/cosmos/bank/v1beta1/supply/by_denom?denom=ubadge" | jq -r '.amount.amount // "0"'; }
 bigcalc() { python3 -c 'import sys; print(eval(sys.argv[1]))' "$1"; }
 eth_gas_price() {
   curl -s --max-time 15 -X POST -H 'Content-Type: application/json' \
@@ -56,8 +59,40 @@ evm_transfer_checks() {
   # (1e9 ubadge/gas, i.e. ~1e18 wei/gas) and decays 12.5% per empty block,
   # so on a young chain a single transfer can cost thousands of BADGE; the
   # base fee only falls over time, so a fee budget read now stays sufficient.
-  local out txh code gp fund
+  local out txh code gp fund evm_denom
+  evm_denom=$(curl -s --max-time 10 "$API_URL/cosmos/evm/vm/v1/params" | jq -r '.params.evm_denom // "abadge"')
   gp=$(eth_gas_price)
+
+  if [ "$evm_denom" = "abadge" ]; then
+    fund=$(bigcalc "2*10**18 + 4*21000*max($gp, 10**10) + 10**18")
+    ylw "  18-decimal mode (abadge): eth_gasPrice=$gp wei/gas; funding sender with ${fund}abadge"
+    out=$("$BIN" tx bank send "$FUNDER" "$a1" "${fund}abadge" --from "$FUNDER" "${KRT[@]}" --home "$HOME_DIR" \
+      --chain-id "$CHAIN_ID" --gas auto --gas-adjustment 1.5 --gas-prices 10000000000abadge -y 2>&1 || true)
+    txh=$(tx_hash_of "$out"); sleep 6
+    code=$("$BIN" query tx "$txh" --home "$HOME_DIR" --output json 2>/dev/null | jq -r '.code // "?"')
+    check "funding bank send to the eth key succeeded (code 0)" [ "$code" = 0 ]
+    check "funded eth key eth_getBalance equals bank abadge 1:1" [ "$(eth_balance "$h1")" = "$fund" ]
+
+    v1=500000000000000000
+    s_before=$(bank_abadge "$a1"); r_before=$(bank_abadge "$a2")
+    evm_send "$key" "$h2" "$v1"
+    check "transfer 1: receipt status 0x1" [ "$TX_STATUS" = 0x1 ]
+    fee1=$(bigcalc "$TX_GAS_USED*$TX_GAS_PRICE")
+    s_after=$(bank_abadge "$a1"); r_after=$(bank_abadge "$a2")
+    check "transfer 1: recipient eth_getBalance == value" [ "$(eth_balance "$h2")" = "$v1" ]
+    check "transfer 1: recipient bank abadge == value (1:1)" [ "$r_after" = "$(bigcalc "$r_before+$v1")" ]
+    check "transfer 1: sender bank abadge decreased by value+fee" [ "$s_after" = "$(bigcalc "$s_before-$v1-$fee1")" ]
+
+    v2=1000000005
+    evm_send "$key" "$h2" "$v2"
+    check "transfer 2 (1e9+5 wei): receipt status 0x1" [ "$TX_STATUS" = 0x1 ]
+    r_after=$(bank_abadge "$a2")
+    check "transfer 2: recipient eth_getBalance == v1+v2 exactly" [ "$(eth_balance "$h2")" = "$(bigcalc "$v1+$v2")" ]
+    check "transfer 2: recipient bank abadge == v1+v2 (1:1 exact wei)" [ "$r_after" = "$(bigcalc "$r_before+$v1+$v2")" ]
+    check "legacy ubadge bank supply is 0" [ "$(ubadge_supply)" = 0 ]
+    return
+  fi
+
   fund=$(bigcalc "2*10**9 + (2*21000*(($gp+10**9-1)//10**9*10**9))//10**9 + 1")
   ylw "  eth_gasPrice $gp wei/gas; funding sender with ${fund}ubadge"
   out=$("$BIN" tx bank send "$FUNDER" "$a1" "${fund}ubadge" --from "$FUNDER" "${KRT[@]}" --home "$HOME_DIR" \

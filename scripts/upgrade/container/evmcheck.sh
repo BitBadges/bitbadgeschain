@@ -23,24 +23,37 @@ rm -rf "$DH"
 "$BIN" keys add user "${KR[@]}" --home "$DH" --key-type eth_secp256k1 >/dev/null 2>&1 || \
   "$BIN" keys add user "${KR[@]}" --home "$DH" >/dev/null 2>&1
 BOND_DENOM=$(jq -r '.app_state.staking.params.bond_denom' "$DH/config/genesis.json")
-FUND=100000000000000
-"$BIN" genesis add-genesis-account v "${FUND}${BOND_DENOM},${FUND}ubadge" "${KR[@]}" --home "$DH" >/dev/null 2>&1
-"$BIN" genesis add-genesis-account user "${FUND}${BOND_DENOM},${FUND}ubadge" "${KR[@]}" --home "$DH" >/dev/null 2>&1
-"$BIN" genesis gentx v "50000000000${BOND_DENOM}" --chain-id "$CHAIN_ID" "${KR[@]}" --home "$DH" >/dev/null 2>&1
+EVM_DENOM=$(jq -r '.app_state.evm.params.evm_denom // "abadge"' "$DH/config/genesis.json")
+if [ "$EVM_DENOM" = "abadge" ]; then
+  FUND=100000000000000000000000
+  GENTX_AMT=50000000000000000000
+  GAS_PRICE="10000000000abadge"
+  SCALE_EXP=0
+else
+  FUND=100000000000000
+  GENTX_AMT=50000000000
+  GAS_PRICE="10ubadge"
+  SCALE_EXP=9
+fi
+COINS="${FUND}${BOND_DENOM}"
+[ "$BOND_DENOM" = "$EVM_DENOM" ] || COINS="${COINS},${FUND}${EVM_DENOM}"
+"$BIN" genesis add-genesis-account v "$COINS" "${KR[@]}" --home "$DH" >/dev/null 2>&1
+"$BIN" genesis add-genesis-account user "$COINS" "${KR[@]}" --home "$DH" >/dev/null 2>&1
+"$BIN" genesis gentx v "${GENTX_AMT}${BOND_DENOM}" --chain-id "$CHAIN_ID" "${KR[@]}" --home "$DH" >/dev/null 2>&1
 "$BIN" genesis collect-gentxs --home "$DH" >/dev/null 2>&1
 
 enable_rpc_and_api "$DH/config/app.toml"
 
 step "2. Start the node"
-"$BIN" start --home "$DH" --minimum-gas-prices 10ubadge > "$LOG_DIR/evmnode.log" 2>&1 &
+"$BIN" start --home "$DH" --minimum-gas-prices "$GAS_PRICE" > "$LOG_DIR/evmnode.log" 2>&1 &
 PID=$!
 wait_for_height "$BIN" 2 120 --home "$DH" || { tail -20 "$LOG_DIR/evmnode.log"; die "node never started from a fresh init"; }
 grn "node at height $H"
 
 step "3. Compare bank balance with eth_getBalance"
 ADDR=$("$BIN" keys show user -a "${KR[@]}" --home "$DH")
-BANK=$("$BIN" query bank balances "$ADDR" --home "$DH" --output json | jq -r '.balances[] | select(.denom=="ubadge") | .amount')
-ylw "bank ubadge : $BANK"
+BANK=$("$BIN" query bank balances "$ADDR" --home "$DH" --output json | jq -r --arg d "$EVM_DENOM" '.balances[] | select(.denom==$d) | .amount')
+ylw "bank $EVM_DENOM : $BANK"
 HEX=$("$BIN" debug addr "$ADDR" 2>&1 | grep -i 'hex' | head -1 | awk '{print $NF}')
 [ -n "$HEX" ] || { kill "$PID"; die "could not derive hex address"; }
 case "$HEX" in 0x*) ;; *) HEX=0x$HEX ;; esac
@@ -52,16 +65,16 @@ ylw "eth_getBalance response: $RESP"
 WEI_HEX=$(jq -r '.result // empty' <<<"$RESP")
 [ -n "$WEI_HEX" ] || { tail -20 "$LOG_DIR/evmnode.log"; kill "$PID" 2>/dev/null || true; die "JSON-RPC returned no result"; }
 WEI=$(python3 -c "print(int('$WEI_HEX',16))")
-EXPECTED=$(python3 -c "print($BANK * 10**9)")
+EXPECTED=$(python3 -c "print($BANK * 10**$SCALE_EXP)")
 ylw "eth_getBalance : $WEI"
-ylw "expected       : $EXPECTED  (bank ubadge x 10^9)"
-check "eth_getBalance is non-zero (precisebank is wired)" [ "$WEI" != 0 ]
-check "eth_getBalance equals bank ubadge x 10^9"          [ "$WEI" = "$EXPECTED" ]
+ylw "expected       : $EXPECTED  (bank $EVM_DENOM x 10^$SCALE_EXP)"
+check "eth_getBalance is non-zero" [ "$WEI" != 0 ]
+check "eth_getBalance equals bank $EVM_DENOM x 10^$SCALE_EXP" [ "$WEI" = "$EXPECTED" ]
 
 step "4. A transaction still works"
 RECV=$("$BIN" keys show v -a "${KR[@]}" --home "$DH")
-SEND_OUT=$("$BIN" tx bank send "$ADDR" "$RECV" 1000ubadge --from user "${KR[@]}" --home "$DH" \
-  --chain-id "$CHAIN_ID" --gas auto --gas-adjustment 1.5 --gas-prices 10ubadge -y 2>&1 || true)
+SEND_OUT=$("$BIN" tx bank send "$ADDR" "$RECV" "1000${EVM_DENOM}" --from user "${KR[@]}" --home "$DH" \
+  --chain-id "$CHAIN_ID" --gas auto --gas-adjustment 1.5 --gas-prices "$GAS_PRICE" -y 2>&1 || true)
 sleep 6
 TXH=$(tx_hash_of "$SEND_OUT")
 if [ -n "$TXH" ]; then

@@ -149,8 +149,8 @@
     "customData": "",
     "collectionApprovals": [
       {
-        "fromListId": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
-        "toListId": "!bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+        "fromListId": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
+        "toListId": "!bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
         "initiatedByListId": "All",
         "approvalId": "smart-token-deposit",
         "customData": "{\"name\":\"Deposit\",\"description\":\"Allows deposits by sending tokens to the backing address.\"}",
@@ -179,8 +179,8 @@
         }
       },
       {
-        "fromListId": "!Mint:bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
-        "toListId": "bb1f8y7m98kw6yexhrsxse4aqcagfzsvjghgupn8yltwhj5f5tce73s0askw9",
+        "fromListId": "!Mint:bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
+        "toListId": "bb1hqul0vseyqyj3wsnkj8wzy8grdny6pfe5ujc7gv60x670e2zrmfqwl7m5n",
         "initiatedByListId": "All",
         "approvalId": "smart-token-withdraw",
         "customData": "{\"name\":\"Withdraw\",\"description\":\"Allows withdrawals by receiving tokens from the backing address.\"}",
@@ -238,7 +238,7 @@
         "conversion": {
           "sideA": {
             "amount": "1",
-            "denom": "ubadge"
+            "denom": "abadge"
           },
           "sideB": [
             {

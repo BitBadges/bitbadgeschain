@@ -32,7 +32,7 @@
         {
           "kind": "coins",
           "address": "bb1e0w5t53nrq7p66fye6c8p0ynyhf6y24lke5430",
-          "denom": "ubadge",
+          "denom": "abadge",
           "expected": "0"
         }
       ]

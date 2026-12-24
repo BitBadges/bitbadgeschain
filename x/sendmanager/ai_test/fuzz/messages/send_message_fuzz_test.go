@@ -200,16 +200,16 @@ func FuzzSendWithAliasRouting(f *testing.F) {
 	bob := sdk.AccAddress([]byte("bob___sendmgr_fuzz_2"))
 	blocked := sdk.AccAddress([]byte("block_sendmgr_fuzz_3"))
 
-	f.Add(alice.String(), bob.String(), "ubadge", int64(1000))
+	f.Add(alice.String(), bob.String(), "abadge", int64(1000))
 	f.Add(alice.String(), bob.String(), "badgeslp:1:alias", int64(500))
 	f.Add(alice.String(), bob.String(), "badgeslp:999:orphaned", int64(250))
-	f.Add(alice.String(), blocked.String(), "ubadge", int64(100))
+	f.Add(alice.String(), blocked.String(), "abadge", int64(100))
 	f.Add(alice.String(), bob.String(), "disabledcoin", int64(100))
-	f.Add("not-a-bech32", bob.String(), "ubadge", int64(100))
-	f.Add(alice.String(), "bad-recipient", "ubadge", int64(100))
+	f.Add("not-a-bech32", bob.String(), "abadge", int64(100))
+	f.Add(alice.String(), "bad-recipient", "abadge", int64(100))
 	f.Add(alice.String(), bob.String(), "", int64(100))
-	f.Add(alice.String(), bob.String(), "ubadge", int64(0))
-	f.Add(alice.String(), bob.String(), "ubadge", int64(-50))
+	f.Add(alice.String(), bob.String(), "abadge", int64(0))
+	f.Add(alice.String(), bob.String(), "abadge", int64(-50))
 
 	encCfg := moduletestutil.MakeTestEncodingConfig(module.AppModule{})
 	addrCodec := addresscodec.NewBech32Codec(sdk.GetConfig().GetBech32AccountAddrPrefix())
@@ -220,7 +220,7 @@ func FuzzSendWithAliasRouting(f *testing.F) {
 		ctx := testutil.DefaultContextWithDB(t, storeKey, storetypes.NewTransientStoreKey("t_sendmgr")).Ctx
 
 		bank := newStatefulBankKeeper()
-		bank.setBalance(alice, "ubadge", sdkmath.NewInt(1_000_000))
+		bank.setBalance(alice, "abadge", sdkmath.NewInt(1_000_000))
 		bank.setBalance(alice, "badgeslp:999:orphaned", sdkmath.NewInt(1_000_000))
 		bank.blocked[blocked.String()] = true
 		bank.disabled["disabledcoin"] = true

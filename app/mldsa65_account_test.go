@@ -363,7 +363,7 @@ func TestMLDSA65AccountEndToEnd(t *testing.T) {
 	bobAddr, err := bobRec.GetAddress()
 	require.NoError(t, err)
 
-	// Fund Alice with ubadge (9-decimal native denom)
+	// Fund Alice with abadge (18-decimal native denom)
 	const initialFunding = int64(5_000_000_000_000)
 	fundCosmosAccount(t, bbApp, ctx, aliceAddr, initialFunding)
 

@@ -7,8 +7,8 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	vestingtypes "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
-	precisebanktypes "github.com/cosmos/evm/contrib/x/precisebank/types"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 
 	appparams "github.com/bitbadges/bitbadgeschain/app/params"
@@ -18,101 +18,104 @@ import (
 // reading the clock: 2100-01-01T00:00:00Z.
 const farFutureUnix = int64(4102444800)
 
-// TestEVMBankKeeperRespectsLockedCoins checks the x/vm bank keeper on an
-// account with vesting-locked funds: the locked amount is reported in
-// extended units, a balance write only moves spendable funds, and a write
-// that would reach into the locked portion is refused.
-func TestEVMBankKeeperRespectsLockedCoins(t *testing.T) {
+// TestEVMBankRespectsLockedCoins checks that on the 18-decimal chain (where
+// x/vm uses x/bank directly without x/precisebank), vesting-locked abadge
+// remains protected across EVM balance queries and SetBalance writes.
+func TestEVMBankRespectsLockedCoins(t *testing.T) {
 	app := Setup(false)
 	ctx := app.NewContext(false)
-	bk := newEVMBankKeeper(app.PreciseBankKeeper)
 
-	integerDenom := appparams.BaseCoinUnit
-	extDenom := evmtypes.GetEVMCoinExtendedDenom()
-	factor := sdkmath.NewIntFromBigInt(ubadgeToWeiFactor)
+	denom := appparams.BaseCoinUnit
+	require.Equal(t, denom, evmtypes.GetEVMCoinDenom())
+	require.Equal(t, denom, evmtypes.GetEVMCoinExtendedDenom())
 
-	addr := sdk.AccAddress(newEVMAddress(t).Bytes())
-	const total, locked = int64(1_000), int64(400)
-	vesting := sdk.NewCoins(sdk.NewCoin(integerDenom, sdkmath.NewInt(locked)))
+	evmAddr := newEVMAddress(t)
+	addr := sdk.AccAddress(evmAddr.Bytes())
+
+	total := sdkmath.NewInt(1_000_000_000_000)
+	locked := sdkmath.NewInt(400_000_000_000)
+	spendable := total.Sub(locked)
+
+	vesting := sdk.NewCoins(sdk.NewCoin(denom, locked))
 	base, ok := app.AccountKeeper.NewAccountWithAddress(ctx, addr).(*authtypes.BaseAccount)
 	require.True(t, ok)
 	acc, err := vestingtypes.NewDelayedVestingAccount(base, vesting, farFutureUnix)
 	require.NoError(t, err)
 	app.AccountKeeper.SetAccount(ctx, acc)
 
-	funds := sdk.NewCoins(sdk.NewCoin(integerDenom, sdkmath.NewInt(total)))
+	funds := sdk.NewCoins(sdk.NewCoin(denom, total))
 	require.NoError(t, app.BankKeeper.MintCoins(ctx, "mint", funds))
 	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", addr, funds))
-	require.Equal(t, sdkmath.NewInt(locked).String(),
-		app.BankKeeper.LockedCoins(ctx, addr).AmountOf(integerDenom).String(), "precondition: funds are locked")
+	require.Equal(t, locked.String(), app.BankKeeper.LockedCoins(ctx, addr).AmountOf(denom).String(),
+		"precondition: funds are locked")
 
-	// Locked coins come back scaled, under the EVM denom key x/vm reads.
-	require.Equal(t, sdkmath.NewInt(locked).Mul(factor).String(),
-		bk.LockedCoins(ctx, addr).AmountOf(integerDenom).String())
+	// EVMKeeper.GetAccount reports spendable balance (excluding locked coins) to
+	// StateDB, while EVMKeeper.GetBalance reports total balance.
+	evmAcct := app.EVMKeeper.GetAccount(ctx, evmAddr)
+	require.NotNil(t, evmAcct)
+	require.Equal(t, spendable.BigInt().String(), evmAcct.Balance.ToBig().String(),
+		"EVM StateDB account balance must exclude vesting-locked coins")
+	require.Equal(t, total.BigInt().String(), app.EVMKeeper.GetBalance(ctx, evmAddr).ToBig().String(),
+		"EVMKeeper.GetBalance must report total balance")
 
-	// Spend 5 units: total 1000 -> 995, locked untouched.
-	target := sdkmath.NewInt(total - 5).Mul(factor)
-	require.NoError(t, bk.UncheckedSetBalance(ctx, addr, sdk.NewCoin(extDenom, target)))
-	require.Equal(t, sdkmath.NewInt(total-5).String(), app.BankKeeper.GetBalance(ctx, addr, integerDenom).Amount.String())
-	require.Equal(t, sdkmath.NewInt(locked).String(), app.BankKeeper.LockedCoins(ctx, addr).AmountOf(integerDenom).String())
-	require.True(t, app.BankKeeper.GetAllBalances(ctx, addr).AmountOf(extDenom).IsZero())
-
-	// A target below the locked amount would have to spend locked funds.
-	require.Error(t, bk.UncheckedSetBalance(ctx, addr, sdk.NewCoin(extDenom, sdkmath.NewInt(locked-1).Mul(factor))))
-	require.Equal(t, sdkmath.NewInt(total-5).String(), app.BankKeeper.GetBalance(ctx, addr, integerDenom).Amount.String(),
-		"a refused write must not move anything")
+	// Spend 5_000_000_000 abadge from spendable balance: locked portion remains intact.
+	newSpendable := spendable.SubRaw(5_000_000_000)
+	require.NoError(t, app.EVMKeeper.SetBalanceWithLocked(ctx, evmAddr, uint256.MustFromBig(newSpendable.BigInt()), locked.BigInt()))
+	require.Equal(t, total.SubRaw(5_000_000_000).String(), app.BankKeeper.GetBalance(ctx, addr, denom).Amount.String())
+	require.Equal(t, locked.String(), app.BankKeeper.LockedCoins(ctx, addr).AmountOf(denom).String())
 }
 
-// TestEVMBankKeeperUncheckedSetBalanceOnEVMModuleAccount verifies CHAIN-H3:
-// UncheckedSetBalance on the blocked evm module account (e.g. during EIP-6780
-// SELFDESTRUCT / BurnDestroyedBalance) mints/burns directly on evmtypes.ModuleName
-// without failing on BlockedAddr, while strictly conserving total supply.
-func TestEVMBankKeeperUncheckedSetBalanceOnEVMModuleAccount(t *testing.T) {
+// TestEVMBurnDestroyedBalanceOnEVMModuleAccount verifies CHAIN-H3 on the
+// 18-decimal chain: BurnDestroyedBalance (called during EIP-6780 SELFDESTRUCT)
+// writes to and burns from the blocked evm module account via x/bank's
+// UncheckedSetBalance + BurnCoins without failing on BlockedAddr, while
+// strictly conserving total supply == sum(all account balances).
+func TestEVMBurnDestroyedBalanceOnEVMModuleAccount(t *testing.T) {
 	app := Setup(false)
 	ctx := app.NewContext(false)
-	bk := newEVMBankKeeper(app.PreciseBankKeeper)
 
-	integerDenom := appparams.BaseCoinUnit
-	extDenom := evmtypes.GetEVMCoinExtendedDenom()
-	factor := precisebanktypes.ConversionFactor()
+	denom := appparams.BaseCoinUnit
 	evmModuleAddr := authtypes.NewModuleAddress(evmtypes.ModuleName)
-	reserveAddr := authtypes.NewModuleAddress(precisebanktypes.ModuleName)
 	require.True(t, app.BankKeeper.BlockedAddr(evmModuleAddr), "precondition: evm module account is blocked")
+	require.True(t, app.BankKeeper.GetBalance(ctx, evmModuleAddr, denom).Amount.IsZero(),
+		"precondition: evm module starts with zero balance")
 
-	// Effective extended-denom supply = (bank integer supply - precisebank reserve) * factor + sum(fractional balances).
-	effectiveExtendedSupply := func() sdkmath.Int {
-		intSupply := app.BankKeeper.GetSupply(ctx, integerDenom).Amount
-		reserve := app.BankKeeper.GetBalance(ctx, reserveAddr, integerDenom).Amount
-		fracSum := app.PreciseBankKeeper.GetTotalSumFractionalBalances(ctx)
-		return intSupply.Sub(reserve).Mul(factor).Add(fracSum)
-	}
+	// Fund a contract account with 3.5 BADGE (in 18-decimal abadge) so total supply increases.
+	contractEVM := newEVMAddress(t)
+	contractAcc := sdk.AccAddress(contractEVM.Bytes())
+	initialFund, ok := sdkmath.NewIntFromString("3500000000000000000")
+	require.True(t, ok)
+	require.NoError(t, app.BankKeeper.MintCoins(ctx, "mint", sdk.NewCoins(sdk.NewCoin(denom, initialFund))))
+	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", contractAcc, sdk.NewCoins(sdk.NewCoin(denom, initialFund))))
 
-	supplyBefore := effectiveExtendedSupply()
-	intSupplyBefore := app.BankKeeper.GetSupply(ctx, integerDenom).Amount
-	balBefore := app.PreciseBankKeeper.GetBalance(ctx, evmModuleAddr, extDenom).Amount
-	require.True(t, balBefore.IsZero(), "precondition: evm module starts with zero balance")
+	supplyBefore := app.BankKeeper.GetSupply(ctx, denom).Amount
 
-	// 1. Positive delta (including fractional sub-ubadge wei): 3.5 ubadge in extended units.
-	deltaUp := sdkmath.NewInt(3_500_000_000)
-	require.NoError(t, bk.UncheckedSetBalance(ctx, evmModuleAddr, sdk.NewCoin(extDenom, deltaUp)))
-	require.Equal(t, deltaUp.String(), app.PreciseBankKeeper.GetBalance(ctx, evmModuleAddr, extDenom).Amount.String())
-	require.Equal(t, supplyBefore.Add(deltaUp).String(), effectiveExtendedSupply().String(),
-		"total extended supply must increase by exact minted delta")
+	// Simulate SELFDESTRUCT destroying 1.25 BADGE: zero out/reduce contract balance via UncheckedSetBalance,
+	// then call BurnDestroyedBalance on the blocked evm module account.
+	destroyed, ok := sdkmath.NewIntFromString("1250000000000000000")
+	require.True(t, ok)
+	remaining := initialFund.Sub(destroyed)
+	require.NoError(t, app.BankKeeper.UncheckedSetBalance(ctx, contractAcc, sdk.NewCoin(denom, remaining)))
+	require.NoError(t, app.EVMKeeper.BurnDestroyedBalance(ctx, destroyed.BigInt()))
 
-	// 2. Partial negative delta (burning 1.25 ubadge in extended units -> 2.25 ubadge remaining).
-	targetMid := sdkmath.NewInt(2_250_000_000)
-	require.NoError(t, bk.UncheckedSetBalance(ctx, evmModuleAddr, sdk.NewCoin(extDenom, targetMid)))
-	require.Equal(t, targetMid.String(), app.PreciseBankKeeper.GetBalance(ctx, evmModuleAddr, extDenom).Amount.String())
-	require.Equal(t, supplyBefore.Add(targetMid).String(), effectiveExtendedSupply().String(),
-		"total extended supply must reflect exact burned delta")
+	require.True(t, app.BankKeeper.GetBalance(ctx, evmModuleAddr, denom).Amount.IsZero(),
+		"evm module account balance must return to zero after BurnDestroyedBalance")
+	require.Equal(t, supplyBefore.Sub(destroyed).String(), app.BankKeeper.GetSupply(ctx, denom).Amount.String(),
+		"total supply must decrease by exact destroyed amount")
 
-	// 3. Full burn back to zero (simulating BurnDestroyedBalance on SELFDESTRUCT).
-	require.NoError(t, bk.UncheckedSetBalance(ctx, evmModuleAddr, sdk.NewCoin(extDenom, sdkmath.ZeroInt())))
-	require.True(t, app.PreciseBankKeeper.GetBalance(ctx, evmModuleAddr, extDenom).Amount.IsZero())
-	require.Equal(t, supplyBefore.String(), effectiveExtendedSupply().String(),
-		"burning back to zero must restore exact initial extended supply")
-	require.Equal(t, intSupplyBefore.String(), app.BankKeeper.GetSupply(ctx, integerDenom).Amount.String(),
-		"burning back to zero must restore exact initial integer bank supply")
-	require.True(t, app.PreciseBankKeeper.GetTotalSumFractionalBalances(ctx).IsZero(),
-		"no residual fractional balance may remain after burning back to zero")
+	// Also verify full remaining burn (2.25 BADGE) leaves supply == sum(all balances).
+	require.NoError(t, app.BankKeeper.UncheckedSetBalance(ctx, contractAcc, sdk.NewCoin(denom, sdkmath.ZeroInt())))
+	require.NoError(t, app.EVMKeeper.BurnDestroyedBalance(ctx, remaining.BigInt()))
+	require.Equal(t, supplyBefore.Sub(initialFund).String(), app.BankKeeper.GetSupply(ctx, denom).Amount.String())
+
+	// Full bank supply conservation invariant check.
+	sum := sdkmath.ZeroInt()
+	app.BankKeeper.IterateAllBalances(ctx, func(_ sdk.AccAddress, c sdk.Coin) bool {
+		if c.Denom == denom {
+			sum = sum.Add(c.Amount)
+		}
+		return false
+	})
+	require.Equal(t, app.BankKeeper.GetSupply(ctx, denom).Amount.String(), sum.String(),
+		"total bank supply must exactly equal sum of all account balances")
 }

@@ -81,7 +81,7 @@ func (s *RateLimitTestSuite) newOutboundTransfer(sender sdk.AccAddress, receiver
 func (s *RateLimitTestSuite) TestSendPacketRespectsRateLimit() {
 	sender := s.ChainA.SenderAccount.GetAddress()
 	receiver := s.ChainB.SenderAccount.GetAddress()
-	denom := "ubadge"
+	denom := "abadge"
 
 	maxAmount := sdkmath.NewInt(1_000_000)
 	s.setSendRateLimitParams(denom, maxAmount)
@@ -122,7 +122,7 @@ func (s *RateLimitTestSuite) TestSendPacketRespectsRateLimit() {
 // that was debited at send time.
 func (s *RateLimitTestSuite) TestSendPacketErrorAckRestoresFlow() {
 	sender := s.ChainA.SenderAccount.GetAddress()
-	denom := "ubadge"
+	denom := "abadge"
 
 	maxAmount := sdkmath.NewInt(1_000_000)
 	s.setSendRateLimitParams(denom, maxAmount)
