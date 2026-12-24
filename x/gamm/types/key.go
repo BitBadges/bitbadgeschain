@@ -41,12 +41,18 @@ func MustGetPoolIdFromShareDenom(denom string) uint64 {
 }
 
 func GetPoolIdFromShareDenom(denom string) (uint64, error) {
-	numberStr := strings.TrimLeft(denom, GAMMTokenPrefix)
-	number, err := strconv.Atoi(numberStr)
+	if !strings.HasPrefix(denom, GAMMTokenPrefix) {
+		return 0, fmt.Errorf("invalid gamm share denom %q: missing prefix %q", denom, GAMMTokenPrefix)
+	}
+	numberStr := strings.TrimPrefix(denom, GAMMTokenPrefix)
+	number, err := strconv.ParseUint(numberStr, 10, 64)
 	if err != nil {
 		return 0, err
 	}
-	return uint64(number), nil
+	if GetPoolShareDenom(number) != denom {
+		return 0, fmt.Errorf("non-canonical gamm share denom %q", denom)
+	}
+	return number, nil
 }
 
 func GetDenomPrefix(denom string) []byte {

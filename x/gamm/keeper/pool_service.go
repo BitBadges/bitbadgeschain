@@ -86,6 +86,10 @@ func (k Keeper) InitializePool(ctx sdk.Context, pool poolmanagertypes.PoolI, sen
 		return fmt.Errorf("can not create pool with non zero exit fee, got %d", exitFee)
 	}
 
+	if err := k.setPool(ctx, pool); err != nil {
+		return err
+	}
+
 	// Mint the initial pool shares share token to the sender
 	err = k.MintPoolShareToAccount(ctx, pool, sender, cfmmPool.GetTotalShares())
 	if err != nil {
@@ -114,10 +118,6 @@ func (k Keeper) InitializePool(ctx sdk.Context, pool poolmanagertypes.PoolI, sen
 		Base:    poolShareBaseDenom,
 		Display: poolShareDisplayDenom,
 	})
-
-	if err := k.setPool(ctx, pool); err != nil {
-		return err
-	}
 
 	// Auto-set the pool address as a reserved protocol address in the tokenization module
 	poolAddress := pool.GetAddress().String()

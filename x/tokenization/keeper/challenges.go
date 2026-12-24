@@ -8,18 +8,20 @@ import (
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
-	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	"github.com/storyicon/sigverify"
 )
 
 const (
-	// MaxMerkleProofLength limits the maximum depth of Merkle proofs to prevent DoS attacks.
-	// A tree with depth 20 can support up to 2^20 = ~1 million leaves, which is sufficient
-	// for most use cases while preventing excessive computation from maliciously deep proofs.
-	MaxMerkleProofLength = 20
+	// MaxMerkleProofLength limits the maximum depth of Merkle proofs.
+	// A tree with depth 20 can support up to 2^20 = ~1 million leaves.
+	MaxMerkleProofLength = types.MaxMerkleProofLength
 )
+
+// parseMLDSA65PubKey wraps cmtmldsa65.NewPubKeyFromBytes for deterministic test instrumentation.
+var parseMLDSA65PubKey = cmtmldsa65.NewPubKeyFromBytes
 
 // HandleMerkleChallenges processes merkle challenges for approval validation
 // Returns (deterministicErrorMsg, numIncrements, error) where deterministicErrorMsg is a deterministic error string
@@ -83,8 +85,13 @@ func (k Keeper) HandleMerkleChallenges(
 		root := challenge.Root
 		hasValidSolution := false
 
-		// Validate / pre-decode algorithm-specific leaf signer once per challenge.
-		var mldsaLeafPubKey *mldsa65.PubKey
+		// Validate algorithm-specific leaf signer configuration once per challenge.
+		// ML-DSA-65 public key unpacking is deferred lazily until a candidate proof passes
+		// structural checks and is metered and cached once per challenge.
+		var (
+			mldsaLeafPubKey       cmtmldsa65.PubKey
+			mldsaLeafPubKeyParsed bool
+		)
 		switch challenge.LeafSignerAlgorithm {
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
 			// Legacy behavior: optional ETH leafSigner.
@@ -98,12 +105,6 @@ func (k Keeper) HandleMerkleChallenges(
 				detErrMsg := "empty leaf signer for ML-DSA-65 leafSignerAlgorithm"
 				return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
 			}
-			pubBytes, err := types.ValidateMLDSA65PublicKeyHex(challenge.LeafSigner)
-			if err != nil {
-				detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
-				return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
-			}
-			mldsaLeafPubKey = &mldsa65.PubKey{Key: pubBytes}
 		default:
 			detErrMsg := fmt.Sprintf("unknown leaf signer algorithm: %d", challenge.LeafSignerAlgorithm)
 			return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
@@ -186,10 +187,30 @@ func (k Keeper) HandleMerkleChallenges(
 							continue
 						}
 					case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+						if !types.HasMLDSA65SignatureHexLength(leafSignature) {
+							detailedErrorStr = "invalid leaf signature"
+							continue
+						}
+						ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 leaf signature hex decode")
 						sigBytes, err := types.DecodeMLDSA65SignatureHex(leafSignature)
 						if err != nil {
 							detailedErrorStr = "invalid leaf signature"
 							continue
+						}
+						if !mldsaLeafPubKeyParsed {
+							ctx.GasMeter().ConsumeGas(types.MLDSA65PubKeyUnpackGas, "ML-DSA-65 pubkey unpack")
+							pubBytes, err := types.ValidateMLDSA65PublicKeyHex(challenge.LeafSigner)
+							if err != nil {
+								detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
+								return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
+							}
+							parsed, err := parseMLDSA65PubKey(pubBytes)
+							if err != nil {
+								detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
+								return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
+							}
+							mldsaLeafPubKey = parsed
+							mldsaLeafPubKeyParsed = true
 						}
 						leafSignatureString := types.MerkleLeafSignatureMessage(
 							ctx.ChainID(),
@@ -235,7 +256,7 @@ func (k Keeper) HandleMerkleChallenges(
 					numIncrements = leafIndex.Sub(leftmostLeafIndex)
 				}
 
-				err := CheckMerklePath(leafValue, root, proof.Aunts)
+				err := CheckMerklePath(ctx, leafValue, root, proof.Aunts)
 				if err != nil {
 					detailedErrorStr = ""
 					continue
@@ -324,19 +345,16 @@ func (k Keeper) HandleETHSignatureChallenges(
 		hasValidSolution := false
 
 		var (
-			ethAddress  ethcommon.Address
-			mldsaPubKey *mldsa65.PubKey
+			ethAddress        ethcommon.Address
+			mldsaPubKey       cmtmldsa65.PubKey
+			mldsaPubKeyParsed bool
 		)
 		switch challenge.Algorithm {
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
 			ethAddress = ethcommon.HexToAddress(signerAddress)
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
-			pubBytes, err := types.ValidateMLDSA65PublicKeyHex(signerAddress)
-			if err != nil {
-				detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
-				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
-			}
-			mldsaPubKey = &mldsa65.PubKey{Key: pubBytes}
+			// ML-DSA-65 public key unpacking is deferred lazily until a candidate proof passes
+			// structural checks and is metered and cached once per challenge.
 		default:
 			detErrMsg := fmt.Sprintf("unknown signature algorithm: %d", challenge.Algorithm)
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
@@ -348,14 +366,12 @@ func (k Keeper) HandleETHSignatureChallenges(
 				continue
 			}
 
-			// Verify the signature
-			signatureString := types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
-
 			switch challenge.Algorithm {
 			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
 				if len(proof.Signature) > types.MaxETHSecp256k1SignatureHexLength {
 					continue
 				}
+				signatureString := types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
 				ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
 				isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
 					ethAddress,
@@ -366,10 +382,30 @@ func (k Keeper) HandleETHSignatureChallenges(
 					continue
 				}
 			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
+				if !types.HasMLDSA65SignatureHexLength(proof.Signature) {
+					continue
+				}
+				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
 				sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.Signature)
 				if err != nil {
 					continue
 				}
+				if !mldsaPubKeyParsed {
+					ctx.GasMeter().ConsumeGas(types.MLDSA65PubKeyUnpackGas, "ML-DSA-65 pubkey unpack")
+					pubBytes, err := types.ValidateMLDSA65PublicKeyHex(signerAddress)
+					if err != nil {
+						detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
+					}
+					parsed, err := parseMLDSA65PubKey(pubBytes)
+					if err != nil {
+						detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
+					}
+					mldsaPubKey = parsed
+					mldsaPubKeyParsed = true
+				}
+				signatureString := types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
 				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
 				if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
 					continue
@@ -446,7 +482,10 @@ func (k Keeper) HandleETHSignatureChallenges(
 // a valid proof to create a collision.
 //
 // The caller MUST enforce ExpectedProofLength before calling this function.
-func CheckMerklePath(leaf string, expectedRoot string, aunts []*types.MerklePathItem) error {
+func CheckMerklePath(ctx sdk.Context, leaf string, expectedRoot string, aunts []*types.MerklePathItem) error {
+	if ctx.GasMeter() != nil {
+		ctx.GasMeter().ConsumeGas(types.MerklePathBaseGas, "merkle path leaf hash")
+	}
 	hashedMsgLeaf := sha256.Sum256([]byte(leaf))
 	currHash := hashedMsgLeaf[:]
 
@@ -454,18 +493,27 @@ func CheckMerklePath(leaf string, expectedRoot string, aunts []*types.MerklePath
 		if aunt == nil {
 			return sdkerrors.Wrap(types.ErrInvalidRequest, "merkle path aunt is nil")
 		}
+		if ctx.GasMeter() != nil {
+			ctx.GasMeter().ConsumeGas(types.MerklePathStepGas, "merkle path step")
+		}
+		if len(aunt.Aunt) != types.MerkleAuntHexLength {
+			return sdkerrors.Wrapf(ErrDecodingHexString, "invalid aunt hex length %d (expected %d)", len(aunt.Aunt), types.MerkleAuntHexLength)
+		}
 		decodedAunt, err := hex.DecodeString(aunt.Aunt)
 		if err != nil {
 			return sdkerrors.Wrapf(ErrDecodingHexString, "error decoding aunt %s", aunt.Aunt)
 		}
 
+		var combined [64]byte
 		if aunt.OnRight {
-			parentHash := sha256.Sum256(append(currHash, decodedAunt...))
-			currHash = parentHash[:]
+			copy(combined[:32], currHash)
+			copy(combined[32:], decodedAunt)
 		} else {
-			parentHash := sha256.Sum256(append(decodedAunt, currHash...))
-			currHash = parentHash[:]
+			copy(combined[:32], decodedAunt)
+			copy(combined[32:], currHash)
 		}
+		parentHash := sha256.Sum256(combined[:])
+		currHash = parentHash[:]
 	}
 
 	hexCurrHash := hex.EncodeToString(currHash)
