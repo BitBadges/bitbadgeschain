@@ -10,8 +10,23 @@ import (
 const (
 	MaxETHSignatureProofs = 100
 
+	// Challenge count caps per approval.
+	MaxMerkleChallenges       = 20
+	MaxETHSignatureChallenges = 20
+
+	// Merkle proof structural bounds.
+	MaxMerkleProofLength = 20
+	// MerkleAuntHexLength is the exact hex length of a 32-byte SHA-256 digest (64 hex chars).
+	MerkleAuntHexLength = 64
+	// MaxMerkleLeafLength caps the length of a Merkle proof leaf string.
+	MaxMerkleLeafLength = 1024
+
 	ETHSignatureRecoveryGas   uint64 = 3000
+	MLDSA65PubKeyUnpackGas    uint64 = 5000
+	MLDSA65SignatureDecodeGas uint64 = 1000
 	MLDSA65SignatureVerifyGas uint64 = 10000
+	MerklePathBaseGas         uint64 = 100
+	MerklePathStepGas         uint64 = 100
 
 	// MaxETHSecp256k1SignatureHexLength is "0x" + 65 hex-encoded bytes = 132 characters.
 	MaxETHSecp256k1SignatureHexLength = 132
@@ -56,8 +71,8 @@ func ValidateETHSignatureProofs(proofs []*ETHSignatureProof) error {
 }
 
 // ValidateMerkleProofs validates basic bounds and non-nil invariants for Merkle proofs,
-// including bounding LeafSignature length to accommodate both ETH secp256k1 and ML-DSA-65
-// signatures while capping total signature payload size safely.
+// including bounding Leaf length, Aunt depth and 32-byte hex encoding, and LeafSignature
+// length while capping total signature payload size safely.
 func ValidateMerkleProofs(proofs []*MerkleProof) error {
 	if len(proofs) > MaxMerkleProofs {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "too many merkle proofs: %d exceeds maximum %d", len(proofs), MaxMerkleProofs)
@@ -67,9 +82,23 @@ func ValidateMerkleProofs(proofs []*MerkleProof) error {
 		if proof == nil {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof at index %d cannot be nil", i)
 		}
+		if len(proof.Leaf) > MaxMerkleLeafLength {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof at index %d leaf exceeds maximum length of %d bytes", i, MaxMerkleLeafLength)
+		}
+		if len(proof.Aunts) > MaxMerkleProofLength {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof at index %d aunts length %d exceeds maximum allowed %d", i, len(proof.Aunts), MaxMerkleProofLength)
+		}
 		for j, aunt := range proof.Aunts {
 			if aunt == nil {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] cannot be nil", i, j)
+			}
+			if len(aunt.Aunt) != MerkleAuntHexLength {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] must be %d hex characters (32 bytes), got %d", i, j, MerkleAuntHexLength, len(aunt.Aunt))
+			}
+			for _, c := range aunt.Aunt {
+				if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] contains non-hex character", i, j)
+				}
 			}
 		}
 		if len(proof.LeafSignature) > MaxMerkleLeafSignatureLength {
