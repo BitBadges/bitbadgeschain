@@ -3,6 +3,7 @@ package balancer
 import (
 	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 	"strings"
 	"time"
@@ -414,8 +415,15 @@ func (p Pool) CalcOutAmtGivenIn(
 		return sdk.Coin{}, err
 	}
 
+	if tokenIn.Amount.IsNil() || poolAssetIn.Token.Amount.IsNil() {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token amount cannot be nil")
+	}
+
 	tokenAmountInAfterFee := tokenIn.Amount.ToLegacyDec().MulMut(oneDec.Sub(spreadFactor))
 	poolTokenInBalance := poolAssetIn.Token.Amount.ToLegacyDec()
+	if !poolTokenInBalance.IsPositive() || new(big.Int).Add(tokenIn.Amount.BigInt(), poolAssetIn.Token.Amount.BigInt()).BitLen() > 256 {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token in amount exceeds pool precision")
+	}
 	poolPostSwapInBalance := tokenAmountInAfterFee.AddMut(poolTokenInBalance)
 	if !poolPostSwapInBalance.IsPositive() || !poolTokenInBalance.Quo(poolPostSwapInBalance).IsPositive() {
 		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token in amount exceeds pool precision")
@@ -584,10 +592,13 @@ func (p *Pool) calcSingleAssetJoin(tokenIn sdk.Coin, spreadFactor osmomath.Dec, 
 	if totalWeight.IsZero() {
 		return osmomath.ZeroInt(), errors.New("pool misconfigured, total weight = 0")
 	}
+	if tokenIn.Amount.IsNil() || tokenInPoolAsset.Token.Amount.IsNil() {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "token amount cannot be nil")
+	}
 	normalizedWeight := tokenInPoolAsset.Weight.ToLegacyDec().Quo(totalWeight.ToLegacyDec())
 	tokenBalanceIn := tokenInPoolAsset.Token.Amount.ToLegacyDec()
 	tokenAmountInAfterFee := tokenIn.Amount.ToLegacyDec().Mul(feeRatio(normalizedWeight, spreadFactor))
-	if !tokenBalanceIn.IsPositive() || tokenBalanceIn.Add(tokenAmountInAfterFee).Quo(tokenBalanceIn).GTE(osmomath.NewDec(2)) {
+	if !tokenBalanceIn.IsPositive() || tokenAmountInAfterFee.GTE(tokenBalanceIn) || tokenBalanceIn.Add(tokenAmountInAfterFee).Quo(tokenBalanceIn).GTE(osmomath.NewDec(2)) {
 		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "single-asset join amount %s exceeds pool balance bound for %s", tokenIn.Amount, tokenIn.Denom)
 	}
 	return calcPoolSharesOutGivenSingleAssetIn(

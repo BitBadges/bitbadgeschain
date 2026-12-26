@@ -104,8 +104,8 @@ func TestEstimateTradeBasedOnPriceImpactValidationAndOverflowSafety(t *testing.T
 		require.Equal(t, codes.InvalidArgument, status.Code(err))
 	})
 
-	// Large 256-bit FromCoin.Amount must not overflow binary search midpoint calculation.
-	maxInt256 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(1))
+	// Maximum 256-bit sdkmath.Int FromCoin.Amount (2^256 - 1) must not overflow LegacyDec or binary search.
+	maxInt256 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 	require.NotPanics(t, func() {
 		resp, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
 			PoolId:         pool,
@@ -115,5 +115,38 @@ func TestEstimateTradeBasedOnPriceImpactValidationAndOverflowSafety(t *testing.T
 		})
 		require.NoError(t, err)
 		require.NotNil(t, resp)
+	})
+
+	// Balancer binary search loop: input exceeds MaxPriceImpact so the loop narrows down to a valid trade.
+	require.NotPanics(t, func() {
+		resp, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewInt64Coin("uatom", 500_000),
+			ToCoinDenom:    "uosmo",
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.01"),
+		})
+		require.NoError(t, err)
+		require.True(t, resp.InputCoin.Amount.IsPositive())
+		require.True(t, resp.OutputCoin.Amount.IsPositive())
+		require.True(t, resp.InputCoin.Amount.LT(osmomath.NewInt(500_000)))
+	})
+
+	// Stableswap binary search loop with 2^256 - 1: pre-loop probe panics (recovered), so the
+	// binary search loop starts at [1, 2^256 - 1], exercising the overflow-safe midpoint formula.
+	stablePool := s.PrepareBasicStableswapPool()
+	stableCoins, err := s.App.PoolManagerKeeper.GetTotalPoolLiquidity(s.Ctx, stablePool)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(stableCoins), 2)
+	require.NotPanics(t, func() {
+		resp, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         stablePool,
+			FromCoin:       sdk.NewCoin(stableCoins[0].Denom, osmomath.NewIntFromBigInt(maxInt256)),
+			ToCoinDenom:    stableCoins[1].Denom,
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.True(t, resp.InputCoin.Amount.IsPositive())
+		require.True(t, resp.OutputCoin.Amount.IsPositive())
 	})
 }

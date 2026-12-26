@@ -1,6 +1,8 @@
 package keeper_test
 
 import (
+	"math/big"
+
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/keeper"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
@@ -53,17 +55,23 @@ func (s *KeeperTestSuite) TestQueryInputValidationNoPanic() {
 		})
 	}
 
-	// Single-asset join amount >= pool balance must return error, not panic in osmomath.Pow.
+	// Single-asset join amount >= pool balance (including 2^256 - 1) must return error without panicking.
 	pool, err := s.App.GammKeeper.GetCFMMPool(s.Ctx, poolId)
 	s.Require().NoError(err)
 	poolCoins := pool.GetTotalPoolLiquidity(s.Ctx)
 	s.Require().NotEmpty(poolCoins)
-	oversized := sdk.NewCoins(sdk.NewCoin(poolCoins[0].Denom, poolCoins[0].Amount.MulRaw(10)))
-	s.Require().NotPanics(func() {
-		_, err := q.CalcJoinPoolShares(s.Ctx, &types.QueryCalcJoinPoolSharesRequest{
-			PoolId:   poolId,
-			TokensIn: oversized,
+	maxInt256 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+	for _, amount := range []osmomath.Int{
+		poolCoins[0].Amount.MulRaw(10),
+		osmomath.NewIntFromBigInt(maxInt256),
+	} {
+		oversized := sdk.NewCoins(sdk.NewCoin(poolCoins[0].Denom, amount))
+		s.Require().NotPanics(func() {
+			_, err := q.CalcJoinPoolShares(s.Ctx, &types.QueryCalcJoinPoolSharesRequest{
+				PoolId:   poolId,
+				TokensIn: oversized,
+			})
+			s.Require().Error(err)
 		})
-		s.Require().Error(err)
-	})
+	}
 }

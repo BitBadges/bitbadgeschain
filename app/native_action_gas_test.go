@@ -188,7 +188,8 @@ func TestNativeActionPanicRecoveryAndOutOfGasSemantics(t *testing.T) {
 		require.ErrorIs(t, err, vm.ErrExecutionReverted)
 		reason, unpackErr := abi.UnpackRevert(ret)
 		require.NoError(t, unpackErr)
-		require.Contains(t, reason, "precompile execution failed")
+		require.Equal(t, "precompile execution failed", reason, "revert reason must be fixed and deterministic")
+		require.NotContains(t, reason, "unexpected nil dereference", "raw panic payload must not be returned in revert data")
 		require.Equal(t, uint64(1_490_000), remaining, "static and consumed native gas must be charged")
 
 		cacheCtx, cacheErr := db.GetCacheContext()
