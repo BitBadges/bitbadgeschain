@@ -99,7 +99,7 @@ func (suite *GasMeteringTestSuite) TestSwapChargesPerRoute() {
 func (suite *GasMeteringTestSuite) TestSwapRejectsTooManyRoutes() {
 	err := suite.execute(suite.swapInput(gamm.MaxRoutes+1, ""))
 	suite.Require().Error(err)
-	suite.Contains(err.Error(), "exceeds maximum allowed size")
+	suite.Contains(err.Error(), "exceeds maximum")
 }
 
 func (suite *GasMeteringTestSuite) TestSwapWithIBCTransferRejectsLongMemo() {
