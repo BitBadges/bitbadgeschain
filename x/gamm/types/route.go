@@ -1,6 +1,8 @@
 package types
 
 import (
+	"fmt"
+
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
@@ -11,6 +13,9 @@ type SwapAmountInRoutes []poolmanagertypes.SwapAmountInRoute
 func (routes SwapAmountInRoutes) Validate() error {
 	if len(routes) == 0 {
 		return ErrEmptyRoutes
+	}
+	if len(routes) > poolmanagertypes.MaxRoutes {
+		return fmt.Errorf("too many routes: %d exceeds maximum %d", len(routes), poolmanagertypes.MaxRoutes)
 	}
 
 	for _, route := range routes {
@@ -52,6 +57,9 @@ type SwapAmountOutRoutes []poolmanagertypes.SwapAmountOutRoute
 func (routes SwapAmountOutRoutes) Validate() error {
 	if len(routes) == 0 {
 		return ErrEmptyRoutes
+	}
+	if len(routes) > poolmanagertypes.MaxRoutes {
+		return fmt.Errorf("too many routes: %d exceeds maximum %d", len(routes), poolmanagertypes.MaxRoutes)
 	}
 
 	for _, route := range routes {

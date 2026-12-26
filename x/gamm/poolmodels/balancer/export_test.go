@@ -23,9 +23,9 @@ var (
 )
 
 func (p *Pool) CalcSingleAssetJoin(tokenIn sdk.Coin, spreadFactor osmomath.Dec, tokenInPoolAsset PoolAsset, totalShares osmomath.Int) (numShares osmomath.Int, err error) {
-	return p.calcSingleAssetJoin(tokenIn, spreadFactor, tokenInPoolAsset, totalShares)
+	return p.calcSingleAssetJoin(sdk.Context{}, tokenIn, spreadFactor, tokenInPoolAsset, totalShares)
 }
 
 func (p *Pool) CalcJoinSingleAssetTokensIn(tokensIn sdk.Coins, totalSharesSoFar osmomath.Int, poolAssetsByDenom map[string]PoolAsset, spreadFactor osmomath.Dec) (osmomath.Int, sdk.Coins, error) {
-	return p.calcJoinSingleAssetTokensIn(tokensIn, totalSharesSoFar, poolAssetsByDenom, spreadFactor)
+	return p.calcJoinSingleAssetTokensIn(sdk.Context{}, tokensIn, totalSharesSoFar, poolAssetsByDenom, spreadFactor)
 }
