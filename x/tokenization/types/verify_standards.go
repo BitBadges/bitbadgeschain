@@ -188,11 +188,11 @@ func verifyAddressList(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		if a.FromListId == MintAddress {
+		if listIdIsExactMint(a.FromListId) {
 			if a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals {
 				hasMintMissingOverride = true
 			}
-			if listIdMatchesAll(a.ToListId) && isConcreteAddressListId(a.InitiatedByListId) &&
+			if a.FromListId == MintAddress && listIdMatchesAll(a.ToListId) && isConcreteAddressListId(a.InitiatedByListId) &&
 				a.ApprovalCriteria != nil && a.ApprovalCriteria.OverridesFromOutgoingApprovals {
 				hasManagerAdd = true
 			}
@@ -325,10 +325,12 @@ func verifyAuction(c *TokenCollection) []StandardViolation {
 	hasVotingChallenges := false
 
 	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || a.FromListId != MintAddress {
+		if !isApprovalActive(a) || !listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
-		hasMint = true
+		if a.FromListId == MintAddress {
+			hasMint = true
+		}
 
 		if isUnspendableBurnAddress(a.ToListId) {
 			hasBurnTarget = true
@@ -416,13 +418,12 @@ func verifyAuction(c *TokenCollection) []StandardViolation {
 // 4. Bounty
 // ---------------------------------------------------------------------------
 // Parity with bitbadgesjs validateBountyCollection + ADR-verified-standards.md:
-// Required: validTokenIds non-empty; at least two active outcome approvals sharing
-// a terminal mutual-exclusion latch (MaxNumTransfers.OverallMaxNumTransfers == 1,
-// ResetTimeIntervals unset/zero, and either identical non-empty AmountTrackerId OR
-// invariants.maxSupplyPerId == 1 across Mint outcome approvals); escrow payout via
-// CoinTransfers (OverrideFromWithApproverAddress && !OverrideToWithInitiator && valid
-// payout target); all active Mint approvals have OverridesFromOutgoingApprovals == true;
-// frozen canUpdateCollectionApprovals.
+// Required: validTokenIds == [{1, 1}]; invariants.maxSupplyPerId == 1 and
+// invariants.noCustomOwnershipTimes == true; at least two active single-use Mint
+// outcome approvals (MaxNumTransfers.OverallMaxNumTransfers == 1, ResetTimeIntervals
+// unset/zero); escrow payout via CoinTransfers (OverrideFromWithApproverAddress &&
+// !OverrideToWithInitiator && valid payout target); all active Mint approvals have
+// OverridesFromOutgoingApprovals == true; frozen canUpdateCollectionApprovals.
 func verifyBounty(c *TokenCollection) []StandardViolation {
 	var violations []StandardViolation
 
@@ -433,18 +434,13 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		})
 	}
 
-	type trackerGroup struct {
-		count          int
-		hasEscrowPay   bool
-		hasResettingOp bool
-	}
-
-	groupIndex := make(map[string]int)
-	var groups []trackerGroup
 	sawResettingLatch := false
 	hasMintMissingOverride := false
 
-	maxSupplyOne := c.Invariants != nil && uintEquals(c.Invariants.MaxSupplyPerId, 1)
+	hasMutualExclusionInvariants := isSingleTokenOne(c.ValidTokenIds) &&
+		c.Invariants != nil &&
+		uintEquals(c.Invariants.MaxSupplyPerId, 1) &&
+		c.Invariants.NoCustomOwnershipTimes
 	mintSingleUseCount := 0
 	mintSingleUseHasEscrow := false
 
@@ -452,7 +448,7 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		if a.FromListId == MintAddress && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
+		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
 			hasMintMissingOverride = true
 		}
 		if a.ApprovalCriteria == nil || a.ApprovalCriteria.MaxNumTransfers == nil {
@@ -464,58 +460,19 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		}
 		if isResetTimeIntervalsActive(mnt.ResetTimeIntervals) {
 			sawResettingLatch = true
-			if mnt.AmountTrackerId != "" {
-				idx, ok := groupIndex[mnt.AmountTrackerId]
-				if ok {
-					groups[idx].hasResettingOp = true
-				} else {
-					groupIndex[mnt.AmountTrackerId] = len(groups)
-					groups = append(groups, trackerGroup{hasResettingOp: true})
-				}
-			}
 			continue
 		}
 
-		isEscrowPayout := hasFixedEscrowPayoutCoinTransfer(a.ApprovalCriteria)
-		if a.FromListId == MintAddress && maxSupplyOne {
+		if a.FromListId == MintAddress {
 			mintSingleUseCount++
-			if isEscrowPayout {
+			if hasFixedEscrowPayoutCoinTransfer(a.ApprovalCriteria) {
 				mintSingleUseHasEscrow = true
 			}
 		}
-
-		if mnt.AmountTrackerId == "" {
-			continue
-		}
-
-		idx, ok := groupIndex[mnt.AmountTrackerId]
-		if !ok {
-			idx = len(groups)
-			groupIndex[mnt.AmountTrackerId] = idx
-			groups = append(groups, trackerGroup{})
-		}
-		groups[idx].count++
-		if isEscrowPayout {
-			groups[idx].hasEscrowPay = true
-		}
 	}
 
-	hasMutualExclusion := false
-	hasEscrowPayoutInGroup := false
-	for _, g := range groups {
-		if g.count >= 2 && !g.hasResettingOp {
-			hasMutualExclusion = true
-			if g.hasEscrowPay {
-				hasEscrowPayoutInGroup = true
-			}
-		}
-	}
-	if !hasMutualExclusion && !sawResettingLatch && maxSupplyOne && mintSingleUseCount >= 2 {
-		hasMutualExclusion = true
-		if mintSingleUseHasEscrow {
-			hasEscrowPayoutInGroup = true
-		}
-	}
+	hasMutualExclusion := hasMutualExclusionInvariants && !sawResettingLatch && mintSingleUseCount >= 2
+	hasEscrowPayoutInGroup := hasMutualExclusion && mintSingleUseHasEscrow
 
 	if sawResettingLatch && !hasMutualExclusion {
 		violations = append(violations, StandardViolation{
@@ -526,7 +483,7 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 	if !hasMutualExclusion {
 		violations = append(violations, StandardViolation{
 			Code:    "BOUNTY_MISSING_MUTUAL_EXCLUSION",
-			Message: "must have at least two active outcome approvals sharing a terminal single-use latch (overallMaxNumTransfers == 1, same non-empty amountTrackerId or invariants.maxSupplyPerId == 1, no resetTimeIntervals)",
+			Message: "must have at least two active single-use Mint outcome approvals (overallMaxNumTransfers == 1, no resetTimeIntervals) with validTokenIds == [{1, 1}], invariants.maxSupplyPerId == 1, and invariants.noCustomOwnershipTimes == true",
 		})
 	}
 	if !hasEscrowPayoutInGroup {
@@ -559,8 +516,9 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 // at least one active credit-mint approval (FromListId == "Mint", non-burn ToListId,
 // OverridesFromOutgoingApprovals == true, positive inbound non-escrow CoinTransfers,
 // PredeterminedBalances.IncrementedBalances with positive StartBalances); NO active
-// peer-to-peer post-mint transfer approvals (FromListId != "Mint" without
-// AllowSpecialWrapping or AllowBackedMinting); post-mint approvals permanently frozen.
+// peer-to-peer post-mint transfer approvals (only prioritized approvals strictly
+// scoped to an actual configured wrapper or backed path address are permitted);
+// post-mint approvals permanently frozen.
 func verifyCreditToken(c *TokenCollection) []StandardViolation {
 	var violations []StandardViolation
 
@@ -599,8 +557,7 @@ func verifyCreditToken(c *TokenCollection) []StandardViolation {
 				hasCreditMint = true
 			}
 		} else {
-			allowWrap := a.ApprovalCriteria != nil && (a.ApprovalCriteria.AllowSpecialWrapping || a.ApprovalCriteria.AllowBackedMinting)
-			if !allowWrap {
+			if !isScopedSpecialPathApproval(c, a) {
 				hasPeerTransfer = true
 			}
 		}
@@ -666,11 +623,11 @@ func verifyCrowdfund(c *TokenCollection) []StandardViolation {
 		}
 		activeCount++
 
-		if a.FromListId == MintAddress {
+		if listIdIsExactMint(a.FromListId) {
 			if a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals {
 				hasMintMissingOverride = true
 			}
-			if hasInboundEscrowCoinTransfer(a.ApprovalCriteria) {
+			if a.FromListId == MintAddress && hasInboundEscrowCoinTransfer(a.ApprovalCriteria, c.MintEscrowAddress) {
 				hasContributionWithCoins = true
 				if hasFiniteTransferTimes(a.TransferTimes) {
 					hasFiniteContribution = true
@@ -765,7 +722,7 @@ func verifyCustom2FA(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		if a.FromListId == MintAddress && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
+		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
 			hasMintMissingOverride = true
 		}
 		if a.ApprovalCriteria != nil &&
@@ -1061,7 +1018,7 @@ func verifyPaymentLinkV1(c *TokenCollection) []StandardViolation {
 // Required: not archived; validTokenIds == [{1, 1}]; all collection permissions frozen;
 // 1 approval (public pay with initiatedByListId == "All") OR 2 approvals (specific-payer
 // pay + deny sharing identical concrete initiatedByListId and transferTimes[0].end, with
-// mutual exclusion via invariants.maxSupplyPerId == 1 or shared non-empty amountTrackerId);
+// mutual exclusion via invariants.maxSupplyPerId == 1 and invariants.noCustomOwnershipTimes == true);
 // every approval has FromListId == "Mint", ToListId == unspendable burn address, single
 // transferTimes [{1, end >= 1}], overallMaxNumTransfers == 1 (non-resetting),
 // overridesFromOutgoingApprovals == true, overridesToIncomingApprovals == true, no
@@ -1199,20 +1156,14 @@ func verifyPaymentRequest(c *TokenCollection) []StandardViolation {
 
 	// Validate specific-payer 2-approval invariants (pay + deny mutual exclusion, shared payer & window)
 	if len(active) == 2 {
-		hasMaxSupplyOne := c.Invariants != nil && uintEquals(c.Invariants.MaxSupplyPerId, 1)
-		tid0 := ""
-		tid1 := ""
-		if active[0].ApprovalCriteria != nil && active[0].ApprovalCriteria.MaxNumTransfers != nil {
-			tid0 = active[0].ApprovalCriteria.MaxNumTransfers.AmountTrackerId
-		}
-		if active[1].ApprovalCriteria != nil && active[1].ApprovalCriteria.MaxNumTransfers != nil {
-			tid1 = active[1].ApprovalCriteria.MaxNumTransfers.AmountTrackerId
-		}
-		hasSharedTracker := tid0 != "" && tid0 == tid1
-		if !hasMaxSupplyOne && !hasSharedTracker {
+		hasMutualExclusion := isSingleTokenOne(c.ValidTokenIds) &&
+			c.Invariants != nil &&
+			uintEquals(c.Invariants.MaxSupplyPerId, 1) &&
+			c.Invariants.NoCustomOwnershipTimes
+		if !hasMutualExclusion {
 			violations = append(violations, StandardViolation{
 				Code:    "PAYMENT_REQUEST_V1_MISSING_MUTUAL_EXCLUSION",
-				Message: "pay and deny approvals must enforce mutual exclusion via invariants.maxSupplyPerId == 1 or a shared amountTrackerId",
+				Message: "pay and deny approvals must enforce mutual exclusion via validTokenIds == [{1, 1}], invariants.maxSupplyPerId == 1, and invariants.noCustomOwnershipTimes == true",
 			})
 		}
 		if active[0].InitiatedByListId != active[1].InitiatedByListId {
@@ -1273,7 +1224,7 @@ func verifyPaymentRequestV2(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		if a.FromListId == MintAddress && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
+		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
 			hasMintMissingOverride = true
 		}
 		if !hasAnyPositiveCoinTransfer(a.ApprovalCriteria) {
@@ -1380,16 +1331,17 @@ func verifyPredictionMarket(c *TokenCollection) []StandardViolation {
 			continue
 		}
 		crit := a.ApprovalCriteria
-		if a.FromListId == MintAddress {
+		if listIdIsExactMint(a.FromListId) {
 			if crit == nil || !crit.OverridesFromOutgoingApprovals {
 				hasMintMissingOverride = true
 			}
-			if crit != nil &&
+			if a.FromListId == MintAddress &&
+				crit != nil &&
 				crit.OverridesFromOutgoingApprovals &&
 				crit.PredeterminedBalances != nil &&
 				crit.PredeterminedBalances.IncrementedBalances != nil &&
 				crit.PredeterminedBalances.IncrementedBalances.AllowAmountScaling &&
-				hasInboundEscrowCoinTransfer(crit) {
+				hasInboundEscrowCoinTransfer(crit, c.MintEscrowAddress) {
 				hasPairedMint = true
 			}
 		}
@@ -1470,10 +1422,12 @@ func verifyProducts(c *TokenCollection) []StandardViolation {
 	hasVotingChallenges := false
 
 	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || a.FromListId != MintAddress {
+		if !isApprovalActive(a) || !listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
-		hasPurchaseApproval = true
+		if a.FromListId == MintAddress {
+			hasPurchaseApproval = true
+		}
 		crit := a.ApprovalCriteria
 		if crit == nil || !crit.OverridesFromOutgoingApprovals || !crit.OverridesToIncomingApprovals {
 			hasMissingOverrides = true
@@ -1645,12 +1599,12 @@ func verifySpendableCredit(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		if a.FromListId == MintAddress {
+		if listIdIsExactMint(a.FromListId) {
 			crit := a.ApprovalCriteria
 			if crit == nil || !crit.OverridesFromOutgoingApprovals {
 				hasMintMissingOverride = true
 			}
-			if crit != nil && crit.OverridesFromOutgoingApprovals {
+			if a.FromListId == MintAddress && crit != nil && crit.OverridesFromOutgoingApprovals {
 				hasCoins := hasInboundNonEscrowCoinTransfer(crit)
 				hasScaling := crit.PredeterminedBalances != nil &&
 					crit.PredeterminedBalances.IncrementedBalances != nil &&
@@ -1731,6 +1685,8 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 
 	hasMint := false
 	hasDurationOrRecurring := false
+	hasMintMissingDuration := false
+	hasMissingIncrementedBalances := false
 	hasMissingOverride := false
 	hasInvalidOverridesOrChallenges := false
 	hasInvalidStartBalances := false
@@ -1741,15 +1697,18 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 	hasInvalidCoinTransfers := false
 
 	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || a.FromListId != MintAddress {
+		if !isApprovalActive(a) || !listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
-		hasMint = true
+		if a.FromListId == MintAddress {
+			hasMint = true
+		}
 		crit := a.ApprovalCriteria
 		if crit == nil || !crit.OverridesFromOutgoingApprovals {
 			hasMissingOverride = true
 		}
 		if crit == nil {
+			hasMissingIncrementedBalances = true
 			continue
 		}
 		if crit.OverridesToIncomingApprovals ||
@@ -1779,6 +1738,7 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 		}
 
 		if crit.PredeterminedBalances == nil || crit.PredeterminedBalances.IncrementedBalances == nil {
+			hasMissingIncrementedBalances = true
 			continue
 		}
 		inc := crit.PredeterminedBalances.IncrementedBalances
@@ -1814,21 +1774,34 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 			hasConflictingTimeMethods = true
 		}
 
+		approvalHasDurationOrRecurring := false
 		if hasDuration {
 			if !inc.AllowOverrideTimestamp {
 				hasMissingOverrideTimestamp = true
 			} else if activeMethods == 1 {
-				hasDurationOrRecurring = true
+				approvalHasDurationOrRecurring = true
 			}
 		} else if inc.RecurringOwnershipTimes != nil && uintIsPositive(inc.RecurringOwnershipTimes.IntervalLength) && activeMethods == 1 {
+			approvalHasDurationOrRecurring = true
+		}
+
+		if approvalHasDurationOrRecurring {
 			hasDurationOrRecurring = true
+		} else if !hasMissingOverrideTimestamp && !hasConflictingTimeMethods {
+			hasMintMissingDuration = true
 		}
 	}
 
-	if !hasMint || !hasDurationOrRecurring {
+	if !hasMint || !hasDurationOrRecurring || hasMintMissingDuration {
 		violations = append(violations, StandardViolation{
 			Code:    "SUBSCRIPTION_MISSING_DURATION",
-			Message: "must have at least one active Mint approval with durationFromTimestamp > 0 (and allowOverrideTimestamp == true) or recurringOwnershipTimes.intervalLength > 0",
+			Message: "every active Mint approval must configure durationFromTimestamp > 0 (with allowOverrideTimestamp == true) or recurringOwnershipTimes.intervalLength > 0",
+		})
+	}
+	if hasMissingIncrementedBalances {
+		violations = append(violations, StandardViolation{
+			Code:    "SUBSCRIPTION_MISSING_INCREMENTED_BALANCES",
+			Message: "every active Mint approval must define predeterminedBalances.incrementedBalances",
 		})
 	}
 	if hasMissingOverride {
@@ -1887,11 +1860,11 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 // 20. Vault
 // ---------------------------------------------------------------------------
 // Parity with bitbadgesjs verifyVault + buildVault + ADR-verified-standards.md:
-// Required: Valid CosmosCoinBackedPath; both deposit (FromListId == backingAddr)
+// Required: not archived; valid CosmosCoinBackedPath; both deposit (FromListId == backingAddr)
 // and withdrawal (ToListId == backingAddr) approvals with AllowBackedMinting &&
 // MustPrioritize; EVERY active AllowBackedMinting approval must set MustPrioritize == true;
 // no active unbacked Mint approval; NoForcefulPostMintTransfers == true;
-// frozen canUpdateCollectionApprovals.
+// frozen canUpdateCollectionApprovals and frozen canArchiveCollection.
 func verifyVault(c *TokenCollection) []StandardViolation {
 	var violations []StandardViolation
 
@@ -1961,10 +1934,22 @@ func verifyVault(c *TokenCollection) []StandardViolation {
 			Message: "invariants.noForcefulPostMintTransfers must be true",
 		})
 	}
+	if c.IsArchived {
+		violations = append(violations, StandardViolation{
+			Code:    "VAULT_ARCHIVED",
+			Message: "vault collections cannot be archived",
+		})
+	}
 	if !isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "VAULT_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
+		})
+	}
+	if c.CollectionPermissions == nil || !isActionPermFrozen(c.CollectionPermissions.CanArchiveCollection) {
+		violations = append(violations, StandardViolation{
+			Code:    "VAULT_UNFROZEN_ARCHIVE_PERMISSION",
+			Message: "canArchiveCollection must permanently forbid archiving across [1, MaxUint64]",
 		})
 	}
 
@@ -2117,67 +2102,132 @@ func listIdMatchesAllPostMint(id string) bool {
 	}
 }
 
-func isConcreteAddressListId(id string) bool {
+// parseListIdInversion mirrors keeper.parseInversionPattern(id, true).
+func parseListIdInversion(id string) (inverted bool, inner string) {
+	if len(id) > 1 && id[0] == '!' && id[len(id)-1] != ')' {
+		return true, id[1:]
+	}
+	if strings.HasPrefix(id, "!(") && strings.HasSuffix(id, ")") {
+		return true, id[2 : len(id)-1]
+	}
+	return false, id
+}
+
+// resolveStaticAddressList mirrors keeper.GetAddressListById for list IDs whose
+// membership is fully determined syntactically without store lookups.
+// Returns known == false for custom stored list IDs or invalid list expressions.
+func resolveStaticAddressList(id string) (whitelist bool, addresses []string, known bool) {
 	if id == "" {
+		return false, nil, false
+	}
+	inverted, cleanedId := parseListIdInversion(id)
+	if cleanedId == "" {
+		return false, nil, false
+	}
+
+	var wl bool
+	var addrs []string
+
+	switch {
+	case cleanedId == MintAddress:
+		wl = true
+		addrs = []string{MintAddress}
+
+	case strings.HasPrefix(cleanedId, "AllWithout"):
+		rest := cleanedId[len("AllWithout"):]
+		if rest == "" {
+			return false, nil, false
+		}
+		parts := strings.Split(rest, ":")
+		for _, part := range parts {
+			if err := ValidateAddress(part, true); err != nil {
+				return false, nil, false
+			}
+		}
+		wl = false
+		addrs = parts
+
+	case cleanedId == "All", cleanedId == "AllWithMint":
+		wl = false
+		addrs = nil
+
+	case cleanedId == "None":
+		wl = true
+		addrs = nil
+
+	default:
+		parts := strings.Split(cleanedId, ":")
+		for _, part := range parts {
+			if err := ValidateAddress(part, true); err != nil {
+				return false, nil, false
+			}
+		}
+		wl = true
+		addrs = parts
+	}
+
+	if inverted {
+		wl = !wl
+	}
+	return wl, addrs, true
+}
+
+// listIdIsExactMint returns true iff id statically resolves to a whitelist containing only Mint
+// (e.g., "Mint", "!AllWithoutMint", "!(AllWithoutMint)").
+func listIdIsExactMint(id string) bool {
+	wl, addrs, known := resolveStaticAddressList(id)
+	return known && wl && len(addrs) == 1 && addrs[0] == MintAddress
+}
+
+func isConcreteAddressListId(id string) bool {
+	if id == "" || strings.TrimSpace(id) != id {
+		return false
+	}
+	if strings.HasPrefix(id, "!") || strings.HasPrefix(id, "AllWithout") {
+		return false
+	}
+	if strings.ContainsAny(id, "()") {
 		return false
 	}
 	switch id {
-	case "All", "AllWithMint", "AllWithoutMint", "None", "Mint",
-		"!Mint", "!(Mint)", "!All", "!(All)", "!AllWithMint", "!(AllWithMint)",
-		"!None", "!(None)":
+	case "All", "AllWithMint", "None", MintAddress, TotalAddress:
 		return false
-	default:
-		return true
 	}
+	for _, part := range strings.Split(id, ":") {
+		if part == "" || strings.HasPrefix(part, "!") || strings.HasPrefix(part, "AllWithout") {
+			return false
+		}
+		switch part {
+		case "All", "AllWithMint", "None", MintAddress, TotalAddress:
+			return false
+		}
+	}
+	return true
 }
 
-// listIdMayIncludeMint returns true when id syntactically matches the "Mint" address.
+// listIdMayIncludeMint returns true when id statically matches the "Mint" address
+// or refers to an unresolved/custom stored address list whose membership cannot be
+// determined without store access.
 func listIdMayIncludeMint(id string) bool {
 	if id == "" || listIdIsEmptyOrNone(id) {
 		return false
 	}
-	if id == MintAddress || listIdMatchesAll(id) {
+	wl, addrs, known := resolveStaticAddressList(id)
+	if !known {
+		// Custom stored or unresolved list IDs may contain Mint.
 		return true
 	}
-	if id == "AllWithoutMint" || id == "!Mint" || id == "!(Mint)" {
-		return false
-	}
-
-	// AllWithout<addr1>:<addr2>... excludes listed addresses; includes Mint unless Mint is excluded.
-	if strings.HasPrefix(id, "AllWithout") {
-		excluded := strings.Split(id[len("AllWithout"):], ":")
-		for _, ex := range excluded {
-			if ex == MintAddress {
-				return false
-			}
-		}
-		return true
-	}
-
-	// Negated list !X or !(X): includes Mint unless X is Mint or includes Mint.
-	if strings.HasPrefix(id, "!") {
-		inner := id[1:]
-		if strings.HasPrefix(inner, "(") && strings.HasSuffix(inner, ")") {
-			inner = inner[1 : len(inner)-1]
-		}
-		if inner == MintAddress || listIdMatchesAll(inner) {
-			return false
-		}
-		for _, part := range strings.Split(inner, ":") {
-			if part == MintAddress {
-				return false
-			}
-		}
-		return true
-	}
-
-	// Inline colon-separated address list: check whether Mint appears.
-	for _, part := range strings.Split(id, ":") {
-		if part == MintAddress {
-			return true
+	hasMint := false
+	for _, addr := range addrs {
+		if addr == MintAddress {
+			hasMint = true
+			break
 		}
 	}
-	return false
+	if !wl {
+		return !hasMint
+	}
+	return hasMint
 }
 
 func isApprovalActive(a *CollectionApproval) bool {
@@ -2196,10 +2246,46 @@ func isApprovalActive(a *CollectionApproval) bool {
 
 func hasActiveMintMissingOutgoingOverride(approvals []*CollectionApproval) bool {
 	for _, a := range approvals {
-		if !isApprovalActive(a) || a.FromListId != MintAddress {
+		if !isApprovalActive(a) || !listIdIsExactMint(a.FromListId) {
 			continue
 		}
 		if a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals {
+			return true
+		}
+	}
+	return false
+}
+
+// isScopedSpecialPathApproval returns true only when an approval with AllowBackedMinting
+// or AllowSpecialWrapping is prioritized and strictly scoped to an actual configured
+// backing or wrapper path address on exactly one side (from XOR to), so it cannot match
+// arbitrary peer-to-peer transfers.
+func isScopedSpecialPathApproval(c *TokenCollection, a *CollectionApproval) bool {
+	if c == nil || a == nil || a.ApprovalCriteria == nil || !a.ApprovalCriteria.MustPrioritize {
+		return false
+	}
+	crit := a.ApprovalCriteria
+	if crit.AllowBackedMinting && hasValidBackedPath(c) {
+		backingAddr := c.Invariants.CosmosCoinBackedPath.Address
+		if ValidateAddress(backingAddr, false) == nil && (a.FromListId == backingAddr) != (a.ToListId == backingAddr) {
+			return true
+		}
+	}
+	if crit.AllowSpecialWrapping && len(c.CosmosCoinWrapperPaths) > 0 {
+		fromIsWrapper := false
+		toIsWrapper := false
+		for _, p := range c.CosmosCoinWrapperPaths {
+			if p == nil || p.Address == "" || ValidateAddress(p.Address, false) != nil {
+				continue
+			}
+			if a.FromListId == p.Address {
+				fromIsWrapper = true
+			}
+			if a.ToListId == p.Address {
+				toIsWrapper = true
+			}
+		}
+		if fromIsWrapper != toIsWrapper {
 			return true
 		}
 	}
@@ -2264,12 +2350,15 @@ func hasOverrideToInitiatorCoinTransfer(c *ApprovalCriteria) bool {
 	return false
 }
 
-func hasInboundEscrowCoinTransfer(c *ApprovalCriteria) bool {
+func hasInboundEscrowCoinTransfer(c *ApprovalCriteria, mintEscrowAddress string) bool {
 	if c == nil {
 		return false
 	}
 	for _, ct := range c.CoinTransfers {
-		if ct != nil && !ct.OverrideFromWithApproverAddress && ct.To != "" && hasPositiveCoins(ct.Coins) {
+		if ct == nil || ct.OverrideFromWithApproverAddress || ct.OverrideToWithInitiator || !hasPositiveCoins(ct.Coins) {
+			continue
+		}
+		if ct.To == MintAddress || (mintEscrowAddress != "" && ct.To == mintEscrowAddress) {
 			return true
 		}
 	}
@@ -2462,8 +2551,9 @@ func hasPaymentRequestV2CustomDataKind(customData string, expectedKind string) b
 }
 
 // isUnspendableBurnAddress checks whether toListId is a single canonical bech32
-// address encoding a well-known unspendable burn address (20-byte zero address
-// 0x0000...0000 or 20-byte dead address 0x0000...0000dEaD).
+// address with the chain's configured account prefix encoding a well-known
+// unspendable burn address (20-byte zero address 0x0000...0000 or 20-byte dead
+// address 0x0000...0000dEaD).
 func isUnspendableBurnAddress(toListId string) bool {
 	if toListId == "" || strings.ContainsAny(toListId, ":!()") {
 		return false
@@ -2471,8 +2561,12 @@ func isUnspendableBurnAddress(toListId string) bool {
 	if toListId != strings.ToLower(toListId) {
 		return false
 	}
-	_, bz, err := bech32.DecodeAndConvert(toListId)
+	hrp, bz, err := bech32.DecodeAndConvert(toListId)
 	if err != nil || len(bz) != 20 {
+		return false
+	}
+	expectedPrefix := sdk.GetConfig().GetBech32AccountAddrPrefix()
+	if expectedPrefix == "" || hrp != expectedPrefix {
 		return false
 	}
 
@@ -2598,8 +2692,8 @@ func isPostMintApprovalsFrozen(c *TokenCollection) bool {
 		if p == nil {
 			continue
 		}
-		// Entries scoped exclusively to FromListId == "Mint" do not match post-mint approvals.
-		if p.FromListId == MintAddress {
+		// Entries scoped exclusively to Mint do not match post-mint approvals.
+		if listIdIsExactMint(p.FromListId) {
 			continue
 		}
 		// Under first-match semantics, any earlier post-mint-matching rule that
@@ -2639,7 +2733,7 @@ func isCollectionApprovalsFullyFrozen(c *TokenCollection) bool {
 		// Under first-match semantics, any rule encountered before full coverage
 		// that permits updates or does not forbid [1, MaxUint64] punches a hole.
 		if hasNonEmptyValidRanges(p.PermanentlyPermittedTimes) || !rangesCoverFullTime(p.PermanentlyForbiddenTimes) {
-			if p.FromListId == MintAddress {
+			if listIdIsExactMint(p.FromListId) {
 				if !mintCovered {
 					return false
 				}
@@ -2664,7 +2758,7 @@ func isCollectionApprovalsFullyFrozen(c *TokenCollection) bool {
 		if listIdMatchesAll(p.FromListId) {
 			mintCovered = true
 			postMintCovered = true
-		} else if p.FromListId == MintAddress {
+		} else if listIdIsExactMint(p.FromListId) {
 			mintCovered = true
 		} else if listIdMatchesAllPostMint(p.FromListId) {
 			postMintCovered = true

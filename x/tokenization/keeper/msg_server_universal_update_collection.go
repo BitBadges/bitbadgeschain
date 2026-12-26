@@ -187,6 +187,40 @@ func (k msgServer) setAutoApproveFlagsForPathAddress(ctx sdk.Context, collection
 	return nil
 }
 
+// cloneCollectionInvariants returns a deep copy of CollectionInvariants so
+// temporary validation structs do not alias or mutate collection.Invariants.
+func cloneCollectionInvariants(in *types.CollectionInvariants) *types.CollectionInvariants {
+	if in == nil {
+		return nil
+	}
+	invCopy := *in
+	if in.CosmosCoinBackedPath != nil {
+		pathCopy := *in.CosmosCoinBackedPath
+		if in.CosmosCoinBackedPath.Conversion != nil {
+			convCopy := *in.CosmosCoinBackedPath.Conversion
+			if in.CosmosCoinBackedPath.Conversion.SideA != nil {
+				sideACopy := *in.CosmosCoinBackedPath.Conversion.SideA
+				convCopy.SideA = &sideACopy
+			}
+			if len(in.CosmosCoinBackedPath.Conversion.SideB) > 0 {
+				convCopy.SideB = types.DeepCopyBalances(in.CosmosCoinBackedPath.Conversion.SideB)
+			}
+			pathCopy.Conversion = &convCopy
+		}
+		invCopy.CosmosCoinBackedPath = &pathCopy
+	}
+	if len(in.EvmQueryChallenges) > 0 {
+		invCopy.EvmQueryChallenges = make([]*types.EVMQueryChallenge, len(in.EvmQueryChallenges))
+		for i, ch := range in.EvmQueryChallenges {
+			if ch != nil {
+				chCopy := *ch
+				invCopy.EvmQueryChallenges[i] = &chCopy
+			}
+		}
+	}
+	return &invCopy
+}
+
 // Legacy function that is all-inclusive (creates and updates)
 func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.MsgUniversalUpdateCollection) (*types.MsgUniversalUpdateCollectionResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
@@ -304,14 +338,20 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 		return nil, errorsmod.Wrapf(ErrCollectionIsArchived, "collection ID %s is currently archived (read-only)", msg.CollectionId.String())
 	}
 
+	// Invariants are set once at creation and cannot be modified afterward.
+	if !msg.CollectionId.Equal(sdkmath.NewUint(NewCollectionId)) && msg.Invariants != nil {
+		return nil, errorsmod.Wrap(ErrInvariantsImmutable, "invariants cannot be modified after collection creation")
+	}
+
 	// Capture existing approvals before any changes for change detection
 	existingCollectionApprovals := make([]*types.CollectionApproval, len(collection.CollectionApprovals))
 	copy(existingCollectionApprovals, collection.CollectionApprovals)
 
 	if msg.UpdateCollectionApprovals {
-		// Create a temporary collection with invariants from the message for validation
-		// This ensures invariants are checked even if they haven't been set on the collection yet
+		// Create a temporary collection with a deep-copied invariants struct for validation
+		// so collection.Invariants is never aliased or mutated in place.
 		tempCollection := *collection
+		tempCollection.Invariants = cloneCollectionInvariants(collection.Invariants)
 		if msg.Invariants != nil {
 			if tempCollection.Invariants == nil {
 				tempCollection.Invariants = &types.CollectionInvariants{}
@@ -319,6 +359,7 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 			tempCollection.Invariants.NoCustomOwnershipTimes = msg.Invariants.NoCustomOwnershipTimes
 			tempCollection.Invariants.MaxSupplyPerId = msg.Invariants.MaxSupplyPerId
 			tempCollection.Invariants.NoForcefulPostMintTransfers = msg.Invariants.NoForcefulPostMintTransfers
+			tempCollection.Invariants.DisablePoolCreation = msg.Invariants.DisablePoolCreation
 			tempCollection.Invariants.EvmQueryChallenges = msg.Invariants.EvmQueryChallenges
 			// Note: CosmosCoinBackedPath requires address generation, so we skip it here
 			// It will be validated separately in validateCollectionBeforeStore
