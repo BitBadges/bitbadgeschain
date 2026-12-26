@@ -157,6 +157,9 @@ func (suite *TestSuite) TestLeafSignature() {
 	rootHashI := sha256.Sum256(append(levelTwoHashes[0], levelTwoHashes[1]...))
 	rootHash := rootHashI[:]
 
+	privHex, ethAddr, err := generateTestETHPrivateKey()
+	suite.Require().NoError(err)
+
 	collectionsToCreate := GetCollectionsToCreate()
 	collectionsToCreate[0].CollectionApprovals = append([]*types.CollectionApproval{}, &types.CollectionApproval{
 
@@ -178,7 +181,8 @@ func (suite *TestSuite) TestLeafSignature() {
 					Root:                hex.EncodeToString(rootHash),
 					ExpectedProofLength: sdkmath.NewUint(2),
 					MaxUsesPerLeaf:      sdkmath.NewUint(1),
-					LeafSigner:          "0xa612B14Ff99DAe9FBC9613bF4553781086c5F887",
+					LeafSigner:          ethAddr,
+					LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1,
 				},
 			},
 
@@ -235,7 +239,20 @@ func (suite *TestSuite) TestLeafSignature() {
 	err = TransferTokens(suite, wctx, transfers)
 	suite.Require().Error(err, "Error transferring token: %s")
 
-	transfers.Transfers[0].MerkleProofs[0].LeafSignature = "0x53277c915e10b01e32878284293809e171976a8e987f211c3d106a2afccdd85072cfab0f12188ff653f8638d73c0e9b18c8e9892b6aa484799f4076002a66cb71b"
+	leafMsg := types.MerkleLeafSignatureMessage(
+		suite.ctx.ChainID(),
+		aliceLeaf,
+		alice,
+		"1",
+		"",
+		"collection",
+		"asadsdas",
+		"",
+	)
+	leafSig, err := signEIP191Hex(privHex, leafMsg)
+	suite.Require().NoError(err)
+
+	transfers.Transfers[0].MerkleProofs[0].LeafSignature = leafSig
 	err = TransferTokens(suite, wctx, transfers)
 	suite.Require().Nil(err, "Error transferring token: %s")
 }

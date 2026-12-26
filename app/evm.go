@@ -27,6 +27,7 @@ import (
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
 
 	appparams "github.com/bitbadges/bitbadgeschain/app/params"
+	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
 	gammprecompile "github.com/bitbadges/bitbadgeschain/x/gamm/precompile"
 	sendmanagerprecompile "github.com/bitbadges/bitbadgeschain/x/sendmanager/precompile"
 	tokenizationprecompile "github.com/bitbadges/bitbadgeschain/x/tokenization/precompile"
@@ -161,6 +162,11 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 		// This is a diagnostic aid, not a hard requirement
 	}
 
+	precompileBankKeeper := evmcompat.WrapPrecompileBankKeeper(
+		app.PreciseBankKeeper,
+		app.AccountKeeper.GetModulePermissions(),
+	)
+
 	// Create EVM keeper first with pointer to ERC20 keeper (ERC20 keeper not yet initialized)
 	// This follows the EVMD pattern: we pass &app.ERC20Keeper even though it's not initialized yet
 	// The EVM keeper will hold a reference to the ERC20 keeper, which will be initialized below
@@ -184,7 +190,7 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 		precompiletypes.DefaultStaticPrecompiles(
 			*app.StakingKeeper,
 			app.DistrKeeper,
-			app.PreciseBankKeeper,
+			precompileBankKeeper,
 			&app.ERC20Keeper,
 			app.TransferKeeper,
 			app.IBCKeeper.ChannelKeeper,
@@ -249,18 +255,23 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 // registerCustomPrecompiles registers all custom BitBadges precompiles
 // This ensures all custom precompiles are registered and prevents address collisions
 func (app *App) registerCustomPrecompiles() {
+	precompileBankKeeper := evmcompat.WrapPrecompileBankKeeper(
+		app.PreciseBankKeeper,
+		app.AccountKeeper.GetModulePermissions(),
+	)
+
 	// Register tokenization precompile
-	tokenizationPrecompile := tokenizationprecompile.NewPrecompile(app.TokenizationKeeper, app.PreciseBankKeeper)
+	tokenizationPrecompile := tokenizationprecompile.NewPrecompile(app.TokenizationKeeper, precompileBankKeeper)
 	tokenizationPrecompileAddr := common.HexToAddress(tokenizationprecompile.TokenizationPrecompileAddress)
 	app.EVMKeeper.RegisterStaticPrecompile(tokenizationPrecompileAddr, tokenizationPrecompile)
 
 	// Register gamm precompile
-	gammPrecompile := gammprecompile.NewPrecompile(app.GammKeeper, app.PreciseBankKeeper)
+	gammPrecompile := gammprecompile.NewPrecompile(app.GammKeeper, precompileBankKeeper)
 	gammPrecompileAddr := common.HexToAddress(gammprecompile.GammPrecompileAddress)
 	app.EVMKeeper.RegisterStaticPrecompile(gammPrecompileAddr, gammPrecompile)
 
 	// Register sendmanager precompile
-	sendManagerPrecompile := sendmanagerprecompile.NewPrecompile(app.SendmanagerKeeper, app.PreciseBankKeeper)
+	sendManagerPrecompile := sendmanagerprecompile.NewPrecompile(app.SendmanagerKeeper, precompileBankKeeper)
 	sendManagerPrecompileAddr := common.HexToAddress(sendmanagerprecompile.SendManagerPrecompileAddress)
 	app.EVMKeeper.RegisterStaticPrecompile(sendManagerPrecompileAddr, sendManagerPrecompile)
 

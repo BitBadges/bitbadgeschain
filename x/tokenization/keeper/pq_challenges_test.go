@@ -773,7 +773,7 @@ func (suite *TestSuite) TestCompareApprovalCriteria_DetectsAlgorithmChangesAndBu
 						MaxUsesPerLeaf:      sdkmath.NewUint(1),
 						ChallengeTrackerId:  "m-1",
 						LeafSigner:          ethAddr,
-						LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED,
+						LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1,
 					},
 				},
 			},
@@ -806,7 +806,7 @@ func (suite *TestSuite) TestCompareApprovalCriteria_DetectsAlgorithmChangesAndBu
 	suite.Require().NoError(err)
 	suite.Require().Equal(sdkmath.NewUint(1), col.CollectionApprovals[0].Version, "ETHSignatureChallenge.Algorithm change must bump approval version")
 
-	// Flip only MerkleChallenge.LeafSignerAlgorithm from UNSPECIFIED -> ETH_SECP256K1 -> version must bump to 2.
+	// Flip MerkleChallenge.LeafSignerAlgorithm from ETH_SECP256K1 -> ML_DSA_65 -> version must bump to 2.
 	updatedApproval2 := *col.CollectionApprovals[0]
 	updatedCriteria2 := *col.CollectionApprovals[0].ApprovalCriteria
 	updatedCriteria2.MerkleChallenges = []*types.MerkleChallenge{
@@ -815,8 +815,8 @@ func (suite *TestSuite) TestCompareApprovalCriteria_DetectsAlgorithmChangesAndBu
 			ExpectedProofLength: sdkmath.NewUint(2),
 			MaxUsesPerLeaf:      sdkmath.NewUint(1),
 			ChallengeTrackerId:  "m-1",
-			LeafSigner:          ethAddr,
-			LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1,
+			LeafSigner:          mldsaPubHex,
+			LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65,
 		},
 	}
 	updatedApproval2.ApprovalCriteria = &updatedCriteria2

@@ -239,8 +239,9 @@ func (k Keeper) DeductAndGetUserApprovals(
 
 			// Predetermined balances cannot split across approvals.
 			// Fixes existing bug + required for amount scaling correctness.
-			if approvalCriteria.PredeterminedBalances != nil &&
-				!types.PredeterminedBalancesIsBasicallyNil(approvalCriteria.PredeterminedBalances) {
+			hasPredeterminedBalances := approvalCriteria.PredeterminedBalances != nil &&
+				!types.PredeterminedBalancesIsBasicallyNil(approvalCriteria.PredeterminedBalances)
+			if hasPredeterminedBalances {
 				if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, originalTransferBalances, false) {
 					addPotentialError(isExplicitlyPrioritized, idx,
 						"predetermined balances require the full transfer to match this approval (no splitting)")
@@ -423,6 +424,14 @@ func (k Keeper) DeductAndGetUserApprovals(
 			transferBalancesToCheck = types.FilterZeroBalances(transferBalancesToCheck)
 			if len(transferBalancesToCheck) == 0 {
 				addPotentialError(isExplicitlyPrioritized, idx, "no balances found for approval")
+				rollbackOnFailure()
+				continue
+			}
+
+			// Re-verify predetermined balances cannot split after ApprovalAmounts truncation.
+			if hasPredeterminedBalances && !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, originalTransferBalances, false) {
+				addPotentialError(isExplicitlyPrioritized, idx,
+					"predetermined balances require the full transfer to match this approval (no splitting)")
 				rollbackOnFailure()
 				continue
 			}

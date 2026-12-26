@@ -144,22 +144,39 @@ func (k Keeper) ExecuteEVMQueryWithCaller(ctx sdk.Context, callerAddress string,
 		response *evmtypes.MsgEthereumTxResponse
 		err      error
 	)
-	if realKeeper, ok := k.evmKeeper.(*evmkeeper.Keeper); ok {
-		response, err = executeStaticEVMCall(evmCtx, realKeeper, callerAddr, contractAddr, calldata, gasLimit)
-	} else {
+	// Always bill the parent gas meter for the EVM query's work, even if the
+	// isolated meter runs out of gas or overflows.
+	defer func() {
+		chargeEVMQueryGas(ctx, response, err, evmCtx.GasMeter().GasConsumed(), gasLimit)
+	}()
+
+	response, err = func() (res *evmtypes.MsgEthereumTxResponse, callErr error) {
+		defer func() {
+			if r := recover(); r != nil {
+				switch rType := r.(type) {
+				case storetypes.ErrorOutOfGas:
+					res = nil
+					callErr = fmt.Errorf("EVM query out of gas: %v", rType.Descriptor)
+				case storetypes.ErrorGasOverflow:
+					res = nil
+					callErr = fmt.Errorf("EVM query gas overflow: %v", rType.Descriptor)
+				default:
+					panic(r)
+				}
+			}
+		}()
+
+		if realKeeper, ok := k.evmKeeper.(*evmkeeper.Keeper); ok {
+			return executeStaticEVMCall(evmCtx, realKeeper, callerAddr, contractAddr, calldata, gasLimit)
+		}
 		// Mock keeper path in unit tests: keep any account setup inside the rolled-back context.
 		callerAccAddr := sdk.AccAddress(callerAddr.Bytes())
 		if k.accountKeeper != nil && k.accountKeeper.GetAccount(evmCtx, callerAccAddr) == nil {
 			acc := k.accountKeeper.NewAccountWithAddress(evmCtx, callerAccAddr)
 			k.accountKeeper.SetAccount(evmCtx, acc)
 		}
-		response, err = k.evmKeeper.CallEVMWithData(evmCtx, nil, callerAddr, &contractAddr, calldata, false, false, gasCap)
-	}
-
-	// Charge for the EVM work BEFORE deciding whether the query succeeded.
-	// The EVM ran on evmCtx's isolated meter, so we bill the measured (or limit)
-	// gas directly onto the caller's outer gas meter.
-	chargeEVMQueryGas(ctx, response, err, gasLimit)
+		return k.evmKeeper.CallEVMWithData(evmCtx, nil, callerAddr, &contractAddr, calldata, false, false, gasCap)
+	}()
 
 	if err != nil {
 		return nil, fmt.Errorf("EVM call failed: %w", err)
@@ -270,13 +287,18 @@ func executeStaticEVMCall(
 //     the declared limit is charged instead. That value comes from the
 //     collection's own stored configuration, so every node computes the same
 //     number.
-func chargeEVMQueryGas(ctx sdk.Context, response *evmtypes.MsgEthereumTxResponse, callErr error, gasLimit uint64) {
-	if response != nil && response.GasUsed > 0 {
-		ctx.GasMeter().ConsumeGas(response.GasUsed, "evm_query_challenge")
-		return
-	}
-	if callErr == nil && response != nil && response.VmError == "" {
-		// A successful call that genuinely measured no gas: nothing to charge.
+func chargeEVMQueryGas(ctx sdk.Context, response *evmtypes.MsgEthereumTxResponse, callErr error, kvGasUsed uint64, gasLimit uint64) {
+	if response != nil && (response.GasUsed > 0 || (callErr == nil && response.VmError == "")) {
+		toCharge := response.GasUsed
+		if kvGasUsed > toCharge {
+			toCharge = kvGasUsed
+		}
+		if toCharge > gasLimit {
+			toCharge = gasLimit
+		}
+		if toCharge > 0 {
+			ctx.GasMeter().ConsumeGas(toCharge, "evm_query_challenge")
+		}
 		return
 	}
 	ctx.GasMeter().ConsumeGas(gasLimit, "evm_query_challenge_failed")
