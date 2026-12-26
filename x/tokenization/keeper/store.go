@@ -471,27 +471,24 @@ func (k Keeper) GetChallengeTrackerFromStore(ctx sdk.Context, collectionId sdkma
 	return curr, nil
 }
 
-func (k Keeper) GetChallengeTrackersFromStore(ctx sdk.Context) (numUsed []sdkmath.Uint, ids []string) {
+func (k Keeper) GetChallengeTrackersFromStore(ctx sdk.Context) (numUsed []sdkmath.Uint, ids []string, err error) {
 	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(storeAdapter, []byte{})
 	iterator := storetypes.KVStorePrefixIterator(store, UsedClaimChallengeKey)
 	defer func() {
-		if err := iterator.Close(); err != nil {
-			k.Logger().Error("failed to close challenge tracker iterator", "error", err)
+		if closeErr := iterator.Close(); closeErr != nil {
+			k.Logger().Error("failed to close challenge tracker iterator", "error", closeErr)
 		}
 	}()
 	for ; iterator.Valid(); iterator.Next() {
-		curr, err := strconv.ParseUint(string((iterator.Value())), 10, 64)
-		if err != nil {
-			// Log error and continue processing - this is a data corruption issue
-			// We continue to avoid breaking the entire operation, but log for monitoring
-			k.logger.Error("failed to parse challenge tracker value", "value", string(iterator.Value()), "error", err)
-			continue
+		curr, parseErr := strconv.ParseUint(string(iterator.Value()), 10, 64)
+		if parseErr != nil {
+			return nil, nil, sdkerrors.Wrapf(parseErr, "failed to parse challenge tracker value %q for key %q", string(iterator.Value()), string(iterator.Key()[len(UsedClaimChallengeKey):]))
 		}
 		numUsed = append(numUsed, sdkmath.NewUint(curr))
-		ids = append(ids, string(iterator.Key()[1:]))
+		ids = append(ids, string(iterator.Key()[len(UsedClaimChallengeKey):]))
 	}
-	return
+	return numUsed, ids, nil
 }
 
 func (k Keeper) SetChallengeTrackerInStore(ctx sdk.Context, key string, numUsed sdkmath.Uint) error {
@@ -663,25 +660,24 @@ func (k Keeper) ResetApprovalVersion(ctx sdk.Context, collectionId sdkmath.Uint,
 	return sdkmath.NewUint(0)
 }
 
-func (k Keeper) GetApprovalTrackerVersionsFromStore(ctx sdk.Context) (versions []sdkmath.Uint, ids []string) {
+func (k Keeper) GetApprovalTrackerVersionsFromStore(ctx sdk.Context) (versions []sdkmath.Uint, ids []string, err error) {
 	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(storeAdapter, []byte{})
 	iterator := storetypes.KVStorePrefixIterator(store, ApprovalVersionKey)
 	defer func() {
-		if err := iterator.Close(); err != nil {
-			k.Logger().Error("failed to close approval version iterator", "error", err)
+		if closeErr := iterator.Close(); closeErr != nil {
+			k.Logger().Error("failed to close approval version iterator", "error", closeErr)
 		}
 	}()
 	for ; iterator.Valid(); iterator.Next() {
-		version, err := strconv.ParseUint(string(iterator.Value()), 10, 64)
-		if err != nil {
-			// Log error but continue processing - this is a data corruption issue
-			continue
+		version, parseErr := strconv.ParseUint(string(iterator.Value()), 10, 64)
+		if parseErr != nil {
+			return nil, nil, sdkerrors.Wrapf(parseErr, "failed to parse approval version value %q for key %q", string(iterator.Value()), string(iterator.Key()[len(ApprovalVersionKey):]))
 		}
 		versions = append(versions, sdkmath.NewUint(version))
-		ids = append(ids, string(iterator.Key()[1:]))
+		ids = append(ids, string(iterator.Key()[len(ApprovalVersionKey):]))
 	}
-	return
+	return versions, ids, nil
 }
 
 func (k Keeper) SetApprovalTrackerVersionInStore(ctx sdk.Context, key string, version sdkmath.Uint) {
@@ -962,24 +958,24 @@ func (k Keeper) GetETHSignatureTrackerFromStore(ctx sdk.Context, key string) (sd
 }
 
 // GetETHSignatureTrackersFromStore gets all ETH signature trackers from the store.
-func (k Keeper) GetETHSignatureTrackersFromStore(ctx sdk.Context) (numUsed []sdkmath.Uint, ids []string) {
+func (k Keeper) GetETHSignatureTrackersFromStore(ctx sdk.Context) (numUsed []sdkmath.Uint, ids []string, err error) {
 	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(storeAdapter, []byte{})
 	iterator := storetypes.KVStorePrefixIterator(store, ETHSignatureTrackerKey)
 	defer func() {
-		if err := iterator.Close(); err != nil {
-			k.Logger().Error("failed to close eth signature tracker iterator", "error", err)
+		if closeErr := iterator.Close(); closeErr != nil {
+			k.Logger().Error("failed to close eth signature tracker iterator", "error", closeErr)
 		}
 	}()
 	for ; iterator.Valid(); iterator.Next() {
-		tracker, err := sdkmath.ParseUint(string(iterator.Value()))
-		if err != nil {
-			continue
+		tracker, parseErr := sdkmath.ParseUint(string(iterator.Value()))
+		if parseErr != nil {
+			return nil, nil, sdkerrors.Wrapf(parseErr, "failed to parse eth signature tracker value %q for key %q", string(iterator.Value()), string(iterator.Key()[len(ETHSignatureTrackerKey):]))
 		}
 		numUsed = append(numUsed, tracker)
 		ids = append(ids, string(iterator.Key()[len(ETHSignatureTrackerKey):]))
 	}
-	return
+	return numUsed, ids, nil
 }
 
 // IncrementETHSignatureTrackerInStore increments the usage count for an ETH signature tracker.

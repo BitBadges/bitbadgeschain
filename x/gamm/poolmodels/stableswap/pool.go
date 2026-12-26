@@ -268,6 +268,14 @@ func (p *Pool) SwapOutAmtGivenIn(ctx sdk.Context, tokenIn sdk.Coins, tokenOutDen
 		return sdk.Coin{}, err
 	}
 
+	postSwapLiquidity, hasNeg := p.PoolLiquidity.Add(tokenIn...).SafeSub(tokenOut)
+	if hasNeg {
+		return sdk.Coin{}, types.ErrHitMinScaledAssets
+	}
+	if err = validatePoolLiquidity(postSwapLiquidity, p.ScalingFactors); err != nil {
+		return sdk.Coin{}, err
+	}
+
 	p.updatePoolLiquidityForSwap(tokenIn, sdk.NewCoins(tokenOut))
 
 	return tokenOut, nil
@@ -301,7 +309,11 @@ func (p *Pool) SwapInAmtGivenOut(ctx sdk.Context, tokenOut sdk.Coins, tokenInDen
 		return sdk.Coin{}, err
 	}
 
-	if err = validatePoolLiquidity(p.PoolLiquidity.Add(tokenIn), p.ScalingFactors); err != nil {
+	postSwapLiquidity, hasNeg := p.PoolLiquidity.Add(tokenIn).SafeSub(tokenOut...)
+	if hasNeg {
+		return sdk.Coin{}, types.ErrHitMinScaledAssets
+	}
+	if err = validatePoolLiquidity(postSwapLiquidity, p.ScalingFactors); err != nil {
 		return sdk.Coin{}, err
 	}
 
@@ -367,6 +379,10 @@ func (p *Pool) JoinPool(ctx sdk.Context, tokensIn sdk.Coins, spreadFactor osmoma
 func (p *Pool) JoinPoolNoSwap(ctx sdk.Context, tokensIn sdk.Coins, spreadFactor osmomath.Dec) (osmomath.Int, error) {
 	newShares, tokensJoined, err := p.CalcJoinPoolNoSwapShares(ctx, tokensIn, spreadFactor)
 	if err != nil {
+		return osmomath.Int{}, err
+	}
+
+	if err = validatePoolLiquidity(p.PoolLiquidity.Add(tokensJoined...), p.ScalingFactors); err != nil {
 		return osmomath.Int{}, err
 	}
 

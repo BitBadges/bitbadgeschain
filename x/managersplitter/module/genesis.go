@@ -1,8 +1,8 @@
 package managersplitter
 
 import (
-	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkmath "cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/bitbadges/bitbadgeschain/x/managersplitter/keeper"
 	"github.com/bitbadges/bitbadgeschain/x/managersplitter/types"
@@ -14,7 +14,7 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 	// For now, params are empty, so we skip setting them
 
 	// Set next manager splitter ID if defined; default to 1
-	if genState.NextManagerSplitterId.Equal(sdkmath.NewUint(0)) {
+	if genState.NextManagerSplitterId.IsNil() || genState.NextManagerSplitterId.IsZero() {
 		genState.NextManagerSplitterId = sdkmath.NewUint(1)
 	}
 	k.SetNextManagerSplitterId(ctx, genState.NextManagerSplitterId)
@@ -35,4 +35,3 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 	genesis.ManagerSplitters = k.GetAllManagerSplittersFromStore(ctx)
 	return genesis
 }
-

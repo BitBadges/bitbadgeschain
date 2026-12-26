@@ -407,8 +407,8 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 			},
 		},
 		tokensIn:     sdk.NewCoins(sdk.NewInt64Coin(appparams.BaseCoinUnit, 500_000)),
-		expectShares: osmomath.NewIntFromUint64(6_504_099_261_800_144_638),
-		expectPanic:  true,
+		expectShares: osmomath.ZeroInt(),
+		expErr:       types.ErrInvalidMathApprox,
 	},
 	{
 		name:         "tokenIn asset does not exist in pool",

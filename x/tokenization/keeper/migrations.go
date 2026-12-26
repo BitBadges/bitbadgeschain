@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	sdkmath "cosmossdk.io/math"
@@ -608,19 +609,32 @@ func migrateV35ReservedProtocolAddressKeys(ctx sdk.Context, store storetypes.KVS
 // so any micro-change to on-chain standard verification predicates is reflected across
 // all existing collections with zero per-upgrade boilerplate.
 func (k Keeper) BackfillVerifiedStandards(ctx sdk.Context) (int, error) {
-	collections := k.GetCollectionsFromStore(ctx)
+	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
+	store := prefix.NewStore(storeAdapter, []byte{})
 	count := 0
-	for _, collection := range collections {
-		if collection == nil {
-			continue
+	err := storewalk.Prefix(ctx, store, CollectionKey, func(key, value []byte) error {
+		var collection newtypes.TokenCollection
+		if err := k.cdc.Unmarshal(value, &collection); err != nil {
+			return fmt.Errorf("unmarshal collection key %x: %w", key, err)
 		}
-		collection.VerifiedStandards = newtypes.VerifyAllStandards(collection)
-		if err := k.SetCollectionInStore(ctx, collection, true); err != nil {
-			return count, fmt.Errorf("collection %s: %w", collection.CollectionId.String(), err)
+		computed := newtypes.VerifyAllStandards(&collection)
+		if !slices.Equal(collection.VerifiedStandards, computed) {
+			collection.VerifiedStandards = computed
+			for _, verifier := range k.customCollectionVerifiers {
+				if err := verifier.VerifyCollection(ctx, &collection); err != nil {
+					return fmt.Errorf("collection %s: %s: %w", collection.CollectionId.String(), verifier.Name(), err)
+				}
+			}
+			bz, err := k.cdc.Marshal(&collection)
+			if err != nil {
+				return fmt.Errorf("collection %s: marshal: %w", collection.CollectionId.String(), err)
+			}
+			store.Set(key, bz)
 		}
 		count++
-	}
-	return count, nil
+		return nil
+	})
+	return count, err
 }
 
 // MigrateVerifiedStandards is an alias for BackfillVerifiedStandards for explicit

@@ -417,6 +417,9 @@ func (p Pool) CalcOutAmtGivenIn(
 	tokenAmountInAfterFee := tokenIn.Amount.ToLegacyDec().MulMut(oneDec.Sub(spreadFactor))
 	poolTokenInBalance := poolAssetIn.Token.Amount.ToLegacyDec()
 	poolPostSwapInBalance := tokenAmountInAfterFee.AddMut(poolTokenInBalance)
+	if !poolPostSwapInBalance.IsPositive() || !poolTokenInBalance.Quo(poolPostSwapInBalance).IsPositive() {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token in amount exceeds pool precision")
+	}
 
 	// Fixed gas consumption per swap before expensive constant-function math to prevent DoS
 	if ctx.GasMeter() != nil {
@@ -582,8 +585,13 @@ func (p *Pool) calcSingleAssetJoin(tokenIn sdk.Coin, spreadFactor osmomath.Dec, 
 		return osmomath.ZeroInt(), errors.New("pool misconfigured, total weight = 0")
 	}
 	normalizedWeight := tokenInPoolAsset.Weight.ToLegacyDec().Quo(totalWeight.ToLegacyDec())
+	tokenBalanceIn := tokenInPoolAsset.Token.Amount.ToLegacyDec()
+	tokenAmountInAfterFee := tokenIn.Amount.ToLegacyDec().Mul(feeRatio(normalizedWeight, spreadFactor))
+	if !tokenBalanceIn.IsPositive() || tokenBalanceIn.Add(tokenAmountInAfterFee).Quo(tokenBalanceIn).GTE(osmomath.NewDec(2)) {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "single-asset join amount %s exceeds pool balance bound for %s", tokenIn.Amount, tokenIn.Denom)
+	}
 	return calcPoolSharesOutGivenSingleAssetIn(
-		tokenInPoolAsset.Token.Amount.ToLegacyDec(),
+		tokenBalanceIn,
 		normalizedWeight,
 		totalShares.ToLegacyDec(),
 		tokenIn.Amount.ToLegacyDec(),

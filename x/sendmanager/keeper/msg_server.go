@@ -41,6 +41,11 @@ func (k msgServer) SendWithAliasRouting(goCtx context.Context, msg *types.MsgSen
 	}
 
 	coins := msg.Amount
+	for _, coin := range coins {
+		if coin.Amount.IsNil() {
+			return nil, sdkerrors.Wrapf(errortypes.ErrInvalidCoins, "invalid coins: nil amount for denom %s", coin.Denom)
+		}
+	}
 	if err := coins.Validate(); err != nil {
 		return nil, sdkerrors.Wrapf(errortypes.ErrInvalidCoins, "invalid coins: %s", err)
 	}

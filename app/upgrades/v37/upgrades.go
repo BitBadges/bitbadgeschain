@@ -23,15 +23,12 @@ type Keepers struct {
 
 // CustomUpgradeHandlerLogic runs the chain-specific v37 upgrade logic.
 // Separated from CreateUpgradeHandler so it can be exercised directly in tests.
+// VerifiedStandards maintenance runs once post-migration via
+// upgrades.WrapUpgradeHandlerWithStandardMaintenance (registered in app/upgrades.go).
 func CustomUpgradeHandlerLogic(ctx context.Context, k Keepers) error {
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	if err := EnsureMLDSA65AuthParams(sdkCtx, k.Account); err != nil {
 		return fmt.Errorf("v37: ensure ML-DSA-65 auth params: %w", err)
-	}
-	if k.Tokenization != nil {
-		if _, err := k.Tokenization.MigrateVerifiedStandards(sdkCtx); err != nil {
-			return fmt.Errorf("v37: backfill verified standards: %w", err)
-		}
 	}
 	return nil
 }

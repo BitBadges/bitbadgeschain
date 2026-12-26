@@ -352,6 +352,10 @@ func (q Querier) EstimateTradeBasedOnPriceImpact(
 		return nil, status.Error(codes.InvalidArgument, "invalid from coin denom")
 	}
 
+	if req.FromCoin.Amount.IsNil() || !req.FromCoin.Amount.IsPositive() {
+		return nil, status.Error(codes.InvalidArgument, "invalid from coin amount")
+	}
+
 	if req.ToCoinDenom == "" {
 		return nil, status.Error(codes.InvalidArgument, "invalid to coin denom")
 	}
@@ -371,13 +375,20 @@ func (q Querier) EstimateTradeBasedOnPriceImpact(
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
+	if req.MaxPriceImpact.IsNil() {
+		return nil, status.Error(codes.InvalidArgument, "invalid max price impact")
+	}
+	if !req.ExternalPrice.IsNil() && req.ExternalPrice.IsNegative() {
+		return nil, status.Error(codes.InvalidArgument, "invalid external price")
+	}
+
 	// Convert to normal Dec
 	spotPrice := spotPriceBigDec.Dec()
 
 	// If ExternalPrice is specified we need to adjust the maxPriceImpact based on the deviation between spot and
 	// external price.
 	adjustedMaxPriceImpact := req.MaxPriceImpact
-	if !req.ExternalPrice.IsZero() {
+	if !req.ExternalPrice.IsNil() && !req.ExternalPrice.IsZero() {
 		priceDeviation := spotPrice.Sub(req.ExternalPrice).Quo(req.ExternalPrice)
 		adjustedMaxPriceImpact = adjustedMaxPriceImpact.Sub(priceDeviation)
 

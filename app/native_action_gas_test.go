@@ -163,3 +163,53 @@ func TestCustomPrecompileFailuresBillNativeWork(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeActionPanicRecoveryAndOutOfGasSemantics(t *testing.T) {
+	t.Run("non-OOG panic converts to revert, bills gas, and rolls back state", func(t *testing.T) {
+		app := Setup(false)
+		ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+		evm, db := nativeGasEVM(app, ctx)
+		addr := common.HexToAddress("0x1005")
+		probe := nativeGasProbe{Precompile: cmn.Precompile{ContractAddress: addr}, action: func(ctx sdk.Context) ([]byte, error) {
+			ctx.KVStore(app.GetKey(tokenizationtypes.StoreKey)).Set([]byte("panic-probe"), []byte("written"))
+			ctx.GasMeter().ConsumeGas(500_000, "native work before panic")
+			panic("unexpected nil dereference")
+		}}
+		evm.SetPrecompiles(vm.PrecompiledContracts{addr: probe})
+
+		var (
+			ret       []byte
+			remaining uint64
+			err       error
+		)
+		require.NotPanics(t, func() {
+			ret, remaining, err = evm.Call(common.HexToAddress("0x1234"), addr, nil, 2_000_000, uint256.NewInt(0))
+		})
+		require.ErrorIs(t, err, vm.ErrExecutionReverted)
+		reason, unpackErr := abi.UnpackRevert(ret)
+		require.NoError(t, unpackErr)
+		require.Contains(t, reason, "precompile execution failed")
+		require.Equal(t, uint64(1_490_000), remaining, "static and consumed native gas must be charged")
+
+		cacheCtx, cacheErr := db.GetCacheContext()
+		require.NoError(t, cacheErr)
+		require.Nil(t, cacheCtx.KVStore(app.GetKey(tokenizationtypes.StoreKey)).Get([]byte("panic-probe")))
+	})
+
+	t.Run("ErrorGasOverflow maps to vm.ErrOutOfGas", func(t *testing.T) {
+		app := Setup(false)
+		ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+		evm, _ := nativeGasEVM(app, ctx)
+		addr := common.HexToAddress("0x1006")
+		probe := nativeGasProbe{Precompile: cmn.Precompile{ContractAddress: addr}, action: func(ctx sdk.Context) ([]byte, error) {
+			panic(storetypes.ErrorGasOverflow{Descriptor: "gas overflow"})
+		}}
+		evm.SetPrecompiles(vm.PrecompiledContracts{addr: probe})
+
+		var err error
+		require.NotPanics(t, func() {
+			_, _, err = evm.Call(common.HexToAddress("0x1234"), addr, nil, 2_000_000, uint256.NewInt(0))
+		})
+		require.ErrorIs(t, err, vm.ErrOutOfGas)
+	})
+}

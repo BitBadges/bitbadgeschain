@@ -896,8 +896,8 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactBalancerPool(
 	// This process continues until 'lowAmount' is greater than 'highAmount', at which
 	// point the optimal amount respecting the max price impact will have been found.
 	for lowAmount.LTE(highAmount) {
-		// Calculate currFromCoin as the new middle amount to try trade.
-		midAmount := lowAmount.Add(highAmount).Quo(osmomath.NewInt(2))
+		// Calculate currFromCoin as the new middle amount to try trade without overflowing 256-bit Int.
+		midAmount := lowAmount.Add(highAmount.Sub(lowAmount).Quo(osmomath.NewInt(2)))
 		currFromCoin = sdk.NewCoin(req.FromCoin.Denom, midAmount)
 
 		tokenOut, err := swapModule.CalcOutAmtGivenIn(
@@ -1015,8 +1015,8 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 	// This process continues until 'lowAmount' is greater than 'highAmount', at which
 	// point the optimal amount respecting the max price impact will have been found.
 	for lowAmount.LTE(highAmount) {
-		// Calculate currFromCoin as the new middle amount to try trade.
-		midAmount := lowAmount.Add(highAmount).Quo(osmomath.NewInt(2))
+		// Calculate currFromCoin as the new middle amount to try trade without overflowing 256-bit Int.
+		midAmount := lowAmount.Add(highAmount.Sub(lowAmount).Quo(osmomath.NewInt(2)))
 		currFromCoin = sdk.NewCoin(req.FromCoin.Denom, midAmount)
 
 		err = osmoutils.ApplyFuncIfNoError(ctx, func(ctx sdk.Context) error {
@@ -1128,8 +1128,8 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactConcentratedLiquidity(
 	// This process continues until 'lowAmount' is greater than 'highAmount', at which
 	// point the optimal amount respecting the max price impact will have been found.
 	for lowAmount.LTE(highAmount) {
-		// Calculate currFromCoin as the new middle amount to try trade.
-		midAmount := lowAmount.Add(highAmount).Quo(osmomath.NewInt(2))
+		// Calculate currFromCoin as the new middle amount to try trade without overflowing 256-bit Int.
+		midAmount := lowAmount.Add(highAmount.Sub(lowAmount).Quo(osmomath.NewInt(2)))
 		currFromCoin = sdk.NewCoin(req.FromCoin.Denom, midAmount)
 
 		tokenOut, err := swapModule.CalcOutAmtGivenIn(ctx, poolI, currFromCoin, req.ToCoinDenom, types.ZeroDec)

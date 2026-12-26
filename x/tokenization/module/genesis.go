@@ -13,16 +13,19 @@ import (
 
 // InitGenesis initializes the module's state from a provided genesis state.
 func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) {
-	// Set if defined; default 0
+	// Set if defined; default 1
 	if genState.NextCollectionId.IsNil() || genState.NextCollectionId.IsZero() {
 		genState.NextCollectionId = sdkmath.NewUint(1)
 	}
-	k.SetNextCollectionId(ctx, genState.NextCollectionId)
-
-	// Set next dynamic store ID if defined; default 0
+	// Set next dynamic store ID if defined; default 1
 	if genState.NextDynamicStoreId.IsNil() || genState.NextDynamicStoreId.IsZero() {
 		genState.NextDynamicStoreId = sdkmath.NewUint(1)
 	}
+	if err := genState.Validate(); err != nil {
+		panic(fmt.Errorf("invalid tokenization genesis state: %w", err))
+	}
+
+	k.SetNextCollectionId(ctx, genState.NextCollectionId)
 	k.SetNextDynamicStoreId(ctx, genState.NextDynamicStoreId)
 
 	// Set params
@@ -165,12 +168,18 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 		genesis.BalanceStoreKeys = append(genesis.BalanceStoreKeys, keeper.ConstructBalanceKey(address, balanceIds[i]))
 	}
 
-	challengeTrackers, challengeTrackerStoreKeys := k.GetChallengeTrackersFromStore(ctx)
+	challengeTrackers, challengeTrackerStoreKeys, err := k.GetChallengeTrackersFromStore(ctx)
+	if err != nil {
+		panic(fmt.Errorf("failed to export challenge trackers: %w", err))
+	}
 	genesis.ChallengeTrackers = challengeTrackers
 	genesis.ChallengeTrackerStoreKeys = challengeTrackerStoreKeys
 	genesis.AddressLists = k.GetAddressListsFromStore(ctx)
 	genesis.ApprovalTrackers, genesis.ApprovalTrackerStoreKeys = k.GetApprovalTrackersFromStore(ctx)
-	genesis.ApprovalTrackerVersions, genesis.ApprovalTrackerVersionsStoreKeys = k.GetApprovalTrackerVersionsFromStore(ctx)
+	genesis.ApprovalTrackerVersions, genesis.ApprovalTrackerVersionsStoreKeys, err = k.GetApprovalTrackerVersionsFromStore(ctx)
+	if err != nil {
+		panic(fmt.Errorf("failed to export approval tracker versions: %w", err))
+	}
 
 	// Export dynamic stores
 	genesis.DynamicStores = k.GetDynamicStoresFromStore(ctx)
@@ -179,7 +188,10 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 	genesis.DynamicStoreValues = k.GetAllDynamicStoreValuesFromStore(ctx)
 
 	// Export ETH signature trackers
-	genesis.EthSignatureTrackers, genesis.EthSignatureTrackerStoreKeys = k.GetETHSignatureTrackersFromStore(ctx)
+	genesis.EthSignatureTrackers, genesis.EthSignatureTrackerStoreKeys, err = k.GetETHSignatureTrackersFromStore(ctx)
+	if err != nil {
+		panic(fmt.Errorf("failed to export eth signature trackers: %w", err))
+	}
 
 	// Export voting trackers
 	genesis.VotingTrackers, genesis.VotingTrackerStoreKeys = k.GetVotesFromStore(ctx)

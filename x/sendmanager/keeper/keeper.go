@@ -150,6 +150,9 @@ func (k Keeper) SendCoinWithAliasRouting(
 	if coin.Denom == "" {
 		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
 	}
+	if coin.Amount.IsNil() {
+		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be nil: %s", coin.Denom)
+	}
 	if err := coin.Validate(); err != nil {
 		return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
 	}
@@ -211,6 +214,9 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
 		}
+		if coin.Amount.IsNil() {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be nil: %s", coin.Denom)
+		}
 		if err := coin.Validate(); err != nil {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
 		}
@@ -257,6 +263,9 @@ func (k Keeper) SpendFromCommunityPoolWithAliasRouting(
 	for _, coin := range coins {
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
+		}
+		if coin.Amount.IsNil() {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be nil: %s", coin.Denom)
 		}
 		if err := coin.Validate(); err != nil {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
@@ -340,6 +349,9 @@ func (k Keeper) SendCoinsFromModuleToAccountWithAliasRouting(
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
 		}
+		if coin.Amount.IsNil() {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be nil: %s", coin.Denom)
+		}
 		if err := coin.Validate(); err != nil {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)
 		}
@@ -382,6 +394,9 @@ func (k Keeper) SendCoinsFromAccountToModuleWithAliasRouting(
 	for _, coin := range coins {
 		if coin.Denom == "" {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin denom cannot be empty")
+		}
+		if coin.Amount.IsNil() {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount cannot be nil: %s", coin.Denom)
 		}
 		if err := coin.Validate(); err != nil {
 			return sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin: %s", err)

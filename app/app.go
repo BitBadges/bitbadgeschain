@@ -323,6 +323,10 @@ func New(
 	// Old governance proposals may reference badges.MsgUpdateParams (now tokenization module)
 	RegisterLegacyBadgesInterfaces(app.interfaceRegistry)
 
+	// Register legacy x/params proposal type for decode-only compatibility during
+	// genesis export and governance queries after x/params removal.
+	RegisterLegacyParamsInterfaces(app.interfaceRegistry)
+
 	// add to default baseapp options
 	// enable optimistic execution
 	baseAppOptions = append(baseAppOptions, baseapp.SetOptimisticExecution())

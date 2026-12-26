@@ -1,10 +1,12 @@
 package client_test
 
 import (
+	"math/big"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/third_party/apptesting"
+	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/client"
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -48,4 +50,70 @@ func TestTradingPairFeeQueryMatchesAliasExecutionExemption(t *testing.T) {
 	response, err := client.NewQuerier(&s.App.PoolManagerKeeper).TradingPairTakerFee(s.Ctx, types.TradingPairTakerFeeRequest{Denom_0: "badgeslp:1:alias", Denom_1: "ubadge"})
 	require.NoError(t, err)
 	require.True(t, response.TakerFee.IsZero())
+}
+
+func TestEstimateTradeBasedOnPriceImpactValidationAndOverflowSafety(t *testing.T) {
+	s := new(apptesting.KeeperTestHelper)
+	s.SetT(t)
+	s.Setup()
+	pool := s.PrepareBalancerPoolWithCoins(sdk.NewInt64Coin("uatom", 1_000_000), sdk.NewInt64Coin("uosmo", 1_000_000))
+	q := client.NewQuerier(&s.App.PoolManagerKeeper)
+
+	// Nil FromCoin.Amount must return InvalidArgument without panicking.
+	require.NotPanics(t, func() {
+		_, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.Coin{Denom: "uatom"},
+			ToCoinDenom:    "uosmo",
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	// Nil MaxPriceImpact must return InvalidArgument without panicking.
+	require.NotPanics(t, func() {
+		_, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:      pool,
+			FromCoin:    sdk.NewInt64Coin("uatom", 1000),
+			ToCoinDenom: "uosmo",
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	// Nil ExternalPrice is treated as unspecified and must not panic.
+	require.NotPanics(t, func() {
+		resp, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewInt64Coin("uatom", 1000),
+			ToCoinDenom:    "uosmo",
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+	})
+
+	// Negative ExternalPrice must return InvalidArgument.
+	require.NotPanics(t, func() {
+		_, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewInt64Coin("uatom", 1000),
+			ToCoinDenom:    "uosmo",
+			ExternalPrice:  osmomath.MustNewDecFromStr("-1"),
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	// Large 256-bit FromCoin.Amount must not overflow binary search midpoint calculation.
+	maxInt256 := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(1))
+	require.NotPanics(t, func() {
+		resp, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewCoin("uatom", osmomath.NewIntFromBigInt(maxInt256)),
+			ToCoinDenom:    "uosmo",
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+	})
 }

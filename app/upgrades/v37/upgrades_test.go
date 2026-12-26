@@ -11,9 +11,11 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
 	"github.com/bitbadges/bitbadgeschain/app"
+	"github.com/bitbadges/bitbadgeschain/app/upgrades"
 	v37 "github.com/bitbadges/bitbadgeschain/app/upgrades/v37"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 )
 
 func TestEnsureMLDSA65AuthParams(t *testing.T) {
@@ -117,11 +119,26 @@ func TestBackfillVerifiedStandards(t *testing.T) {
 	require.True(t, found)
 	require.Empty(t, pre1.VerifiedStandards)
 
-	// Run v37 upgrade logic.
+	// CustomUpgradeHandlerLogic alone does not run VerifiedStandards backfill so the
+	// registered upgrade handler wrapper performs the pass once post-migration.
 	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, v37.Keepers{
 		Account:      testApp.AccountKeeper,
 		Tokenization: testApp.TokenizationKeeper,
 	}))
+	stillPre1, found := testApp.TokenizationKeeper.GetCollectionFromStore(ctx, sdkmath.NewUint(1))
+	require.True(t, found)
+	require.Empty(t, stillPre1.VerifiedStandards)
+
+	// Run wrapped v37 upgrade handler as registered via app.registerUpgradeHandler.
+	wrapped := upgrades.WrapUpgradeHandlerWithStandardMaintenance(
+		v37.CreateUpgradeHandler(testApp.ModuleManager, testApp.Configurator(), v37.Keepers{
+			Account:      testApp.AccountKeeper,
+			Tokenization: testApp.TokenizationKeeper,
+		}),
+		testApp.TokenizationKeeper,
+	)
+	_, err := wrapped(ctx, upgradetypes.Plan{Name: v37.UpgradeName}, testApp.ModuleManager.GetVersionMap())
+	require.NoError(t, err)
 
 	post1, found := testApp.TokenizationKeeper.GetCollectionFromStore(ctx, sdkmath.NewUint(1))
 	require.True(t, found)
