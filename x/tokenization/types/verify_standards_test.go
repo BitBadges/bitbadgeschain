@@ -89,11 +89,25 @@ func fullFrozenPostMintPermissions() *types.CollectionPermissions {
 	}
 }
 
-func mustBech32BurnAddr(t *testing.T, bz []byte) string {
+func mustBech32WithHRP(t *testing.T, hrp string, bz []byte) string {
 	t.Helper()
-	addr, err := bech32.ConvertAndEncode("bb", bz)
+	addr, err := bech32.ConvertAndEncode(hrp, bz)
 	require.NoError(t, err)
 	return addr
+}
+
+func mustBech32BurnAddr(t *testing.T, bz []byte) string {
+	t.Helper()
+	return mustBech32WithHRP(t, "bb", bz)
+}
+
+func mustBech32Addr(t *testing.T, tag byte) string {
+	t.Helper()
+	bz := make([]byte, 20)
+	for i := range bz {
+		bz[i] = tag
+	}
+	return mustBech32WithHRP(t, "bb", bz)
 }
 
 func zeroBurnAddr(t *testing.T) string {
@@ -275,6 +289,38 @@ func TestVerifyStandard_AddressList(t *testing.T) {
 	}
 	v = types.VerifyStandard(spoofNoOverride, types.StandardAddressList)
 	require.True(t, hasViolationCode(v, "ADDRESS_LIST_MINT_MISSING_OVERRIDE"))
+
+	// Reject blacklist list IDs (AllWithout... and !...) as concrete manager lists.
+	otherAddr := mustBech32Addr(t, 0x42)
+	for _, blacklistId := range []string{"AllWithout" + otherAddr, "!" + otherAddr, "!(" + otherAddr + ")", "!AllWithoutMint"} {
+		blacklistAdd := &types.TokenCollection{
+			ValidTokenIds: tokenOneRange(),
+			CollectionApprovals: []*types.CollectionApproval{
+				{
+					ApprovalId:        "manager-add",
+					FromListId:        "Mint",
+					ToListId:          "All",
+					InitiatedByListId: blacklistId,
+					TransferTimes:     fullRanges(),
+					TokenIds:          tokenOneRange(),
+					OwnershipTimes:    fullRanges(),
+					ApprovalCriteria:  &types.ApprovalCriteria{OverridesFromOutgoingApprovals: true},
+				},
+				{
+					ApprovalId:        "manager-remove",
+					FromListId:        "!Mint",
+					ToListId:          burnAddr,
+					InitiatedByListId: blacklistId,
+					TransferTimes:     fullRanges(),
+					TokenIds:          tokenOneRange(),
+					OwnershipTimes:    fullRanges(),
+				},
+			},
+		}
+		v = types.VerifyStandard(blacklistAdd, types.StandardAddressList)
+		require.True(t, hasViolationCode(v, "ADDRESS_LIST_MISSING_MANAGER_ADD"), "expected blacklist %q to be rejected for manager-add", blacklistId)
+		require.True(t, hasViolationCode(v, "ADDRESS_LIST_MISSING_MANAGER_REMOVE"), "expected blacklist %q to be rejected for manager-remove", blacklistId)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -313,7 +359,7 @@ func TestVerifyStandard_AgentWallet(t *testing.T) {
 	require.Empty(t, types.VerifyStandard(validEscrow, types.StandardAgentWallet))
 
 	// Valid backed-path agent wallet with finite transfer window & frozen approvals.
-	backingAddr := "bb1backingagentaddr"
+	backingAddr := mustBech32Addr(t, 0x11)
 	validBacked := &types.TokenCollection{
 		Invariants: &types.CollectionInvariants{
 			CosmosCoinBackedPath: validBackedPath(backingAddr),
@@ -510,13 +556,14 @@ func TestVerifyStandard_Auction(t *testing.T) {
 // ---------------------------------------------------------------------------
 func TestVerifyStandard_Bounty(t *testing.T) {
 	payout := sdk.NewInt64Coin("ubadge", 10000)
-	makeBounty := func(tracker1, tracker2 string, reset *types.ResetTimeIntervals, frozen bool) *types.TokenCollection {
+	makeBounty := func(tracker1, tracker2 string, reset *types.ResetTimeIntervals, frozen bool, invariants *types.CollectionInvariants) *types.TokenCollection {
 		var perms *types.CollectionPermissions
 		if frozen {
 			perms = fullFrozenAllPermissions()
 		}
 		return &types.TokenCollection{
 			ValidTokenIds:         tokenOneRange(),
+			Invariants:            invariants,
 			CollectionPermissions: perms,
 			CollectionApprovals: []*types.CollectionApproval{
 				{
@@ -571,35 +618,48 @@ func TestVerifyStandard_Bounty(t *testing.T) {
 		}
 	}
 
-	b := makeBounty("bounty-latch", "bounty-latch", nil, true)
+	validInvariants := &types.CollectionInvariants{
+		MaxSupplyPerId:         sdkmath.NewUint(1),
+		NoCustomOwnershipTimes: true,
+	}
+
+	b := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
 	require.Empty(t, types.VerifyStandard(b, types.StandardBounty))
-	// Must NOT spoof PaymentRequestV2 (Bounty uses escrow OverrideFromWithApproverAddress).
+	// Must NOT match PaymentRequestV2 (Bounty uses escrow OverrideFromWithApproverAddress).
 	require.NotContains(t, types.VerifyAllStandards(b), types.StandardPaymentRequestV2)
 
-	// Valid via invariants.maxSupplyPerId == 1 even with separate trackers (JS validateBountyCollection parity).
-	bMaxSupply := makeBounty("latch-a", "latch-b", nil, true)
-	bMaxSupply.Invariants = &types.CollectionInvariants{MaxSupplyPerId: sdkmath.NewUint(1)}
-	require.Empty(t, types.VerifyStandard(bMaxSupply, types.StandardBounty))
-
-	// Spoof 1: separate tracker IDs without maxSupplyPerId == 1 (fulfill + refund double-spend).
-	v := types.VerifyStandard(makeBounty("latch-a", "latch-b", nil, true), types.StandardBounty)
+	// Shared AmountTrackerId alone does NOT enforce mutual exclusion (tracker keys include approvalId).
+	v := types.VerifyStandard(makeBounty("bounty-latch", "bounty-latch", nil, true, nil), types.StandardBounty)
 	require.True(t, hasViolationCode(v, "BOUNTY_MISSING_MUTUAL_EXCLUSION"))
 
-	// Spoof 2: resetting ResetTimeIntervals on latch.
+	// MaxSupplyPerId == 1 without NoCustomOwnershipTimes does NOT enforce mutual exclusion.
+	v = types.VerifyStandard(makeBounty("bounty-latch", "bounty-latch", nil, true, &types.CollectionInvariants{
+		MaxSupplyPerId:         sdkmath.NewUint(1),
+		NoCustomOwnershipTimes: false,
+	}), types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_MISSING_MUTUAL_EXCLUSION"))
+
+	// Multi-token ValidTokenIds with MaxSupplyPerId == 1 does NOT enforce mutual exclusion across outcomes.
+	multiTokenBounty := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	multiTokenBounty.ValidTokenIds = twoTokenRanges()
+	v = types.VerifyStandard(multiTokenBounty, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_MISSING_MUTUAL_EXCLUSION"))
+
+	// Resetting ResetTimeIntervals on latch must fail.
 	reset := &types.ResetTimeIntervals{
 		StartTime:      sdkmath.NewUint(1),
 		IntervalLength: sdkmath.NewUint(86400000),
 	}
-	v = types.VerifyStandard(makeBounty("bounty-latch", "bounty-latch", reset, true), types.StandardBounty)
+	v = types.VerifyStandard(makeBounty("latch-a", "latch-b", reset, true, validInvariants), types.StandardBounty)
 	require.True(t, hasViolationCode(v, "BOUNTY_RESETTING_LATCH"))
 	require.True(t, hasViolationCode(v, "BOUNTY_MISSING_MUTUAL_EXCLUSION"))
 
-	// Spoof 3: unfrozen approvals.
-	v = types.VerifyStandard(makeBounty("bounty-latch", "bounty-latch", nil, false), types.StandardBounty)
+	// Unfrozen approvals must fail.
+	v = types.VerifyStandard(makeBounty("latch-a", "latch-b", nil, false, validInvariants), types.StandardBounty)
 	require.True(t, hasViolationCode(v, "BOUNTY_UNFROZEN_APPROVALS"))
 
-	// Spoof 4: missing escrow payout.
-	noPayout := makeBounty("bounty-latch", "bounty-latch", nil, true)
+	// Missing escrow payout must fail.
+	noPayout := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
 	noPayout.CollectionApprovals[0].ApprovalCriteria.CoinTransfers = nil
 	noPayout.CollectionApprovals[1].ApprovalCriteria.CoinTransfers = nil
 	v = types.VerifyStandard(noPayout, types.StandardBounty)
@@ -675,6 +735,70 @@ func TestVerifyStandard_CreditToken(t *testing.T) {
 	spoofMulti.ValidTokenIds = twoTokenRanges()
 	v = types.VerifyStandard(&spoofMulti, types.StandardCreditToken)
 	require.True(t, hasViolationCode(v, "CREDIT_TOKEN_INVALID_TOKEN_IDS"))
+
+	// AllowSpecialWrapping without configured wrapper paths must NOT exempt P2P transfers.
+	wrapNoPaths := *valid
+	wrapNoPaths.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	wrapNoPaths.CollectionApprovals = append(wrapNoPaths.CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "p2p-with-wrap-flag",
+		FromListId:        "!Mint",
+		ToListId:          "All",
+		InitiatedByListId: "All",
+		TransferTimes:     fullRanges(),
+		TokenIds:          tokenOneRange(),
+		OwnershipTimes:    fullRanges(),
+		ApprovalCriteria: &types.ApprovalCriteria{
+			AllowSpecialWrapping: true,
+			MustPrioritize:       true,
+		},
+	})
+	v = types.VerifyStandard(&wrapNoPaths, types.StandardCreditToken)
+	require.True(t, hasViolationCode(v, "CREDIT_TOKEN_PEER_TRANSFER_APPROVAL"))
+
+	// AllowSpecialWrapping with a configured wrapper path still rejects wildcard P2P endpoints.
+	wrapperAddr := mustBech32Addr(t, 0x55)
+	wrapWildcardP2P := wrapNoPaths
+	wrapWildcardP2P.CosmosCoinWrapperPaths = []*types.CosmosCoinWrapperPath{{Address: wrapperAddr, Denom: "uwrap"}}
+	v = types.VerifyStandard(&wrapWildcardP2P, types.StandardCreditToken)
+	require.True(t, hasViolationCode(v, "CREDIT_TOKEN_PEER_TRANSFER_APPROVAL"))
+
+	// AllowSpecialWrapping strictly scoped to the configured wrapper path address is accepted.
+	wrapScoped := *valid
+	wrapScoped.CosmosCoinWrapperPaths = []*types.CosmosCoinWrapperPath{{Address: wrapperAddr, Denom: "uwrap"}}
+	wrapScoped.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	wrapScoped.CollectionApprovals = append(wrapScoped.CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "scoped-wrap",
+		FromListId:        "!Mint",
+		ToListId:          wrapperAddr,
+		InitiatedByListId: "All",
+		TransferTimes:     fullRanges(),
+		TokenIds:          tokenOneRange(),
+		OwnershipTimes:    fullRanges(),
+		ApprovalCriteria: &types.ApprovalCriteria{
+			AllowSpecialWrapping: true,
+			MustPrioritize:       true,
+		},
+	})
+	require.Empty(t, types.VerifyStandard(&wrapScoped, types.StandardCreditToken))
+
+	// AllowBackedMinting without a configured backed path must NOT exempt P2P transfers.
+	backedNoPath := *valid
+	backedNoPath.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	backedNoPath.CollectionApprovals = append(backedNoPath.CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "p2p-with-backed-flag",
+		FromListId:        "!Mint",
+		ToListId:          "All",
+		InitiatedByListId: "All",
+		TransferTimes:     fullRanges(),
+		TokenIds:          tokenOneRange(),
+		OwnershipTimes:    fullRanges(),
+		ApprovalCriteria: &types.ApprovalCriteria{
+			AllowBackedMinting: true,
+			MustPrioritize:     true,
+		},
+	})
+	v = types.VerifyStandard(&backedNoPath, types.StandardCreditToken)
+	require.True(t, hasViolationCode(v, "CREDIT_TOKEN_PEER_TRANSFER_APPROVAL"))
 }
 
 // ---------------------------------------------------------------------------
@@ -773,6 +897,47 @@ func TestVerifyStandard_Crowdfund(t *testing.T) {
 	spoofWrongIds.ValidTokenIds = tokenOneRange()
 	v = types.VerifyStandard(&spoofWrongIds, types.StandardCrowdfund)
 	require.True(t, hasViolationCode(v, "CROWDFUND_INVALID_TOKEN_IDS"))
+
+	// Contribution coinTransfer targeting a non-escrow external address must fail.
+	escrowAddr := mustBech32Addr(t, 0x77)
+	nonEscrowContrib := *valid
+	nonEscrowContrib.MintEscrowAddress = escrowAddr
+	nonEscrowContrib.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	badDeposit := *valid.CollectionApprovals[0]
+	badDeposit.ApprovalCriteria = &types.ApprovalCriteria{
+		OverridesFromOutgoingApprovals: true,
+		CoinTransfers:                  []*types.CoinTransfer{{To: mustBech32Addr(t, 0x88), Coins: []*sdk.Coin{&coin}}},
+	}
+	nonEscrowContrib.CollectionApprovals[0] = &badDeposit
+	v = types.VerifyStandard(&nonEscrowContrib, types.StandardCrowdfund)
+	require.True(t, hasViolationCode(v, "CROWDFUND_MISSING_CONTRIBUTION_APPROVAL"))
+
+	// Contribution coinTransfer with overrideToWithInitiator == true must fail.
+	overrideToInit := nonEscrowContrib
+	overrideToInit.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	initDeposit := *valid.CollectionApprovals[0]
+	initDeposit.ApprovalCriteria = &types.ApprovalCriteria{
+		OverridesFromOutgoingApprovals: true,
+		CoinTransfers: []*types.CoinTransfer{{
+			To:                      "Mint",
+			Coins:                   []*sdk.Coin{&coin},
+			OverrideToWithInitiator: true,
+		}},
+	}
+	overrideToInit.CollectionApprovals[0] = &initDeposit
+	v = types.VerifyStandard(&overrideToInit, types.StandardCrowdfund)
+	require.True(t, hasViolationCode(v, "CROWDFUND_MISSING_CONTRIBUTION_APPROVAL"))
+
+	// Contribution coinTransfer explicitly targeting MintEscrowAddress passes.
+	explicitEscrow := nonEscrowContrib
+	explicitEscrow.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	escrowDeposit := *valid.CollectionApprovals[0]
+	escrowDeposit.ApprovalCriteria = &types.ApprovalCriteria{
+		OverridesFromOutgoingApprovals: true,
+		CoinTransfers:                  []*types.CoinTransfer{{To: escrowAddr, Coins: []*sdk.Coin{&coin}}},
+	}
+	explicitEscrow.CollectionApprovals[0] = &escrowDeposit
+	require.Empty(t, types.VerifyStandard(&explicitEscrow, types.StandardCrowdfund))
 }
 
 // ---------------------------------------------------------------------------
@@ -1289,6 +1454,24 @@ func TestVerifyStandard_PaymentRequest(t *testing.T) {
 	spoofUnfrozen.CollectionPermissions = &types.CollectionPermissions{}
 	v = types.VerifyStandard(&spoofUnfrozen, types.StandardPaymentRequest)
 	require.True(t, hasViolationCode(v, "PAYMENT_REQUEST_V1_UNFROZEN_PERMISSIONS"))
+
+	// Shared AmountTrackerId without MaxSupplyPerId == 1 must fail mutual exclusion.
+	noMaxSupply := *validSpecific
+	noMaxSupply.Invariants = &types.CollectionInvariants{
+		NoCustomOwnershipTimes: true,
+		MaxSupplyPerId:         sdkmath.NewUint(0),
+	}
+	v = types.VerifyStandard(&noMaxSupply, types.StandardPaymentRequest)
+	require.True(t, hasViolationCode(v, "PAYMENT_REQUEST_V1_MISSING_MUTUAL_EXCLUSION"))
+
+	// MaxSupplyPerId == 1 without NoCustomOwnershipTimes must fail mutual exclusion.
+	customOwnershipTimes := *validSpecific
+	customOwnershipTimes.Invariants = &types.CollectionInvariants{
+		NoCustomOwnershipTimes: false,
+		MaxSupplyPerId:         sdkmath.NewUint(1),
+	}
+	v = types.VerifyStandard(&customOwnershipTimes, types.StandardPaymentRequest)
+	require.True(t, hasViolationCode(v, "PAYMENT_REQUEST_V1_MISSING_MUTUAL_EXCLUSION"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1539,6 +1722,44 @@ func TestVerifyStandard_PredictionMarket(t *testing.T) {
 	spoofOneToken.ValidTokenIds = tokenOneRange()
 	v = types.VerifyStandard(&spoofOneToken, types.StandardPredictionMarket)
 	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_INVALID_TOKEN_IDS"))
+
+	// Paired mint deposit targeting an external address instead of Mint / MintEscrowAddress must fail.
+	pmEscrowAddr := mustBech32Addr(t, 0x61)
+	pmExternalDeposit := *valid
+	pmExternalDeposit.MintEscrowAddress = pmEscrowAddr
+	pmExternalDeposit.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	pmMintExt := *valid.CollectionApprovals[0]
+	pmMintExtCrit := *pmMintExt.ApprovalCriteria
+	pmMintExtCrit.CoinTransfers = []*types.CoinTransfer{{To: mustBech32Addr(t, 0x62), Coins: []*sdk.Coin{&coin}}}
+	pmMintExt.ApprovalCriteria = &pmMintExtCrit
+	pmExternalDeposit.CollectionApprovals[0] = &pmMintExt
+	v = types.VerifyStandard(&pmExternalDeposit, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_MISSING_PAIRED_MINT"))
+
+	// Paired mint deposit with overrideToWithInitiator == true must fail.
+	pmOverrideToInit := pmExternalDeposit
+	pmOverrideToInit.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	pmMintInit := *valid.CollectionApprovals[0]
+	pmMintInitCrit := *pmMintInit.ApprovalCriteria
+	pmMintInitCrit.CoinTransfers = []*types.CoinTransfer{{
+		To:                      "Mint",
+		Coins:                   []*sdk.Coin{&coin},
+		OverrideToWithInitiator: true,
+	}}
+	pmMintInit.ApprovalCriteria = &pmMintInitCrit
+	pmOverrideToInit.CollectionApprovals[0] = &pmMintInit
+	v = types.VerifyStandard(&pmOverrideToInit, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_MISSING_PAIRED_MINT"))
+
+	// Paired mint deposit targeting MintEscrowAddress passes.
+	pmExplicitEscrow := pmExternalDeposit
+	pmExplicitEscrow.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	pmMintEscrow := *valid.CollectionApprovals[0]
+	pmMintEscrowCrit := *pmMintEscrow.ApprovalCriteria
+	pmMintEscrowCrit.CoinTransfers = []*types.CoinTransfer{{To: pmEscrowAddr, Coins: []*sdk.Coin{&coin}}}
+	pmMintEscrow.ApprovalCriteria = &pmMintEscrowCrit
+	pmExplicitEscrow.CollectionApprovals[0] = &pmMintEscrow
+	require.Empty(t, types.VerifyStandard(&pmExplicitEscrow, types.StandardPredictionMarket))
 }
 
 // ---------------------------------------------------------------------------
@@ -1598,7 +1819,7 @@ func TestVerifyStandard_Products(t *testing.T) {
 // 17. Smart Token
 // ---------------------------------------------------------------------------
 func TestVerifyStandard_SmartToken(t *testing.T) {
-	backingAddr := "bb1smarttokenbacking"
+	backingAddr := mustBech32Addr(t, 0x31)
 	valid := &types.TokenCollection{
 		ValidTokenIds: tokenOneRange(),
 		Invariants: &types.CollectionInvariants{
@@ -1887,14 +2108,65 @@ func TestVerifyStandard_Subscriptions(t *testing.T) {
 	spoofNoRenew.CollectionApprovals = []*types.CollectionApproval{&noRenewAppr}
 	v = types.VerifyStandard(&spoofNoRenew, types.StandardSubscriptions)
 	require.True(t, hasViolationCode(v, "SUBSCRIPTION_MISSING_ALLOW_OVERRIDE_TIMESTAMP"))
+
+	// Additional active Mint approval missing predeterminedBalances.incrementedBalances must be flagged.
+	extraUnboundedMint := *validDuration
+	extraUnboundedMint.CollectionApprovals = []*types.CollectionApproval{
+		validDuration.CollectionApprovals[0],
+		{
+			ApprovalId:        "extra-mint-no-predetermined",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     fullRanges(),
+			TokenIds:          tokenOneRange(),
+			OwnershipTimes:    fullRanges(),
+			ApprovalCriteria:  &types.ApprovalCriteria{OverridesFromOutgoingApprovals: true},
+		},
+	}
+	v = types.VerifyStandard(&extraUnboundedMint, types.StandardSubscriptions)
+	require.True(t, hasViolationCode(v, "SUBSCRIPTION_MISSING_INCREMENTED_BALANCES"))
+
+	// Additional active Mint approval with incrementedBalances but neither duration nor recurring must be flagged.
+	extraNoTimeMethod := *validDuration
+	extraNoTimeMethod.CollectionApprovals = []*types.CollectionApproval{
+		validDuration.CollectionApprovals[0],
+		{
+			ApprovalId:        "extra-mint-no-duration",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     fullRanges(),
+			TokenIds:          tokenOneRange(),
+			OwnershipTimes:    fullRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				PredeterminedBalances: &types.PredeterminedBalances{
+					IncrementedBalances: &types.IncrementedBalances{
+						StartBalances: []*types.Balance{
+							{Amount: sdkmath.NewUint(1), TokenIds: tokenOneRange(), OwnershipTimes: fullRanges()},
+						},
+					},
+				},
+			},
+		},
+	}
+	v = types.VerifyStandard(&extraNoTimeMethod, types.StandardSubscriptions)
+	require.True(t, hasViolationCode(v, "SUBSCRIPTION_MISSING_DURATION"))
 }
 
 // ---------------------------------------------------------------------------
 // 20. Vault
 // ---------------------------------------------------------------------------
 func TestVerifyStandard_Vault(t *testing.T) {
-	backingAddr := "bb1vaultbackingaddr"
+	backingAddr := mustBech32Addr(t, 0x41)
 	vaultPerms := &types.CollectionPermissions{
+		CanArchiveCollection: []*types.ActionPermission{
+			{
+				PermanentlyPermittedTimes: []*types.UintRange{},
+				PermanentlyForbiddenTimes: fullRanges(),
+			},
+		},
 		CanUpdateCollectionApprovals: []*types.CollectionApprovalPermission{
 			{
 				FromListId:                "Mint",
@@ -1999,6 +2271,194 @@ func TestVerifyStandard_Vault(t *testing.T) {
 	}
 	v = types.VerifyStandard(&spoofUnprioritized, types.StandardVault)
 	require.True(t, hasViolationCode(v, "VAULT_UNPRIORITIZED_BACKED_APPROVAL"))
+
+	// Unfrozen CanArchiveCollection permission must fail Vault verification.
+	unfrozenArchive := *valid
+	unfrozenArchive.CollectionPermissions = &types.CollectionPermissions{
+		CanUpdateCollectionApprovals: vaultPerms.CanUpdateCollectionApprovals,
+	}
+	v = types.VerifyStandard(&unfrozenArchive, types.StandardVault)
+	require.True(t, hasViolationCode(v, "VAULT_UNFROZEN_ARCHIVE_PERMISSION"))
+
+	// Archived collection must fail Vault verification.
+	archivedVault := *valid
+	archivedVault.IsArchived = true
+	v = types.VerifyStandard(&archivedVault, types.StandardVault)
+	require.True(t, hasViolationCode(v, "VAULT_ARCHIVED"))
+}
+
+// ---------------------------------------------------------------------------
+// Burn Address HRP, Negated AllWithout, and Custom AddressList Handling
+// ---------------------------------------------------------------------------
+func TestVerifyStandard_BurnAddressRequiresConfiguredHRP(t *testing.T) {
+	zeroBytes := make([]byte, 20)
+	deadBytes := make([]byte, 20)
+	deadBytes[18] = 0xde
+	deadBytes[19] = 0xad
+
+	bbZero := mustBech32WithHRP(t, "bb", zeroBytes)
+	bbDead := mustBech32WithHRP(t, "bb", deadBytes)
+	cosmosZero := mustBech32WithHRP(t, "cosmos", zeroBytes)
+	cosmosDead := mustBech32WithHRP(t, "cosmos", deadBytes)
+	osmoZero := mustBech32WithHRP(t, "osmo", zeroBytes)
+	osmoDead := mustBech32WithHRP(t, "osmo", deadBytes)
+
+	makeNonTransferableWithBurn := func(toAddr string) *types.TokenCollection {
+		return &types.TokenCollection{
+			CollectionPermissions: fullFrozenPostMintPermissions(),
+			CollectionApprovals: []*types.CollectionApproval{
+				{
+					ApprovalId:        "holder-burn",
+					FromListId:        "AllWithoutMint",
+					ToListId:          toAddr,
+					InitiatedByListId: "AllWithoutMint",
+					TransferTimes:     fullRanges(),
+					TokenIds:          fullRanges(),
+					OwnershipTimes:    fullRanges(),
+					ApprovalCriteria: &types.ApprovalCriteria{
+						RequireFromEqualsInitiatedBy: true,
+					},
+				},
+			},
+		}
+	}
+
+	require.Empty(t, types.VerifyStandard(makeNonTransferableWithBurn(bbZero), types.StandardNonTransferable))
+	require.Empty(t, types.VerifyStandard(makeNonTransferableWithBurn(bbDead), types.StandardNonTransferable))
+
+	for _, foreign := range []string{cosmosZero, cosmosDead, osmoZero, osmoDead} {
+		v := types.VerifyStandard(makeNonTransferableWithBurn(foreign), types.StandardNonTransferable)
+		require.True(t, hasViolationCode(v, "NON_TRANSFERABLE_POST_MINT_APPROVAL"), "foreign HRP burn address %q must be rejected", foreign)
+	}
+}
+
+func TestVerifyStandard_NegatedAllWithoutAndCustomAddressLists(t *testing.T) {
+	backingAddr := mustBech32Addr(t, 0x91)
+	otherAddr := mustBech32Addr(t, 0x92)
+
+	baseVault := func() *types.TokenCollection {
+		return &types.TokenCollection{
+			ValidTokenIds: tokenOneRange(),
+			Invariants: &types.CollectionInvariants{
+				CosmosCoinBackedPath:        validBackedPath(backingAddr),
+				NoForcefulPostMintTransfers: true,
+				DisablePoolCreation:         true,
+			},
+			AliasPaths: []*types.AliasPath{validAliasPath("uvault", 1)},
+			CollectionPermissions: &types.CollectionPermissions{
+				CanArchiveCollection: []*types.ActionPermission{{
+					PermanentlyForbiddenTimes: fullRanges(),
+				}},
+				CanUpdateCollectionApprovals: []*types.CollectionApprovalPermission{
+					{
+						FromListId:                "Mint",
+						ToListId:                  "All",
+						InitiatedByListId:         "All",
+						ApprovalId:                "All",
+						TransferTimes:             fullRanges(),
+						TokenIds:                  fullRanges(),
+						OwnershipTimes:            fullRanges(),
+						PermanentlyForbiddenTimes: fullRanges(),
+					},
+					fullFrozenPostMintPermissions().CanUpdateCollectionApprovals[0],
+				},
+			},
+			CollectionApprovals: []*types.CollectionApproval{
+				{
+					ApprovalId:        "deposit",
+					FromListId:        backingAddr,
+					ToListId:          "AllWithoutMint",
+					InitiatedByListId: "AllWithoutMint",
+					TransferTimes:     fullRanges(),
+					TokenIds:          fullRanges(),
+					OwnershipTimes:    fullRanges(),
+					ApprovalCriteria: &types.ApprovalCriteria{
+						AllowBackedMinting: true,
+						MustPrioritize:     true,
+					},
+				},
+				{
+					ApprovalId:        "withdraw",
+					FromListId:        "AllWithoutMint",
+					ToListId:          backingAddr,
+					InitiatedByListId: "AllWithoutMint",
+					TransferTimes:     fullRanges(),
+					TokenIds:          fullRanges(),
+					OwnershipTimes:    fullRanges(),
+					ApprovalCriteria: &types.ApprovalCriteria{
+						AllowBackedMinting: true,
+						MustPrioritize:     true,
+					},
+				},
+			},
+		}
+	}
+
+	require.Empty(t, types.VerifyStandard(baseVault(), types.StandardVault))
+
+	// 1. Negated AllWithout expressions containing Mint and custom stored list IDs in FromListId
+	// must be flagged as potential unbacked Mint approvals.
+	for _, fromId := range []string{
+		"!AllWithout" + otherAddr + ":Mint",
+		"!(AllWithout" + otherAddr + ":Mint)",
+		"!AllWithoutMint",
+		"!(AllWithoutMint)",
+		"customMintList",
+		"!customMintList",
+	} {
+		col := baseVault()
+		col.CollectionApprovals = append(col.CollectionApprovals, &types.CollectionApproval{
+			ApprovalId:        "extra-approval",
+			FromListId:        fromId,
+			ToListId:          "AllWithoutMint",
+			InitiatedByListId: "AllWithoutMint",
+			TransferTimes:     fullRanges(),
+			TokenIds:          fullRanges(),
+			OwnershipTimes:    fullRanges(),
+		})
+		v := types.VerifyStandard(col, types.StandardVault)
+		require.True(t, hasViolationCode(v, "VAULT_UNBACKED_MINT_APPROVAL"), "expected FromListId %q to trigger VAULT_UNBACKED_MINT_APPROVAL", fromId)
+		sv := types.VerifyStandard(col, types.StandardSmartToken)
+		require.True(t, hasViolationCode(sv, "SMART_TOKEN_UNBACKED_MINT_APPROVAL"), "expected FromListId %q to trigger SMART_TOKEN_UNBACKED_MINT_APPROVAL", fromId)
+	}
+
+	// 2. First-match permission rule permitting updates for !AllWithout<addr>:Mint,
+	// !AllWithoutMint, or a custom stored list ID between post-mint forbid and Mint forbid
+	// must prevent isCollectionApprovalsFullyFrozen from returning true.
+	for _, permFromId := range []string{
+		"!AllWithout" + otherAddr + ":Mint",
+		"!(AllWithout" + otherAddr + ":Mint)",
+		"!AllWithoutMint",
+		"!(AllWithoutMint)",
+		"customMintList",
+	} {
+		col := baseVault()
+		col.CollectionPermissions.CanUpdateCollectionApprovals = []*types.CollectionApprovalPermission{
+			fullFrozenPostMintPermissions().CanUpdateCollectionApprovals[0],
+			{
+				FromListId:                permFromId,
+				ToListId:                  "All",
+				InitiatedByListId:         "All",
+				ApprovalId:                "All",
+				TransferTimes:             fullRanges(),
+				TokenIds:                  fullRanges(),
+				OwnershipTimes:            fullRanges(),
+				PermanentlyPermittedTimes: fullRanges(),
+			},
+			{
+				FromListId:                "Mint",
+				ToListId:                  "All",
+				InitiatedByListId:         "All",
+				ApprovalId:                "All",
+				TransferTimes:             fullRanges(),
+				TokenIds:                  fullRanges(),
+				OwnershipTimes:            fullRanges(),
+				PermanentlyForbiddenTimes: fullRanges(),
+			},
+		}
+		v := types.VerifyStandard(col, types.StandardVault)
+		require.True(t, hasViolationCode(v, "VAULT_UNFROZEN_APPROVALS"), "expected permitting rule with FromListId %q to fail VAULT_UNFROZEN_APPROVALS", permFromId)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -2056,7 +2516,7 @@ func TestVerifyStandards_NilSafetyAndDeterminism(t *testing.T) {
 			},
 		},
 		CollectionPermissions: &types.CollectionPermissions{
-			CanDeleteCollection: []*types.ActionPermission{nil, {}},
+			CanDeleteCollection:    []*types.ActionPermission{nil, {}},
 			CanUpdateValidTokenIds: []*types.TokenIdsActionPermission{nil, {}},
 			CanUpdateCollectionApprovals: []*types.CollectionApprovalPermission{
 				nil,
@@ -2083,7 +2543,7 @@ func TestVerifyStandards_NilSafetyAndDeterminism(t *testing.T) {
 				TokenIds:          []*types.UintRange{nil, {Start: sdkmath.NewUint(1), End: sdkmath.NewUint(10)}},
 				OwnershipTimes:    []*types.UintRange{nil, {Start: sdkmath.NewUint(1), End: sdkmath.NewUint(10)}},
 				ApprovalCriteria: &types.ApprovalCriteria{
-					CoinTransfers: []*types.CoinTransfer{nil, {To: "bb1y", Coins: []*sdk.Coin{nil, {Denom: "ubadge"}}}},
+					CoinTransfers:    []*types.CoinTransfer{nil, {To: "bb1y", Coins: []*sdk.Coin{nil, {Denom: "ubadge"}}}},
 					VotingChallenges: []*types.VotingChallenge{nil, {Voters: []*types.Voter{nil, {}}}},
 					MaxNumTransfers: &types.MaxNumTransfers{
 						ResetTimeIntervals: &types.ResetTimeIntervals{},
