@@ -420,9 +420,66 @@ func (k Keeper) isExactlyAddress(ctx sdk.Context, listId string, address string)
 		addressList.Addresses[0] == address
 }
 
+// validateExplicitLeafSignerAlgorithms requires every Merkle challenge with a
+// non-empty LeafSigner to specify an explicit LeafSignerAlgorithm.
+func validateExplicitLeafSignerAlgorithms(challenges []*types.MerkleChallenge) error {
+	for i, challenge := range challenges {
+		if challenge == nil {
+			continue
+		}
+		if challenge.LeafSigner != "" && challenge.LeafSignerAlgorithm == types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED {
+			return sdkerrors.Wrapf(
+				types.ErrInvalidRequest,
+				"merkle challenge at index %d specifies leafSigner without an explicit leafSignerAlgorithm",
+				i,
+			)
+		}
+	}
+	return nil
+}
+
+// validateExplicitMerkleLeafSignerAlgorithmsOnDiff enforces explicit
+// LeafSignerAlgorithm on any newly added approval or any existing approval
+// whose MerkleChallenges changed relative to oldApprovals, while allowing
+// previously stored legacy approvals whose MerkleChallenges are unchanged.
+func validateExplicitMerkleLeafSignerAlgorithmsOnDiff(
+	oldApprovals []*types.CollectionApproval,
+	newApprovals []*types.CollectionApproval,
+) error {
+	existingByID := make(map[string][]*types.MerkleChallenge, len(oldApprovals))
+	for _, approval := range oldApprovals {
+		if approval == nil {
+			continue
+		}
+		if approval.ApprovalCriteria != nil {
+			existingByID[approval.ApprovalId] = approval.ApprovalCriteria.MerkleChallenges
+		} else {
+			existingByID[approval.ApprovalId] = nil
+		}
+	}
+
+	for _, approval := range newApprovals {
+		if approval == nil || approval.ApprovalCriteria == nil || len(approval.ApprovalCriteria.MerkleChallenges) == 0 {
+			continue
+		}
+		existingChallenges, exists := existingByID[approval.ApprovalId]
+		if exists && compareMerkleChallenges(existingChallenges, approval.ApprovalCriteria.MerkleChallenges) {
+			continue
+		}
+		if err := validateExplicitLeafSignerAlgorithms(approval.ApprovalCriteria.MerkleChallenges); err != nil {
+			return sdkerrors.Wrapf(err, "approval %s", approval.ApprovalId)
+		}
+	}
+	return nil
+}
+
 func (k Keeper) ValidateCollectionApprovalsUpdate(ctx sdk.Context, collection *types.TokenCollection, oldApprovals []*types.CollectionApproval, newApprovals []*types.CollectionApproval, CanUpdateCollectionApprovals []*types.CollectionApprovalPermission) error {
 	// Validate new approvals with invariants (with keeper context for proper address list checking)
 	if err := k.ValidateCollectionApprovalsWithInvariants(ctx, newApprovals, true, collection); err != nil {
+		return err
+	}
+
+	if err := validateExplicitMerkleLeafSignerAlgorithmsOnDiff(oldApprovals, newApprovals); err != nil {
 		return err
 	}
 
@@ -466,6 +523,10 @@ func (k Keeper) ValidateUserOutgoingApprovalsUpdate(ctx sdk.Context, collection 
 	old := types.CastOutgoingTransfersToCollectionTransfers(oldApprovals, fromAddress)
 	new := types.CastOutgoingTransfersToCollectionTransfers(newApprovals, fromAddress)
 
+	if err := validateExplicitMerkleLeafSignerAlgorithmsOnDiff(old, new); err != nil {
+		return err
+	}
+
 	detailsToCheck, err := k.GetDetailsToCheck(ctx, collection, old, new)
 	if err != nil {
 		return err
@@ -490,6 +551,10 @@ func (k Keeper) ValidateUserIncomingApprovalsUpdate(ctx sdk.Context, collection 
 
 	old := types.CastIncomingTransfersToCollectionTransfers(oldApprovals, toAddress)
 	new := types.CastIncomingTransfersToCollectionTransfers(newApprovals, toAddress)
+
+	if err := validateExplicitMerkleLeafSignerAlgorithmsOnDiff(old, new); err != nil {
+		return err
+	}
 
 	detailsToCheck, err := k.GetDetailsToCheck(ctx, collection, old, new)
 	if err != nil {

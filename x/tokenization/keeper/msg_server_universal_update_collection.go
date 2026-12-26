@@ -235,6 +235,22 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 			CreatedTimestamp:  createdTimestamp,
 		}
 
+		// Require explicit LeafSignerAlgorithm on any Merkle challenges in new DefaultBalances approvals.
+		if msg.DefaultBalances != nil {
+			if err := validateExplicitMerkleLeafSignerAlgorithmsOnDiff(
+				nil,
+				types.CastIncomingTransfersToCollectionTransfers(msg.DefaultBalances.IncomingApprovals, ""),
+			); err != nil {
+				return nil, err
+			}
+			if err := validateExplicitMerkleLeafSignerAlgorithmsOnDiff(
+				nil,
+				types.CastOutgoingTransfersToCollectionTransfers(msg.DefaultBalances.OutgoingApprovals, ""),
+			); err != nil {
+				return nil, err
+			}
+		}
+
 		// Convert InvariantsAddObject to CollectionInvariants if present
 		if msg.Invariants != nil {
 			collection.Invariants = &types.CollectionInvariants{

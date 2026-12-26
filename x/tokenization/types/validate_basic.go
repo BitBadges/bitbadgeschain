@@ -1226,11 +1226,9 @@ func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTr
 		switch challenge.LeafSignerAlgorithm {
 		case SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
 			if challenge.LeafSigner != "" {
-				return sdkerrors.Wrapf(
-					ErrInvalidRequest,
-					"merkle challenge at index %d specifies leafSigner without an explicit leafSignerAlgorithm",
-					i,
-				)
+				if err := ValidateStrictETHAddress(challenge.LeafSigner); err != nil {
+					return sdkerrors.Wrapf(err, "merkle challenge at index %d has invalid leafSigner", i)
+				}
 			}
 		case SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
 			if challenge.LeafSigner == "" {

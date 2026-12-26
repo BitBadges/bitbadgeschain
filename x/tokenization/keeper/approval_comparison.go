@@ -72,6 +72,19 @@ func compareApprovalCriteria(a, b proto.Message) bool {
 	return bytes.Equal(aBytes, bBytes)
 }
 
+// compareMerkleChallenges compares two slices of MerkleChallenge for canonical equality.
+func compareMerkleChallenges(a, b []*types.MerkleChallenge) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !compareApprovalCriteria(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // collectionApprovalEqual compares two CollectionApproval objects for equality,
 // excluding the Version field (which is what we're trying to determine).
 // Returns true if all fields except Version are equal.
