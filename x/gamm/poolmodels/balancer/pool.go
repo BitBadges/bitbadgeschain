@@ -571,7 +571,7 @@ func (p Pool) SpotPrice(ctx sdk.Context, quoteAsset, baseAsset string) (spotPric
 }
 
 // calcPoolOutGivenSingleIn - balance pAo.
-func (p *Pool) calcSingleAssetJoin(tokenIn sdk.Coin, spreadFactor osmomath.Dec, tokenInPoolAsset PoolAsset, totalShares osmomath.Int) (numShares osmomath.Int, err error) {
+func (p *Pool) calcSingleAssetJoin(ctx sdk.Context, tokenIn sdk.Coin, spreadFactor osmomath.Dec, tokenInPoolAsset PoolAsset, totalShares osmomath.Int) (numShares osmomath.Int, err error) {
 	_, err = p.GetPoolAsset(tokenIn.Denom)
 	if err != nil {
 		return osmomath.ZeroInt(), err
@@ -582,6 +582,11 @@ func (p *Pool) calcSingleAssetJoin(tokenIn sdk.Coin, spreadFactor osmomath.Dec, 
 		return osmomath.ZeroInt(), errors.New("pool misconfigured, total weight = 0")
 	}
 	normalizedWeight := tokenInPoolAsset.Weight.ToLegacyDec().Quo(totalWeight.ToLegacyDec())
+
+	if ctx.GasMeter() != nil {
+		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
+	}
+
 	return calcPoolSharesOutGivenSingleAssetIn(
 		tokenInPoolAsset.Token.Amount.ToLegacyDec(),
 		normalizedWeight,
@@ -653,7 +658,7 @@ func (p *Pool) CalcJoinPoolShares(ctx sdk.Context, tokensIn sdk.Coins, spreadFac
 	totalShares := p.GetTotalShares()
 	if tokensIn.Len() == 1 {
 		// 2) Single token provided, so do single asset join and exit.
-		numShares, err = p.calcSingleAssetJoin(tokensIn[0], spreadFactor, poolAssetsByDenom[tokensIn[0].Denom], totalShares)
+		numShares, err = p.calcSingleAssetJoin(ctx, tokensIn[0], spreadFactor, poolAssetsByDenom[tokensIn[0].Denom], totalShares)
 		if err != nil {
 			return osmomath.ZeroInt(), sdk.NewCoins(), err
 		}
@@ -692,7 +697,7 @@ func (p *Pool) CalcJoinPoolShares(ctx sdk.Context, tokensIn sdk.Coins, spreadFac
 
 	// 5) Now single asset join each remaining coin.
 	remainingTokensIn := tokensIn.Sub(tokensJoined...)
-	newNumSharesFromRemaining, newLiquidityFromRemaining, err := p.calcJoinSingleAssetTokensIn(remainingTokensIn, newTotalShares, poolAssetsByDenom, spreadFactor)
+	newNumSharesFromRemaining, newLiquidityFromRemaining, err := p.calcJoinSingleAssetTokensIn(ctx, remainingTokensIn, newTotalShares, poolAssetsByDenom, spreadFactor)
 	if err != nil {
 		return osmomath.ZeroInt(), sdk.NewCoins(), err
 	}
@@ -758,11 +763,11 @@ func (p *Pool) CalcJoinPoolNoSwapShares(ctx sdk.Context, tokensIn sdk.Coins, spr
 // Returns totalNewShares and totalNewLiquidity from joining all tokensIn
 // by mimicking individually single asset joining each.
 // or error if fails to calculate join for any of the tokensIn.
-func (p *Pool) calcJoinSingleAssetTokensIn(tokensIn sdk.Coins, totalShares osmomath.Int, poolAssetsByDenom map[string]PoolAsset, spreadFactor osmomath.Dec) (osmomath.Int, sdk.Coins, error) {
+func (p *Pool) calcJoinSingleAssetTokensIn(ctx sdk.Context, tokensIn sdk.Coins, totalShares osmomath.Int, poolAssetsByDenom map[string]PoolAsset, spreadFactor osmomath.Dec) (osmomath.Int, sdk.Coins, error) {
 	totalNewShares := osmomath.ZeroInt()
 	totalNewLiquidity := sdk.NewCoins()
 	for _, coin := range tokensIn {
-		newShares, err := p.calcSingleAssetJoin(coin, spreadFactor, poolAssetsByDenom[coin.Denom], totalShares.Add(totalNewShares))
+		newShares, err := p.calcSingleAssetJoin(ctx, coin, spreadFactor, poolAssetsByDenom[coin.Denom], totalShares.Add(totalNewShares))
 		if err != nil {
 			return osmomath.ZeroInt(), sdk.Coins{}, err
 		}
@@ -817,6 +822,10 @@ func (p *Pool) CalcTokenInShareAmountOut(
 
 	normalizedWeight := poolAssetIn.Weight.ToLegacyDec().Quo(p.GetTotalWeight().ToLegacyDec())
 
+	if ctx.GasMeter() != nil {
+		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
+	}
+
 	// We round up tokenInAmount, as this is what's charged for the swap, for the precise amount out.
 	// Otherwise, the pool would under-charge by this rounding error.
 	tokenInAmount = calcSingleAssetInGivenPoolSharesOut(
@@ -845,6 +854,10 @@ func (p *Pool) JoinPoolTokenInMaxShareAmountOut(
 	}
 
 	normalizedWeight := poolAssetIn.Weight.ToLegacyDec().Quo(p.GetTotalWeight().ToLegacyDec())
+
+	if ctx.GasMeter() != nil {
+		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
+	}
 
 	tokenInAmount = calcSingleAssetInGivenPoolSharesOut(
 		poolAssetIn.Token.Amount.ToLegacyDec(),
@@ -890,6 +903,10 @@ func (p *Pool) ExitSwapExactAmountOut(
 	tokenAmountOutFeeIncluded := tokenOut.Amount.ToLegacyDec().Quo(feeRatio(normalizedWeight, p.GetSpreadFactor(ctx)))
 	if tokenAmountOutFeeIncluded.GTE(tokenBalanceOut) {
 		return osmomath.Int{}, errorsmod.Wrapf(types.ErrTooManyTokensOut, "fee-included token out %s >= pool balance %s", tokenAmountOutFeeIncluded, tokenBalanceOut)
+	}
+
+	if ctx.GasMeter() != nil {
+		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
 	}
 
 	sharesIn := calcPoolSharesInGivenSingleAssetOut(
