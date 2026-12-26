@@ -403,7 +403,7 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 		}
 
 		// Validate ibcAmount is set and non-zero
-		if path.Conversion.SideA.Amount.IsZero() || path.Conversion.SideA.Amount.IsNil() {
+		if path.Conversion.SideA.Amount.IsNil() || path.Conversion.SideA.Amount.IsZero() {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "ibcAmount cannot be zero")
 		}
 
@@ -420,7 +420,7 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 
 		// Validate all amounts are > 0 - if any amount is zero, disable the entire step
 		for i, balance := range path.Conversion.SideB {
-			if balance.Amount.IsZero() {
+			if balance.Amount.IsNil() || balance.Amount.IsZero() {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "cosmos coin backed path balance[%d] amount must be greater than zero - step disabled", i)
 			}
 		}

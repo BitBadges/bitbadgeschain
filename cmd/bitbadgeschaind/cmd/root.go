@@ -213,6 +213,7 @@ func ProvideClientContext(
 	// was created by depinject before we had a chance to register our legacy types.
 	app.RegisterLegacyWasmInterfaces(interfaceRegistry)
 	app.RegisterLegacyBadgesInterfaces(interfaceRegistry)
+	app.RegisterLegacyParamsInterfaces(interfaceRegistry)
 
 	// Create a new codec that includes the legacy types we just registered
 	cdc := codec.NewProtoCodec(interfaceRegistry)

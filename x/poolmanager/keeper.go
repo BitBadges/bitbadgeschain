@@ -85,6 +85,9 @@ func (k Keeper) SetParams(ctx sdk.Context, params types.Params) {
 // InitGenesis initializes the poolmanager module's state from a provided genesis
 // state.
 func (k Keeper) InitGenesis(ctx sdk.Context, genState *types.GenesisState) {
+	if genState == nil {
+		panic("poolmanager genesis state cannot be nil")
+	}
 	k.SetNextPoolId(ctx, genState.NextPoolId)
 	if err := genState.Validate(); err != nil {
 		panic(err)
@@ -97,17 +100,19 @@ func (k Keeper) InitGenesis(ctx sdk.Context, genState *types.GenesisState) {
 	}
 
 	// We track taker fees generated in the module's KVStore.
-	for _, coin := range genState.TakerFeesTracker.TakerFeesToStakers {
-		if err := k.UpdateTakerFeeTrackerForStakersByDenom(ctx, coin.Denom, coin.Amount); err != nil {
-			panic(err)
+	if genState.TakerFeesTracker != nil {
+		for _, coin := range genState.TakerFeesTracker.TakerFeesToStakers {
+			if err := k.UpdateTakerFeeTrackerForStakersByDenom(ctx, coin.Denom, coin.Amount); err != nil {
+				panic(err)
+			}
 		}
-	}
-	for _, coin := range genState.TakerFeesTracker.TakerFeesToCommunityPool {
-		if err := k.UpdateTakerFeeTrackerForCommunityPoolByDenom(ctx, coin.Denom, coin.Amount); err != nil {
-			panic(err)
+		for _, coin := range genState.TakerFeesTracker.TakerFeesToCommunityPool {
+			if err := k.UpdateTakerFeeTrackerForCommunityPoolByDenom(ctx, coin.Denom, coin.Amount); err != nil {
+				panic(err)
+			}
 		}
+		k.SetTakerFeeTrackerStartHeight(ctx, genState.TakerFeesTracker.HeightAccountingStartsFrom)
 	}
-	k.SetTakerFeeTrackerStartHeight(ctx, genState.TakerFeesTracker.HeightAccountingStartsFrom)
 
 	// Set the pool volumes KVStore.
 	for _, poolVolume := range genState.PoolVolumes {

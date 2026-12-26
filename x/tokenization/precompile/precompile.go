@@ -400,20 +400,6 @@ func (p Precompile) Run(evm *vm.EVM, contract *vm.Contract, readonly bool) ([]by
 	}
 
 	return evmcompat.RunNativeAction(p.Precompile, evm, contract, func(ctx sdk.Context) ([]byte, error) {
-		// Add panic recovery to catch any unexpected panics
-		defer func() {
-			if r := recover(); r != nil {
-				switch r.(type) {
-				case storetypes.ErrorOutOfGas, storetypes.ErrorGasOverflow:
-					ctx.Logger().Debug("precompile gas exhausted", "caller", contract.Caller().Hex())
-				default:
-					ctx.Logger().Error("precompile panic recovered", "panic", fmt.Sprintf("%v", r), "caller", contract.Caller().Hex())
-				}
-				// Re-panic so it's properly handled by the EVM
-				panic(r)
-			}
-		}()
-
 		result, methodName, err := p.ExecuteWithMethodName(ctx, contract, readonly)
 
 		// Gas is tracked by the EVM, we log the method for monitoring

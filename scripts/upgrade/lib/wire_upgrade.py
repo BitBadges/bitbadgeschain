@@ -56,7 +56,7 @@ def scaffold_handler(repo, v, dry, template):
     return report(os.path.relpath(p, repo), True)
 
 
-REGISTRATION = """\tapp.UpgradeKeeper.SetUpgradeHandler(
+REGISTRATION = """\tapp.registerUpgradeHandler(
 \t\t{v}.UpgradeName,
 \t\t{v}.CreateUpgradeHandler(
 \t\t\tapp.ModuleManager,
@@ -87,11 +87,11 @@ def wire_app(repo, v, dry):
         sys.exit("app/upgrades.go: no existing app/upgrades/vNN import to anchor on")
     s = s[: imports[-1].end()] + imp + s[imports[-1].end():]
 
-    # Register after the last SetUpgradeHandler(...) call, before the
-    # ReadUpgradeInfoFromDisk block.
-    calls = list(re.finditer(r"(?m)^\tapp\.UpgradeKeeper\.SetUpgradeHandler\(\n(?:.*\n)*?\t\)\n", s))
+    # Register after the last registerUpgradeHandler(...) or SetUpgradeHandler(...)
+    # call, before the ReadUpgradeInfoFromDisk block.
+    calls = list(re.finditer(r"(?m)^\tapp\.(?:registerUpgradeHandler|UpgradeKeeper\.SetUpgradeHandler)\(\n(?:.*\n)*?\t\)\n", s))
     if not calls:
-        sys.exit("app/upgrades.go: no SetUpgradeHandler call to anchor on")
+        sys.exit("app/upgrades.go: no upgrade handler registration call to anchor on")
     end = calls[-1].end()
     s = s[:end] + REGISTRATION.format(v=v) + s[end:]
 

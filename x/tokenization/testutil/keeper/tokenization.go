@@ -5,14 +5,14 @@ import (
 
 	"cosmossdk.io/log/v2"
 	"cosmossdk.io/math"
-	"github.com/cosmos/cosmos-sdk/store/v2"
-	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/codec/address"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	accountkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -22,9 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bitbadges/bitbadgeschain/app/params"
+	customhookstypes "github.com/bitbadges/bitbadgeschain/x/custom-hooks/types"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
-	customhookstypes "github.com/bitbadges/bitbadgeschain/x/custom-hooks/types"
 )
 
 func TokenizationKeeper(t testing.TB) (*keeper.Keeper, sdk.Context) {
@@ -99,6 +99,10 @@ func TokenizationKeeper(t testing.TB) (*keeper.Keeper, sdk.Context) {
 	// Initialize next dynamic store ID to 1
 	// This matches the behavior in InitGenesis
 	k.SetNextDynamicStoreId(ctx, math.NewUint(1))
+
+	// Initialize default IBC port ID
+	// This matches the behavior in InitGenesis
+	k.SetPort(ctx, types.PortID)
 
 	return &k, ctx
 }

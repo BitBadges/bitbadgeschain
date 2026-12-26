@@ -654,6 +654,9 @@ func IncrementBalances(
 			}
 		} else {
 			if allowOverrideTimestamp && !overrideTimestamp.IsNil() && overrideTimestamp.GT(sdkmath.ZeroUint()) {
+				if !overrideTimestamp.BigInt().IsUint64() {
+					return balances, errorsmod.Wrap(ErrOverflow, "override timestamp exceeds uint64 max")
+				}
 				now = overrideTimestamp
 			}
 
@@ -674,8 +677,16 @@ func IncrementBalances(
 			// Verify that the token IDs are valid
 
 			// 1. Check size == 1
-			if len(overrideTokenIds) != 1 {
+			if len(overrideTokenIds) != 1 || overrideTokenIds[0] == nil {
 				return balances, errorsmod.Wrapf(ErrInvalidTokenIds, "invalid token IDs override (length != 1)")
+			}
+
+			if overrideTokenIds[0].Start.IsNil() || overrideTokenIds[0].End.IsNil() {
+				return balances, errorsmod.Wrapf(ErrUintUnititialized, "invalid token IDs override (nil start or end)")
+			}
+
+			if overrideTokenIds[0].Start.IsZero() || !overrideTokenIds[0].Start.BigInt().IsUint64() || !overrideTokenIds[0].End.BigInt().IsUint64() {
+				return balances, errorsmod.Wrapf(ErrInvalidTokenIds, "invalid token IDs override (out of uint64 bounds)")
 			}
 
 			// 2. Check that the token IDs are the same
@@ -684,6 +695,9 @@ func IncrementBalances(
 			}
 
 			// 3. Check that the token IDs are specified as valid in the collection
+			if collection == nil {
+				return balances, errorsmod.Wrapf(ErrInvalidTokenIds, "invalid token IDs override (nil collection)")
+			}
 			isValid, err := SearchUintRangesForUint(overrideTokenIds[0].Start, collection.ValidTokenIds)
 			if err != nil || !isValid {
 				return balances, errorsmod.Wrapf(ErrInvalidTokenIds, "invalid token IDs override (not valid ID in collection)")
@@ -718,7 +732,7 @@ func safeUintAdd(a, b sdkmath.Uint) (sdkmath.Uint, error) {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUintUnititialized, "uint operand is nil")
 	}
 	res := new(big.Int).Add(a.BigInt(), b.BigInt())
-	if res.BitLen() > sdkmath.MaxBitLen {
+	if !res.IsUint64() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint addition overflow")
 	}
 	return sdkmath.NewUintFromBigInt(res), nil
@@ -729,7 +743,7 @@ func safeUintMul(a, b sdkmath.Uint) (sdkmath.Uint, error) {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUintUnititialized, "uint operand is nil")
 	}
 	res := new(big.Int).Mul(a.BigInt(), b.BigInt())
-	if res.BitLen() > sdkmath.MaxBitLen {
+	if !res.IsUint64() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint multiplication overflow")
 	}
 	return sdkmath.NewUintFromBigInt(res), nil
@@ -744,7 +758,7 @@ func safeUintAddSubOne(a, b sdkmath.Uint) (sdkmath.Uint, error) {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUnderflow, "uint subtraction underflow")
 	}
 	res.Sub(res, big.NewInt(1))
-	if res.BitLen() > sdkmath.MaxBitLen {
+	if !res.IsUint64() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint range end overflow")
 	}
 	return sdkmath.NewUintFromBigInt(res), nil

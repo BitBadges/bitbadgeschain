@@ -1419,6 +1419,17 @@ func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool)
 			if precalcDetails.Version.IsNil() {
 				return sdkerrors.Wrapf(ErrUintUnititialized, "version is uninitialized")
 			}
+
+			if opts := precalcDetails.PrecalculationOptions; opts != nil {
+				if !opts.OverrideTimestamp.IsNil() && opts.OverrideTimestamp.GT(sdkmath.NewUint(MaxUint64Value)) {
+					return sdkerrors.Wrapf(ErrOverflow, "override timestamp exceeds maximum uint64 value")
+				}
+				if len(opts.TokenIdsOverride) > 0 {
+					if err := ValidateRangesAreValid(opts.TokenIdsOverride, false, false); err != nil {
+						return sdkerrors.Wrapf(err, "invalid token IDs override")
+					}
+				}
+			}
 		}
 	}
 

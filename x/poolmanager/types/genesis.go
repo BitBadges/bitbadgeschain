@@ -28,11 +28,8 @@ func (gs GenesisState) Validate() error {
 	if err := gs.Params.Validate(); err != nil {
 		return err
 	}
-	for _, pair := range gs.DenomPairTakerFeeStore {
-		if pair.TakerFee.IsNil() {
-			return errors.New("uninitialized pair taker fee")
-		}
-		if err := validateDefaultTakerFee(pair.TakerFee); err != nil {
+	if len(gs.DenomPairTakerFeeStore) > 0 {
+		if err := validateDenomPairTakerFees(gs.DenomPairTakerFeeStore); err != nil {
 			return err
 		}
 	}
