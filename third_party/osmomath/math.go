@@ -2,19 +2,30 @@ package osmomath
 
 import (
 	"fmt"
+	"math/big"
 )
 
 // Don't EVER change after initializing
 // TODO: Analyze choice here.
 var powPrecision, _ = NewDecFromStr("0.00000001")
 
-const powIterationLimit = 150_000
+const powIterationLimit = 200
 
 var (
 	one_half Dec = MustNewDecFromStr("0.5")
 	one      Dec = OneDec()
 	two      Dec = MustNewDecFromStr("2")
 	ten      Dec = MustNewDecFromStr("10")
+
+	// Argument reduction bounds [2/3, 4/3] ensure |m - 1| <= 1/3 so the
+	// Maclaurin series converges geometrically with ratio <= 1/3 per term.
+	twoThirdsBigDec  = MustNewBigDecFromStr("0.666666666666666666666666666666666667")
+	fourThirdsBigDec = MustNewBigDecFromStr("1.333333333333333333333333333333333333")
+
+	// Stopping threshold in BigDec (36 decimals) for the reduced Maclaurin series.
+	// With |x| <= 1/3, the remaining tail satisfies |tail| < |term| * |x| / (1 - |x|) <= 0.5 * |term|.
+	// Stopping at 1e-26 bounds tail error below 5e-27 (far below Dec's 1e-18 ULP) in <= 55 iterations.
+	powApproxSeriesThreshold = MustNewBigDecFromStr("0.00000000000000000000000001")
 
 	// https://www.wolframalpha.com/input?i=2.718281828459045235360287471352662498&assumption=%22ClashPrefs%22+-%3E+%7B%22Math%22%7D
 	// nolint: unused
@@ -24,9 +35,6 @@ var (
 // Returns the internal "power precision".
 // All fractional exponentiation in osmosis is expected to be accurate up to
 // powPrecision.
-// *technically* the error term can be greater than this powPrecision,
-// but for small bases this bound applies. See comments in the PowApprox function
-// for more detail.
 func GetPowPrecision() Dec {
 	return powPrecision.Clone()
 }
@@ -41,6 +49,13 @@ func AbsDifferenceWithSign(a, b Dec) (Dec, bool) {
 	} else {
 		return a.NegMut().AddMut(b), true
 	}
+}
+
+func absDifferenceWithSignBigDec(a, b BigDec) (BigDec, bool) {
+	if a.GTE(b) {
+		return a.SubMut(b), false
+	}
+	return a.NegMut().AddMut(b), true
 }
 
 // func largeBasePow(base Dec, exp Dec) Dec {
@@ -85,12 +100,23 @@ func Pow(base Dec, exp Dec) Dec {
 // Contract: 0 < base <= 2
 // 0 <= exp < 1.
 func PowApprox(originalBase Dec, exp Dec, precision Dec) Dec {
+	res, _ := powApproxWithIters(originalBase, exp, precision)
+	return res
+}
+
+func powApproxWithIters(originalBase Dec, exp Dec, precision Dec) (Dec, int64) {
 	if !originalBase.IsPositive() {
 		panic(fmt.Errorf("base must be greater than 0"))
 	}
+	if exp.IsNegative() {
+		panic(fmt.Errorf("exponent must be non-negative"))
+	}
 
-	if exp.IsZero() {
-		return OneDec()
+	if exp.IsZero() || originalBase.Equal(one) {
+		return OneDec(), 0
+	}
+	if exp.Equal(one) {
+		return originalBase.Clone(), 0
 	}
 
 	// Common case optimization
@@ -100,81 +126,93 @@ func PowApprox(originalBase Dec, exp Dec, precision Dec) Dec {
 		if err != nil {
 			panic(err)
 		}
-		return output
+		return output, 0
 	}
-	// TODO: Make an approx-equal function, and then check if exp * 3 = 1, and do a check accordingly
 
-	// We compute this via taking the maclaurin series of (1 + x)^a
-	// where x = base - 1.
-	// The maclaurin series of (1 + x)^a = sum_{k=0}^{infty} binom(a, k) x^k
-	// Binom(a, k) takes the natural continuation on the first parameter, namely that
-	// Binom(a, k) = N/D, where D = k!, and N = a(a-1)(a-2)...(a-k+1)
-	// Next we show that the absolute value of each term is less than the last term.
-	// Note that the change in term n's value vs term n + 1 is a multiplicative factor of
-	// v_n = x(a - n) / (n+1)
-	// So if |v_n| < 1, we know that each term has a lesser impact on the result than the last.
-	// For our bounds on |x| < 1, |a| < 1,
-	// it suffices to see for what n is |v_n| < 1,
-	// in the worst parameterization of x = 1, a = -1.
-	// v_n = |(-1 + epsilon - n) / (n+1)|
-	// So |v_n| is always less than 1, as n ranges over the integers.
-	//
-	// Note that term_n of the expansion is 1 * prod_{i=0}^{n-1} v_i
-	// The error if we stop the expansion at term_n is:
-	// error_n = sum_{k=n+1}^{infty} term_k
-	// At this point we further restrict a >= 0, so 0 <= a < 1.
-	// Now we take the _INCORRECT_ assumption that if term_n < p, then
-	// error_n < p.
-	// This assumption is obviously wrong.
-	// However our usages of this function don't use the full domain.
-	// With a > 0, |x| << 1, and p sufficiently low, perhaps this actually is true.
+	// Reduce originalBase by exact powers of two into [2/3, 4/3] so that
+	// x = m - 1 satisfies |x| <= 1/3:
+	//   originalBase = m * 2^(-shiftNeg)  =>  originalBase^exp = m^exp / 2^(shiftNeg * exp)
+	//   originalBase = m * 2^(shiftPos)   =>  originalBase^exp = m^exp * 2^(shiftPos * exp)
+	// This keeps the Maclaurin series strictly geometrically convergent with
+	// ratio <= 1/3 per step, bounding both iteration count (<= 55) and tail error
+	// (|tail| <= 0.5 * |term| < 5e-27).
+	base := BigDecFromDec(originalBase)
+	expBig := BigDecFromDec(exp)
 
-	// TODO: Check with our parameterization
-	// TODO: If there's a bug, balancer is also wrong here :thonk:
+	var shiftNeg int64
+	for base.LT(twoThirdsBigDec) {
+		base.i.Lsh(base.i, 1)
+		shiftNeg++
+	}
+	var shiftPos int64
+	for base.GT(fourThirdsBigDec) {
+		base.i.Rsh(base.i, 1)
+		shiftPos++
+	}
 
-	base := originalBase.Clone()
-	x, xneg := AbsDifferenceWithSign(base, one)
-	term := OneDec()
-	sum := OneDec()
-	negative := false
-
-	a := exp.Clone()
-	bigK := NewDec(0)
-	// TODO: Document this computation via taylor expansion
-	for i := int64(1); term.GTE(precision); i++ {
-		// At each iteration, we need two values, i and i-1.
-		// To avoid expensive big.Int allocation, we reuse bigK variable.
-		// On this line, bigK == i-1.
-		c, cneg := AbsDifferenceWithSign(a, bigK)
-		// On this line, bigK == i.
-		bigK.SetInt64(i)
-		term.MulMut(c).MulMut(x).QuoMut(bigK)
-
-		// a is mutated on absDifferenceWithSign, reset
-		a.Set(exp)
-
-		if term.IsZero() {
-			break
-		}
-		if xneg {
-			negative = !negative
-		}
-
-		if cneg {
-			negative = !negative
-		}
-
-		if negative {
-			sum.SubMut(term)
-		} else {
-			sum.AddMut(term)
-		}
-
-		if i == powIterationLimit {
-			panic(fmt.Errorf("failed to reach precision within %d iterations, best guess: %s for %s^%s", powIterationLimit, sum, originalBase, exp))
+	threshold := powApproxSeriesThreshold
+	if precision.IsPositive() {
+		precBig := BigDecFromDec(precision)
+		if precBig.LT(threshold) {
+			threshold = precBig
 		}
 	}
-	return sum
+
+	x, xneg := absDifferenceWithSignBigDec(base, oneBigDec)
+	sum := OneBigDec()
+	var iters int64
+	if !x.IsZero() {
+		term := OneBigDec()
+		negative := false
+		a := expBig.Clone()
+		bigK := ZeroBigDec()
+		bigI := new(big.Int)
+
+		for i := int64(1); term.GTE(threshold); i++ {
+			iters = i
+			// On this line, bigK == i-1.
+			c, cneg := absDifferenceWithSignBigDec(a, bigK)
+			// Advance bigK to i.
+			bigK.AddMut(oneBigDec)
+			bigI.SetInt64(i)
+
+			term.MulMut(c).MulMut(x)
+			term.i.Quo(term.i, bigI)
+
+			// a is mutated by absDifferenceWithSignBigDec, reset to expBig.
+			a.i.Set(expBig.i)
+
+			if term.IsZero() {
+				break
+			}
+			if xneg {
+				negative = !negative
+			}
+			if cneg {
+				negative = !negative
+			}
+
+			if negative {
+				sum.SubMut(term)
+			} else {
+				sum.AddMut(term)
+			}
+
+			if i == powIterationLimit {
+				panic(fmt.Errorf("failed to reach precision within %d iterations, best guess: %s for %s^%s", powIterationLimit, sum, originalBase, exp))
+			}
+		}
+	}
+
+	if shiftNeg > 0 {
+		scale := Exp2(expBig.MulInt64(shiftNeg))
+		sum.QuoTruncateMut(scale)
+	} else if shiftPos > 0 {
+		scale := Exp2(expBig.MulInt64(shiftPos))
+		sum = sum.MulTruncate(scale)
+	}
+
+	return sum.Dec(), iters
 }
 
 // OrderOfMagnitude calculates the order of magnitude without using logarithms.
