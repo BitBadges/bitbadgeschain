@@ -577,3 +577,71 @@ func TestComputeTransferDigestWithCtx_GasMetering(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, pureDigest, meteredDigest)
 }
+
+func makeNonOverlappingSlabInput(numTokenIds, numTimeSlabs int) []*Balance {
+	tokenRanges := make([]*UintRange, 0, numTokenIds)
+	for i := 0; i < numTokenIds; i++ {
+		id := sdkmath.NewUint(uint64(i*2 + 1))
+		tokenRanges = append(tokenRanges, CreateUintRange(id, id))
+	}
+
+	timeRanges := make([]*UintRange, 0, numTimeSlabs)
+	for i := 0; i < numTimeSlabs; i++ {
+		ts := sdkmath.NewUint(uint64(i*2 + 1))
+		timeRanges = append(timeRanges, CreateUintRange(ts, ts))
+	}
+
+	maxTime := sdkmath.NewUint(uint64(numTimeSlabs*2 + 10))
+	disjointToken := sdkmath.NewUint(1_000_000)
+
+	return []*Balance{
+		{
+			Amount:         sdkmath.NewUint(5),
+			TokenIds:       tokenRanges,
+			OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), maxTime)},
+		},
+		{
+			Amount:         sdkmath.NewUint(5),
+			TokenIds:       []*UintRange{CreateUintRange(disjointToken, disjointToken)},
+			OwnershipTimes: timeRanges,
+		},
+	}
+}
+
+func TestComputeTransferDigestWithCtx_GasScalesWithRanges(t *testing.T) {
+	measureSlabGas := func(numTokenIds, numTimeSlabs int) uint64 {
+		// Use a gas-metered context without underlying context.Context to isolate slab & hash metering.
+		ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+		_, err := ComputeTransferDigestWithCtx(ctx, "bb1alice", "bb1bob", makeNonOverlappingSlabInput(numTokenIds, numTimeSlabs))
+		require.NoError(t, err)
+		return ctx.GasMeter().GasConsumed()
+	}
+
+	// Scaling TokenIds with fixed OwnershipTimes slabs must scale gas strictly beyond flat per-entry scan cost.
+	gasT2 := measureSlabGas(2, 10)
+	gasT20 := measureSlabGas(20, 10)
+	gasT80 := measureSlabGas(80, 10)
+	require.Less(t, gasT2, gasT20)
+	require.Less(t, gasT20, gasT80)
+	// Confirm per-range copy/sort/format gas dominates over flat 20 gas * (slabs * entries).
+	require.Greater(t, gasT80-gasT2, uint64(10_000))
+
+	// Scaling OwnershipTimes slabs with fixed TokenIds must also scale gas strictly.
+	gasY2 := measureSlabGas(10, 2)
+	gasY10 := measureSlabGas(10, 10)
+	gasY30 := measureSlabGas(10, 30)
+	require.Less(t, gasY2, gasY10)
+	require.Less(t, gasY10, gasY30)
+}
+
+func TestComputeTransferDigest_SlabRangeWorkCeiling(t *testing.T) {
+	// Moderate input within MaxDigestSlabRangeWork succeeds.
+	_, err := ComputeTransferDigest("bb1alice", "bb1bob", makeNonOverlappingSlabInput(20, 20))
+	require.NoError(t, err)
+
+	// Excessive slab range expansion (500 TokenIds across ~500 elementary time slabs = ~250k copies > 100k limit)
+	// is rejected cleanly before unbounded allocation.
+	_, err = ComputeTransferDigest("bb1alice", "bb1bob", makeNonOverlappingSlabInput(500, 250))
+	require.Error(t, err)
+	require.ErrorContains(t, err, "exceeds maximum allowed")
+}
