@@ -3932,3 +3932,74 @@ func (s *KeeperTestSuite) TestRouteExactAmountOutRespectsTokenInMaxIncludingTake
 	s.Require().NoError(err)
 	s.Require().True(paid.LTE(preFeeIn.Amount))
 }
+
+// TestRouteExactAmountOutTwoHopRespectsTokenInMaxIncludingTakerFee verifies that
+// on a 2-hop RouteExactAmountOut swap where hop 0 has a non-zero taker fee,
+// tokenInMaxAmount is enforced against the total input including hop 0's taker fee
+// rather than hop 0's pool input alone.
+func (s *KeeperTestSuite) TestRouteExactAmountOutTwoHopRespectsTokenInMaxIncludingTakerFee() {
+	s.SetupTest()
+	k := s.App.PoolManagerKeeper
+	sender := s.TestAccs[0]
+
+	pool1Coins := sdk.NewCoins(sdk.NewCoin(FOO, defaultInitPoolAmount), sdk.NewCoin(BAR, defaultInitPoolAmount))
+	pool2Coins := sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(BAZ, defaultInitPoolAmount))
+	s.FundAcc(sender, pool1Coins.Add(pool2Coins...))
+	pool1ID := s.CreatePoolFromTypeWithCoinsAndSpreadFactor(types.Balancer, pool1Coins, defaultPoolSpreadFactor)
+	pool2ID := s.CreatePoolFromTypeWithCoinsAndSpreadFactor(types.Balancer, pool2Coins, defaultPoolSpreadFactor)
+
+	// Fund sender generously for the 2-hop swap input + taker fee.
+	s.FundAcc(sender, sdk.NewCoins(sdk.NewCoin(FOO, defaultInitPoolAmount)))
+
+	// Configure a 1% taker fee on hop 0 (FOO -> BAR), leaving hop 1 (BAR -> BAZ) at 0%.
+	hop0TakerFee := osmomath.MustNewDecFromStr("0.01")
+	k.SetDenomPairTakerFee(s.Ctx, FOO, BAR, hop0TakerFee)
+
+	routes := []types.SwapAmountOutRoute{
+		{PoolId: pool1ID, TokenInDenom: FOO},
+		{PoolId: pool2ID, TokenInDenom: BAR},
+	}
+	tokenOut := sdk.NewCoin(BAZ, defaultSwapAmount)
+
+	// Compute hop 1's required BAR input and hop 0's raw pool FOO input (before taker fee).
+	pool2, err := s.App.GammKeeper.GetPoolAndPoke(s.Ctx, pool2ID)
+	s.Require().NoError(err)
+	barNeededForPool2, err := pool2.CalcInAmtGivenOut(s.Ctx, sdk.NewCoins(tokenOut), BAR, defaultPoolSpreadFactor)
+	s.Require().NoError(err)
+
+	pool1, err := s.App.GammKeeper.GetPoolAndPoke(s.Ctx, pool1ID)
+	s.Require().NoError(err)
+	hop0PoolIn, err := pool1.CalcInAmtGivenOut(s.Ctx, sdk.NewCoins(barNeededForPool2), FOO, defaultPoolSpreadFactor)
+	s.Require().NoError(err)
+
+	totalInWithTakerFee, expectedTakerFee := poolmanager.CalcTakerFeeExactOut(hop0PoolIn, hop0TakerFee)
+	s.Require().True(hop0PoolIn.Amount.LT(totalInWithTakerFee.Amount))
+	s.Require().True(expectedTakerFee.IsPositive())
+
+	estimatedTotalIn, err := k.MultihopEstimateInGivenExactAmountOut(s.Ctx, routes, tokenOut)
+	s.Require().NoError(err)
+	s.Require().Equal(totalInWithTakerFee.Amount, estimatedTotalIn)
+
+	// tokenInMaxAmount covering hop 0's pool input alone (excluding taker fee) must be rejected.
+	cacheCtx, _ := s.Ctx.CacheContext()
+	_, err = k.RouteExactAmountOut(cacheCtx, sender, routes, hop0PoolIn.Amount, tokenOut)
+	s.Require().ErrorIs(err, types.ErrTokenInExceedsMax, "2-hop swap must fail when tokenInMaxAmount only covers hop 0 pool input without taker fee")
+
+	// Boundary: 1 unit below pool input + taker fee must also be rejected.
+	cacheCtx2, _ := s.Ctx.CacheContext()
+	_, err = k.RouteExactAmountOut(cacheCtx2, sender, routes, totalInWithTakerFee.Amount.SubRaw(1), tokenOut)
+	s.Require().ErrorIs(err, types.ErrTokenInExceedsMax)
+
+	// tokenInMaxAmount covering hop 0's pool input + taker fee succeeds and transfers exact expected amounts.
+	fooBefore := s.App.BankKeeper.GetBalance(s.Ctx, sender, FOO).Amount
+	bazBefore := s.App.BankKeeper.GetBalance(s.Ctx, sender, BAZ).Amount
+	distrAddr := s.App.DistrKeeper.GetDistributionAccount(s.Ctx).GetAddress()
+	distrFooBefore := s.App.BankKeeper.GetBalance(s.Ctx, distrAddr, FOO).Amount
+
+	paid, err := k.RouteExactAmountOut(s.Ctx, sender, routes, totalInWithTakerFee.Amount, tokenOut)
+	s.Require().NoError(err)
+	s.Require().Equal(totalInWithTakerFee.Amount, paid)
+	s.Require().Equal(fooBefore.Sub(totalInWithTakerFee.Amount), s.App.BankKeeper.GetBalance(s.Ctx, sender, FOO).Amount)
+	s.Require().Equal(bazBefore.Add(tokenOut.Amount), s.App.BankKeeper.GetBalance(s.Ctx, sender, BAZ).Amount)
+	s.Require().Equal(distrFooBefore.Add(expectedTakerFee.Amount), s.App.BankKeeper.GetBalance(s.Ctx, distrAddr, FOO).Amount)
+}

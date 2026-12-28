@@ -68,7 +68,7 @@ type calcJoinSharesTestCase struct {
 // see calcJoinSharesTestCase struct definition.
 var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 2_499_999_968_750 = 1e20 * (( 1 + (50,000 / 1e12))^0.5 - 1)
@@ -88,7 +88,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(2_499_999_968_750),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 		//
 		// 2_487_500_000_000 = 1e20 * (( 1 + (50,000 * (1 - (1 - 0.5) * 0.01) / 1e12))^0.5 - 1)
@@ -109,7 +109,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(2_487_500_000_000),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 		//
 		// 1_262_500_000_000 = 1e20 * (( 1 + (50,000 * (1 - (1 - 0.5) * 0.99) / 1e12))^0.5 - 1)
@@ -130,7 +130,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(1_262_500_000_000),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 		//
 		// 321_875_000_000 = 1e20 * (( 1 + (50,000 * (1 - (1 - 0.25) * 0.99) / 1e12))^0.25 - 1)
@@ -157,7 +157,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(321_875_000_000),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 4_159_722_200_000 = 1e20 * (( 1 + (50,000 / 1e12))^0.83 - 1)
@@ -183,7 +183,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(4_166_666_649_306),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 4_159_722_200_000 = 1e20 * (( 1 + (50,000 * (1 - (1 - 0.83) * 0.01) / 1e12))^0.83 - 1)
@@ -209,7 +209,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(4_159_722_200_000),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 833_333_315_972 = 1e20 * (( 1 + (50,000 / 1e12))^0.167 - 1)
@@ -238,7 +238,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(833_333_315_972),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 819_444_430_000 = 1e20 * (( 1 + (50,000 * (1 - (1 - 0.167) * 0.02) / 1e12))^0.167 - 1)
@@ -267,7 +267,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(819_444_430_000),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 9_775_731_930_496_140_648 = 1e20 * (( 1 + (117552 / 156_736))^0.167 - 1)
@@ -297,7 +297,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewIntFromUint64(9_775_731_930_496_140_648),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 9_644_655_900_000_000_000 = 1e20 * (( 1 + (117552 * (1 - (1 - 0.167) * 0.02) / 156_736))^0.167 - 1)
@@ -327,7 +327,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewIntFromUint64(9_644_655_900_000_000_000),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 6_504_012_121_638_943_579 = 1e20 * (( 1 + (499_990 / 500_000))^0.09 - 1)
@@ -357,7 +357,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewIntFromUint64(6_504_012_121_638_943_579),
 	},
 	{
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 		//
 		// 6_504_099_261_800_144_638 = 1e20 * (( 1 + (499_000 / 500_000))^0.09 - 1)
@@ -550,7 +550,7 @@ var multiAssetUnevenInputTestCases = []calcJoinSharesTestCase{
 		// For uosmos and uatom
 		// join pool is first done to the extent where the ratio can be preserved, which is 25,000 uosmo and 25,000 uatom
 		// then we perform single asset deposit for the remaining 25,000 uatom with the equation below
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 		// 1_249_999_960_937 = (1e20 + 2.5e12) * (( 1 + (25000 * 1 / 1000000025000))^0.5 - 1) (without fee)
 		//
@@ -578,7 +578,7 @@ var multiAssetUnevenInputTestCases = []calcJoinSharesTestCase{
 		// For uosmos and uatom
 		// join pool is first done to the extent where the ratio can be preserved, which is 25,000 uosmo and 25,000 uatom
 		// then we perform single asset deposit for the remaining 25,000 uatom with the equation below
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 		// 1_243_750_000_000 = (1e20 + 2.5e12)*  (( 1 + (25000 * (1 - (1 - 0.5) * 0.01) / 1000000025000))^0.5 - 1)
 		//
@@ -607,7 +607,7 @@ var multiAssetUnevenInputTestCases = []calcJoinSharesTestCase{
 		// then we perform single asset deposit for the remaining 37,500 uatom with the equation below
 		//
 		// For uatom:
-		// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+		// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 		// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 		// 609,374,990,000 = (1e20 + 1,250,000,000,000) *  (( 1 + (37,500 * (1 - (1 - 1/6) * 0.03) / 10,000,00,025,000))^1/6 - 1)
 		//

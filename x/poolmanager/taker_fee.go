@@ -9,6 +9,7 @@ import (
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/gogoproto/proto"
 )
 
 func (k *Keeper) GetDefaultTakerFee(ctx sdk.Context) osmomath.Dec {
@@ -99,6 +100,8 @@ func (k Keeper) GetTradingPairTakerFee(ctx sdk.Context, tokenInDenom, tokenOutDe
 }
 
 // GetAllTradingPairTakerFees returns all the custom taker fees for trading pairs.
+// Adapted from upstream Osmosis (Apache-2.0): unmarshal iterator.Value() directly
+// rather than performing a redundant KVStore lookup per key.
 func (k Keeper) GetAllTradingPairTakerFees(ctx sdk.Context) ([]types.DenomPairTakerFee, error) {
 	store := ctx.KVStore(k.storeKey)
 	iterator := storetypes.KVStoreReversePrefixIterator(store, types.DenomTradePairPrefix)
@@ -107,7 +110,9 @@ func (k Keeper) GetAllTradingPairTakerFees(ctx sdk.Context) ([]types.DenomPairTa
 	var takerFees []types.DenomPairTakerFee
 	for ; iterator.Valid(); iterator.Next() {
 		takerFee := &sdk.DecProto{}
-		osmoutils.MustGet(store, iterator.Key(), takerFee)
+		if err := proto.Unmarshal(iterator.Value(), takerFee); err != nil {
+			return nil, err
+		}
 		tokenInDenom, tokenOutDenom, err := types.ParseDenomTradePairKey(iterator.Key())
 		if err != nil {
 			return nil, err
