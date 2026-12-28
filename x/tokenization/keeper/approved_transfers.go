@@ -8,7 +8,6 @@ import (
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
-	approvalcriteria "github.com/bitbadges/bitbadgeschain/x/tokenization/approval_criteria"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
@@ -44,6 +43,26 @@ func (k Keeper) DeductAndGetUserApprovals(
 	approvals, err := FilterApprovalsWithPrioritizedHandling(_approvals, transfer, approvalLevel, approverAddress)
 	if err != nil {
 		return []*UserApprovalsToCheck{}, err
+	}
+
+	// Lazily compute and cache the canonical transfer digest at most once per
+	// (fromAddress, toAddress, originalTransferBalances) leg across all approvals,
+	// VotingChallenges, ETHSignatureChallenges, and resetAfterExecution.
+	var (
+		cachedTransferDigest string
+		hasTransferDigest    bool
+	)
+	getTransferDigest := func(evalCtx sdk.Context) (string, error) {
+		if hasTransferDigest {
+			return cachedTransferDigest, nil
+		}
+		digest, digestErr := types.ComputeTransferDigestWithCtx(evalCtx, fromAddress, toAddress, originalTransferBalances)
+		if digestErr != nil {
+			return "", digestErr
+		}
+		cachedTransferDigest = digest
+		hasTransferDigest = true
+		return cachedTransferDigest, nil
 	}
 
 	potentialErrors := []string{}
@@ -205,14 +224,11 @@ func (k Keeper) DeductAndGetUserApprovals(
 			}
 
 			// Run all applicable checkers dynamically (includes basic validation and approval criteria).
-			// VotingChallenges are evaluated after predetermined-balance / allowAmountScaling validation
-			// so payload-bound voting challenges receive the validated post-scaling originalTransferBalances.
+			// VotingChallenges are evaluated separately after predetermined-balance / allowAmountScaling
+			// validation so payload-bound challenges receive the validated post-scaling digest.
 			checkers := k.GetApprovalCriteriaCheckers(approval)
 			checkerFailed := false
 			for _, checker := range checkers {
-				if _, isVoting := checker.(*approvalcriteria.VotingChallengesChecker); isVoting {
-					continue
-				}
 				detErrMsg, err := checker.Check(cachedCtx, approval, collection, toAddress, fromAddress, initiatedBy, approvalLevel, approverAddress, transfer.MerkleProofs, transfer.EthSignatureProofs, transfer.Memo, isExplicitlyPrioritized)
 				if err != nil {
 					checkerName := checker.Name()
@@ -302,10 +318,9 @@ func (k Keeper) DeductAndGetUserApprovals(
 			}
 
 			// Evaluate VotingChallenges after predetermined-balance / allowAmountScaling validation
-			// so payload-bound challenges bind to the exact validated post-scaling transfer payload.
+			// using the cached canonical transfer digest getter.
 			if len(approvalCriteria.VotingChallenges) > 0 {
-				votingChecker := approvalcriteria.NewVotingChallengesChecker(&votingServiceAdapter{keeper: &k})
-				detErrMsg, err := votingChecker.CheckWithBalances(
+				detErrMsg, err := k.CheckVotingChallenges(
 					cachedCtx,
 					approval,
 					collection,
@@ -314,13 +329,13 @@ func (k Keeper) DeductAndGetUserApprovals(
 					initiatedBy,
 					approvalLevel,
 					approverAddress,
-					originalTransferBalances,
+					getTransferDigest,
 				)
 				if err != nil {
 					if detErrMsg != "" {
-						addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: %s", votingChecker.Name(), detErrMsg))
+						addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("VotingChallenges: %s", detErrMsg))
 					} else {
-						addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: approval criteria check failed", votingChecker.Name()))
+						addPotentialError(isExplicitlyPrioritized, idx, "VotingChallenges: approval criteria check failed")
 					}
 					rollbackOnFailure()
 					continue
@@ -365,9 +380,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 				transfer,
 				approval,
 				transferMetadata,
-				fromAddress,
-				toAddress,
-				originalTransferBalances,
+				getTransferDigest,
 			)
 			if err != nil {
 				if detErrMsg != "" {
@@ -508,20 +521,12 @@ func (k Keeper) DeductAndGetUserApprovals(
 
 			// Handle voting challenge reset-after-execution
 			if approvalCriteria != nil && len(approvalCriteria.VotingChallenges) > 0 {
-				var (
-					resetDigest    string
-					hasResetDigest bool
-				)
 				for _, challenge := range approvalCriteria.VotingChallenges {
 					if challenge != nil && challenge.ResetAfterExecution {
 						if challenge.BindTransferPayload {
-							if !hasResetDigest {
-								var err error
-								resetDigest, err = types.ComputeTransferDigest(fromAddress, toAddress, originalTransferBalances)
-								if err != nil {
-									return nil, sdkerrors.Wrapf(err, "failed to compute transfer digest for reset after execution on proposal %s", challenge.ProposalId)
-								}
-								hasResetDigest = true
+							resetDigest, err := getTransferDigest(ctx)
+							if err != nil {
+								return nil, sdkerrors.Wrapf(err, "failed to compute transfer digest for reset after execution on proposal %s", challenge.ProposalId)
 							}
 							if err := k.DeleteAllVotesForProposalWithDigest(ctx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, resetDigest, challenge.Voters); err != nil {
 								return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)

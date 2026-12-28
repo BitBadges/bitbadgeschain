@@ -100,6 +100,23 @@ func (a *evmQueryServiceAdapter) ExecuteEVMQuery(ctx sdk.Context, callerAddress 
 	return a.keeper.ExecuteEVMQueryWithCaller(ctx, callerAddress, contractAddress, calldata, gasLimit)
 }
 
+// CheckVotingChallenges evaluates all VotingChallenges on approval using the provided
+// lazy transfer digest getter (may be nil for unbound challenges).
+func (k *Keeper) CheckVotingChallenges(
+	ctx sdk.Context,
+	approval *types.CollectionApproval,
+	collection *types.TokenCollection,
+	to string,
+	from string,
+	initiator string,
+	approvalLevel string,
+	approverAddress string,
+	getTransferDigest func(sdk.Context) (string, error),
+) (string, error) {
+	checker := approvalcriteria.NewVotingChallengesChecker(&votingServiceAdapter{keeper: k})
+	return checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, getTransferDigest)
+}
+
 // GetApprovalCriteriaCheckers returns all applicable checkers for the given approval
 // This includes basic validation checkers (address matching, transfer times) and approval criteria checkers
 // NOTE: This method uses a pointer receiver to ensure adapters reference the actual keeper
@@ -165,11 +182,8 @@ func (k *Keeper) GetApprovalCriteriaCheckers(approval *types.CollectionApproval)
 		checkers = append(checkers, approvalcriteria.NewDynamicStoreChallengesChecker(dynamicStoreService))
 	}
 
-	// VotingChallenges checker
-	if len(approvalCriteria.VotingChallenges) > 0 {
-		votingService := &votingServiceAdapter{keeper: k}
-		checkers = append(checkers, approvalcriteria.NewVotingChallengesChecker(votingService))
-	}
+	// Note: VotingChallenges are evaluated directly via CheckVotingChallenges after
+	// predetermined-balance / allowAmountScaling validation with the cached transfer digest getter.
 
 	// EVMQueryChallenges checker
 	if len(approvalCriteria.EvmQueryChallenges) > 0 {

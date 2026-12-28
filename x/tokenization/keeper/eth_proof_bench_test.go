@@ -32,7 +32,7 @@ func BenchmarkV35ETHProofBatch(b *testing.B) {
 	var gas uint64
 	for i := 0; i < b.N; i++ {
 		ctx := chain.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
-		_, err := chain.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.OneUint(), transfer, approval, keeper.TransferMetadata{InitiatedBy: "benchmark", ApprovalLevel: "collection"}, "", "", nil)
+		_, err := chain.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.OneUint(), transfer, approval, keeper.TransferMetadata{InitiatedBy: "benchmark", ApprovalLevel: "collection"}, nil)
 		if err == nil {
 			b.Fatal("wrong signer unexpectedly accepted")
 		}

@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
@@ -8,6 +9,8 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -411,4 +414,166 @@ func TestETHSignatureChallengeMessageBound(t *testing.T) {
 
 	digest2 := strings.Repeat("cd", 32)
 	require.NotEqual(t, v3, ETHSignatureChallengeMessageBound("bitbadges-1", "nonce-1", "bb1init", "1", "", "collection", "app-1", "ch-1", digest2))
+}
+
+func TestComputeTransferDigest_V5_LShapeUShapeAndMaxUint64Slabs(t *testing.T) {
+	// V5: L-shape 2D canonicalization — order-independent and decomposition-independent
+	balA := &Balance{
+		Amount:         sdkmath.NewUint(5),
+		TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))},
+		OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))},
+	}
+	balB := &Balance{
+		Amount:         sdkmath.NewUint(5),
+		TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))},
+		OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(11), sdkmath.NewUint(20))},
+	}
+	balC := &Balance{
+		Amount:         sdkmath.NewUint(5),
+		TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(2), sdkmath.NewUint(2))},
+		OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))},
+	}
+
+	lDecompositions := []struct {
+		name     string
+		balances []*Balance
+	}{
+		{"ABC", []*Balance{balA, balB, balC}},
+		{"ACB", []*Balance{balA, balC, balB}},
+		{"CBA", []*Balance{balC, balB, balA}},
+		{
+			"VerticalSplit",
+			[]*Balance{
+				{
+					Amount:         sdkmath.NewUint(5),
+					TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))},
+					OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(20))},
+				},
+				{
+					Amount:         sdkmath.NewUint(5),
+					TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(2), sdkmath.NewUint(2))},
+					OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))},
+				},
+			},
+		},
+		{
+			"HorizontalSplit",
+			[]*Balance{
+				{
+					Amount:         sdkmath.NewUint(5),
+					TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(2))},
+					OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))},
+				},
+				{
+					Amount:         sdkmath.NewUint(5),
+					TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))},
+					OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(11), sdkmath.NewUint(20))},
+				},
+			},
+		},
+	}
+
+	expectedV5Preimage := "BitBadges Transfer Digest v1\n" +
+		"8:bb1alice" +
+		"6:bb1bob" +
+		"1:2" +
+		"1:5" + "1:1" + "1:1" + "1:1" + "1:1" + "2:11" + "2:20" +
+		"1:5" + "1:1" + "1:1" + "1:2" + "1:1" + "1:1" + "2:10"
+	const expectedV5Digest = "046242f2d16e87280134b0ccefaba4d14b44cea209a3848458ea4912287c605c"
+	sumV5 := sha256.Sum256([]byte(expectedV5Preimage))
+	require.Equal(t, expectedV5Digest, hex.EncodeToString(sumV5[:]))
+
+	for _, tc := range lDecompositions {
+		t.Run("LShape_"+tc.name, func(t *testing.T) {
+			canonical, err := CanonicalizeBalancesForDigest(tc.balances)
+			require.NoError(t, err)
+			require.Len(t, canonical, 2)
+			require.Equal(t, sdkmath.NewUint(5), canonical[0].Amount)
+			require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))}, canonical[0].TokenIds)
+			require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(11), sdkmath.NewUint(20))}, canonical[0].OwnershipTimes)
+			require.Equal(t, sdkmath.NewUint(5), canonical[1].Amount)
+			require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(2))}, canonical[1].TokenIds)
+			require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))}, canonical[1].OwnershipTimes)
+
+			preimage, err := TransferDigestPreimage("bb1alice", "bb1bob", tc.balances)
+			require.NoError(t, err)
+			require.Equal(t, expectedV5Preimage, preimage)
+
+			digest, err := ComputeTransferDigest("bb1alice", "bb1bob", tc.balances)
+			require.NoError(t, err)
+			require.Equal(t, expectedV5Digest, digest)
+			t.Logf("GOLDEN V5 (%s) => %s", tc.name, digest)
+		})
+	}
+
+	// U-shape 2D canonicalization: disjoint time bands sharing identical X(Y_k) coalesce into one entry
+	uHorizontal := []*Balance{
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))}},
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(3), sdkmath.NewUint(3))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))}},
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(3))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(11), sdkmath.NewUint(20))}},
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(21), sdkmath.NewUint(30))}},
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(3), sdkmath.NewUint(3))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(21), sdkmath.NewUint(30))}},
+	}
+	uVertical := []*Balance{
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(30))}},
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(2), sdkmath.NewUint(2))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(11), sdkmath.NewUint(20))}},
+		{Amount: sdkmath.NewUint(5), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(3), sdkmath.NewUint(3))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(30))}},
+	}
+	uCanonH, err := CanonicalizeBalancesForDigest(uHorizontal)
+	require.NoError(t, err)
+	require.Len(t, uCanonH, 2)
+	// len(TokenIds)=1 ([1-3]) sorts before len(TokenIds)=2 ([1-1],[3-3])
+	require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(3))}, uCanonH[0].TokenIds)
+	require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(11), sdkmath.NewUint(20))}, uCanonH[0].OwnershipTimes)
+	require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1)), CreateUintRange(sdkmath.NewUint(3), sdkmath.NewUint(3))}, uCanonH[1].TokenIds)
+	require.Equal(t, []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10)), CreateUintRange(sdkmath.NewUint(21), sdkmath.NewUint(30))}, uCanonH[1].OwnershipTimes)
+
+	dUH, err := ComputeTransferDigest("bb1alice", "bb1bob", uHorizontal)
+	require.NoError(t, err)
+	dUV, err := ComputeTransferDigest("bb1alice", "bb1bob", uVertical)
+	require.NoError(t, err)
+	require.Equal(t, dUH, dUV)
+
+	// math.MaxUint64 boundary slab test (ensures r.End + 1 never overflows)
+	maxU64 := sdkmath.NewUint(math.MaxUint64)
+	maxMinus1 := sdkmath.NewUint(math.MaxUint64 - 1)
+	maxSlabVertical := []*Balance{
+		{Amount: sdkmath.NewUint(9), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(100), maxU64)}},
+		{Amount: sdkmath.NewUint(9), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(2), sdkmath.NewUint(2))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(100), maxMinus1)}},
+	}
+	maxSlabHorizontal := []*Balance{
+		{Amount: sdkmath.NewUint(9), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(2))}, OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(100), maxMinus1)}},
+		{Amount: sdkmath.NewUint(9), TokenIds: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))}, OwnershipTimes: []*UintRange{CreateUintRange(maxU64, maxU64)}},
+	}
+	dMaxV, err := ComputeTransferDigest("Mint", "bb1bob", maxSlabVertical)
+	require.NoError(t, err)
+	dMaxH, err := ComputeTransferDigest("Mint", "bb1bob", maxSlabHorizontal)
+	require.NoError(t, err)
+	require.Equal(t, dMaxV, dMaxH)
+}
+
+func TestComputeTransferDigestWithCtx_GasMetering(t *testing.T) {
+	balances := []*Balance{
+		{
+			Amount:         sdkmath.NewUint(5),
+			TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(1))},
+			OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(10))},
+		},
+		{
+			Amount:         sdkmath.NewUint(5),
+			TokenIds:       []*UintRange{CreateUintRange(sdkmath.NewUint(2), sdkmath.NewUint(2))},
+			OwnershipTimes: []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(20))},
+		},
+	}
+
+	ctx := sdk.Context{}.WithContext(context.Background()).WithGasMeter(storetypes.NewInfiniteGasMeter())
+	require.Equal(t, uint64(0), ctx.GasMeter().GasConsumed())
+
+	meteredDigest, err := ComputeTransferDigestWithCtx(ctx, "bb1alice", "bb1bob", balances)
+	require.NoError(t, err)
+	require.Greater(t, ctx.GasMeter().GasConsumed(), TransferDigestHashBaseGas)
+
+	pureDigest, err := ComputeTransferDigest("bb1alice", "bb1bob", balances)
+	require.NoError(t, err)
+	require.Equal(t, pureDigest, meteredDigest)
 }

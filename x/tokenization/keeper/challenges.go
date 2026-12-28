@@ -324,9 +324,7 @@ func (k Keeper) HandleETHSignatureChallenges(
 	transfer *types.Transfer,
 	approval *types.CollectionApproval,
 	transferMetadata TransferMetadata,
-	fromAddress string,
-	toAddress string,
-	originalTransferBalances []*types.Balance,
+	getTransferDigest func(sdk.Context) (string, error),
 ) (string, error) {
 	initiatorAddress := transferMetadata.InitiatedBy
 	approverAddress := transferMetadata.ApproverAddress
@@ -336,11 +334,6 @@ func (k Keeper) HandleETHSignatureChallenges(
 	if err := types.ValidateETHSignatureProofs(ethSignatureProofs); err != nil {
 		return err.Error(), err
 	}
-
-	var (
-		cachedTransferDigest string
-		hasTransferDigest    bool
-	)
 
 	for _, challenge := range challenges {
 		if challenge == nil || challenge.Signer == "" {
@@ -354,16 +347,16 @@ func (k Keeper) HandleETHSignatureChallenges(
 
 		var transferDigest string
 		if challenge.BindTransferPayload {
-			if !hasTransferDigest {
-				var err error
-				cachedTransferDigest, err = types.ComputeTransferDigest(fromAddress, toAddress, originalTransferBalances)
-				if err != nil {
-					detErrMsg := fmt.Sprintf("failed to compute transfer digest: %s", err.Error())
-					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-				}
-				hasTransferDigest = true
+			if getTransferDigest == nil {
+				detErrMsg := "transfer digest provider is nil for payload-bound ETH signature challenge"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 			}
-			transferDigest = cachedTransferDigest
+			var err error
+			transferDigest, err = getTransferDigest(ctx)
+			if err != nil {
+				detErrMsg := fmt.Sprintf("failed to compute transfer digest: %s", err.Error())
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
 		}
 
 		var (

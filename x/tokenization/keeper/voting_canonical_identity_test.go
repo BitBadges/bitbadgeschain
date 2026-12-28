@@ -107,12 +107,8 @@ func (suite *TestSuite) TestV35DualSpellingVotersKeepSeparateWeights() {
 	tracker, found := k.GetVotingChallengeTrackerFromStore(suite.ctx, trackerKey)
 	suite.Require().True(found)
 	suite.Require().True(tracker.QuorumReachedTimestamp.IsZero(), "39%% weighted yes is below 40%% quorum threshold")
-	for _, checker := range k.GetApprovalCriteriaCheckers(approval) {
-		if checker.Name() == "VotingChallenges" {
-			_, err := checker.Check(suite.ctx, approval, collection, alice, "Mint", alice, "collection", "", nil, nil, "", true)
-			suite.Require().ErrorContains(err, "threshold not met")
-		}
-	}
+	_, err = k.CheckVotingChallenges(suite.ctx, approval, collection, alice, "Mint", alice, "collection", "", nil)
+	suite.Require().ErrorContains(err, "threshold not met")
 	msg.YesWeight = sdkmath.NewUint(50)
 	_, err = server.CastVote(wctx, msg)
 	suite.Require().NoError(err)
@@ -173,20 +169,12 @@ func (suite *TestSuite) TestV35VotingApproverMigrationCollisionsAndDelay() {
 	suite.Require().Equal(sdkmath.NewUint(40), isolatedTracker.QuorumReachedTimestamp)
 	approval := &types.CollectionApproval{ApprovalId: approvalID, ApprovalCriteria: &types.ApprovalCriteria{VotingChallenges: []*types.VotingChallenge{challenge}}}
 	checkDelay := func(ctx sdk.Context, expectedError string) {
-		checked := false
-		for _, checker := range k.GetApprovalCriteriaCheckers(approval) {
-			if checker.Name() != "VotingChallenges" {
-				continue
-			}
-			checked = true
-			_, err := checker.Check(ctx, approval, collection, bob, alice, alice, "outgoing", alice, nil, nil, "", true)
-			if expectedError == "" {
-				suite.Require().NoError(err)
-			} else {
-				suite.Require().ErrorContains(err, expectedError)
-			}
+		_, err := k.CheckVotingChallenges(ctx, approval, collection, bob, alice, alice, "outgoing", alice, nil)
+		if expectedError == "" {
+			suite.Require().NoError(err)
+		} else {
+			suite.Require().ErrorContains(err, expectedError)
 		}
-		suite.Require().True(checked)
 	}
 	checkDelay(suite.ctx, "vote again to initialize")
 	server := keeper.NewMsgServerImpl(k)

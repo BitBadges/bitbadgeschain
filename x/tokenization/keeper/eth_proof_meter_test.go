@@ -17,7 +17,7 @@ func (suite *TestSuite) TestETHProofAttemptsConsumeGas() {
 	ctx := suite.ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 	approval := &types.CollectionApproval{ApprovalId: "proof-meter", ApprovalCriteria: &types.ApprovalCriteria{EthSignatureChallenges: []*types.ETHSignatureChallenge{{Signer: "0x1234567890123456789012345678901234567890", ChallengeTrackerId: "challenge"}}}}
 	transfer := &types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "ticket", Signature: strings.Repeat("00", 65)}, {Nonce: "ticket2", Signature: strings.Repeat("00", 65)}}}
-	_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.OneUint(), transfer, approval, keeper.TransferMetadata{InitiatedBy: bob, ApprovalLevel: "collection"}, "", "", nil)
+	_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.OneUint(), transfer, approval, keeper.TransferMetadata{InitiatedBy: bob, ApprovalLevel: "collection"}, nil)
 	suite.Require().Error(err)
 	suite.Require().GreaterOrEqual(ctx.GasMeter().GasConsumed(), uint64(6000))
 }
@@ -33,7 +33,7 @@ func (suite *TestSuite) TestETHSignatureRejectsLegacyFormat() {
 	suite.Require().NoError(err)
 	approval := &types.CollectionApproval{ApprovalId: "approval", ApprovalCriteria: &types.ApprovalCriteria{EthSignatureChallenges: []*types.ETHSignatureChallenge{{Signer: signer, ChallengeTrackerId: "challenge"}}}}
 	transfer := &types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce", Signature: hex.EncodeToString(signature)}}}
-	_, err = suite.app.TokenizationKeeper.HandleETHSignatureChallenges(suite.ctx, sdkmath.OneUint(), transfer, approval, keeper.TransferMetadata{InitiatedBy: bob, ApprovalLevel: "collection"}, "", "", nil)
+	_, err = suite.app.TokenizationKeeper.HandleETHSignatureChallenges(suite.ctx, sdkmath.OneUint(), transfer, approval, keeper.TransferMetadata{InitiatedBy: bob, ApprovalLevel: "collection"}, nil)
 	suite.Require().Error(err, "legacy ambiguous messages must not remain an accepted fallback")
 }
 

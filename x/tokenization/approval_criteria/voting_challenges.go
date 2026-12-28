@@ -20,7 +20,7 @@ type VotingService interface {
 	ConstructChallengeTrackerKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest string) string
 }
 
-// VotingChallengesChecker implements ApprovalCriteriaChecker for VotingChallenges
+// VotingChallengesChecker validates VotingChallenges against stored votes and quorum trackers.
 type VotingChallengesChecker struct {
 	votingService VotingService
 }
@@ -37,23 +37,12 @@ func (c *VotingChallengesChecker) Name() string {
 	return "VotingChallenges"
 }
 
-// Check validates voting challenges by looking up votes from the store (without transfer balances;
-// payload-bound challenges require CheckWithBalances).
-func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.CollectionApproval, collection *types.TokenCollection, to string, from string, initiator string, approvalLevel string, approverAddress string, merkleProofs []*types.MerkleProof, ethSignatureProofs []*types.ETHSignatureProof, memo string, isPrioritized bool) (string, error) {
-	return c.CheckWithBalances(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, nil)
-}
-
-// CheckWithBalances validates voting challenges, computing the canonical transfer digest from
-// (from, to, transferBalances) for any challenge with BindTransferPayload == true.
-func (c *VotingChallengesChecker) CheckWithBalances(ctx sdk.Context, approval *types.CollectionApproval, collection *types.TokenCollection, to string, from string, initiator string, approvalLevel string, approverAddress string, transferBalances []*types.Balance) (string, error) {
+// Check validates voting challenges, resolving the canonical transfer digest lazily via
+// getTransferDigest for any challenge with BindTransferPayload == true.
+func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.CollectionApproval, collection *types.TokenCollection, to string, from string, initiator string, approvalLevel string, approverAddress string, getTransferDigest func(sdk.Context) (string, error)) (string, error) {
 	if approval.ApprovalCriteria == nil || len(approval.ApprovalCriteria.VotingChallenges) == 0 {
 		return "", nil
 	}
-
-	var (
-		cachedTransferDigest string
-		hasTransferDigest    bool
-	)
 
 	challenges := approval.ApprovalCriteria.VotingChallenges
 	for _, challenge := range challenges {
@@ -64,16 +53,16 @@ func (c *VotingChallengesChecker) CheckWithBalances(ctx sdk.Context, approval *t
 
 		var transferDigest string
 		if challenge.BindTransferPayload {
-			if !hasTransferDigest {
-				var err error
-				cachedTransferDigest, err = types.ComputeTransferDigest(from, to, transferBalances)
-				if err != nil {
-					detErrMsg := fmt.Sprintf("failed to compute transfer digest: %s", err.Error())
-					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-				}
-				hasTransferDigest = true
+			if getTransferDigest == nil {
+				detErrMsg := "transfer digest provider is nil for payload-bound voting challenge"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 			}
-			transferDigest = cachedTransferDigest
+			var err error
+			transferDigest, err = getTransferDigest(ctx)
+			if err != nil {
+				detErrMsg := fmt.Sprintf("failed to compute transfer digest: %s", err.Error())
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
 		}
 
 		// Construct the scoped proposal ID
