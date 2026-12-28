@@ -8,12 +8,20 @@ import (
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
 )
 
+// GetTotalLiquidity returns the total liquidity across all GAMM pools as a
+// canonical sorted sdk.Coins slice.
+// Adapted from upstream Osmosis (Apache-2.0): accumulate positive denom
+// balances into a pre-allocated slice and sort once instead of calling
+// coins.Add inside the iterator loop (O(N log N) vs O(N^2)).
 func (k Keeper) GetTotalLiquidity(ctx sdk.Context) (sdk.Coins, error) {
-	coins := sdk.Coins{}
+	coins := make(sdk.Coins, 0, 16)
 	k.IterateDenomLiquidity(ctx, func(coin sdk.Coin) bool {
-		coins = coins.Add(coin)
+		if coin.IsPositive() {
+			coins = append(coins, coin)
+		}
 		return false
 	})
+	coins.Sort()
 	return coins, nil
 }
 

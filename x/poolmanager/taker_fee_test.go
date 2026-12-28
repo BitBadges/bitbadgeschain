@@ -1,138 +1,170 @@
 package poolmanager_test
 
 import (
+	"github.com/bitbadges/bitbadgeschain/third_party/apptesting"
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
-// // validates that the pool manager keeper can charge taker fees correctly.
-// // If the sender is whitelisted, then the taker fee is not charged.
-// // Otherwise, the taker fee is charged.
-// func (s *KeeperTestSuite) TestChargeTakerFee() {
+// TestChargeTakerFee validates exactIn and exactOut taker fee computation,
+// community pool funding, and insufficient-funds rejection against the active
+// poolmanager behavior.
+func (s *KeeperTestSuite) TestChargeTakerFee() {
+	var (
+		onePercent    = osmomath.MustNewDecFromStr("0.01")
+		defaultAmount = osmomath.NewInt(10_000_000)
+	)
 
-// 	const (
-// 		whitelistedSenderIndex = iota
-// 		nonWhitelistedSenderIndex
-// 	)
+	tests := map[string]struct {
+		tokenIn            sdk.Coin
+		tokenOutDenom      string
+		exactIn            bool
+		takerFee           osmomath.Dec
+		fundAmount         osmomath.Int
+		expectedResult     sdk.Coin
+		expectedTakerFee   sdk.Coin
+		expectErrorContain string
+	}{
+		"exactIn: 1% fee deducted from tokenIn and funded to community pool": {
+			takerFee:         onePercent,
+			tokenIn:          sdk.NewCoin(apptesting.ETH, defaultAmount),
+			tokenOutDenom:    apptesting.USDC,
+			exactIn:          true,
+			fundAmount:       defaultAmount,
+			expectedResult:   sdk.NewCoin(apptesting.ETH, osmomath.NewInt(9_900_000)),
+			expectedTakerFee: sdk.NewCoin(apptesting.ETH, osmomath.NewInt(100_000)),
+		},
+		"exactOut: 1% fee grossed up on top of tokenIn and funded to community pool": {
+			takerFee:         onePercent,
+			tokenIn:          sdk.NewCoin(apptesting.ETH, defaultAmount),
+			tokenOutDenom:    apptesting.USDC,
+			exactIn:          false,
+			fundAmount:       osmomath.NewInt(11_000_000),
+			expectedResult:   sdk.NewCoin(apptesting.ETH, osmomath.NewInt(10_101_011)),
+			expectedTakerFee: sdk.NewCoin(apptesting.ETH, osmomath.NewInt(101_011)),
+		},
+		"exactIn: zero taker fee leaves tokenIn untouched and does not fund community pool": {
+			takerFee:         osmomath.ZeroDec(),
+			tokenIn:          sdk.NewCoin(apptesting.ETH, defaultAmount),
+			tokenOutDenom:    apptesting.USDC,
+			exactIn:          true,
+			fundAmount:       defaultAmount,
+			expectedResult:   sdk.NewCoin(apptesting.ETH, defaultAmount),
+			expectedTakerFee: sdk.NewCoin(apptesting.ETH, osmomath.ZeroInt()),
+		},
+		"exactOut: zero taker fee leaves tokenIn untouched and does not fund community pool": {
+			takerFee:         osmomath.ZeroDec(),
+			tokenIn:          sdk.NewCoin(apptesting.ETH, defaultAmount),
+			tokenOutDenom:    apptesting.USDC,
+			exactIn:          false,
+			fundAmount:       defaultAmount,
+			expectedResult:   sdk.NewCoin(apptesting.ETH, defaultAmount),
+			expectedTakerFee: sdk.NewCoin(apptesting.ETH, osmomath.ZeroInt()),
+		},
+		"exactIn: sender without funds for taker fee fails": {
+			takerFee:           onePercent,
+			tokenIn:            sdk.NewCoin(apptesting.ETH, defaultAmount),
+			tokenOutDenom:      apptesting.USDC,
+			exactIn:            true,
+			fundAmount:         osmomath.NewInt(50_000), // less than 100_000 taker fee
+			expectErrorContain: "insufficient funds",
+		},
+		"exactOut: sender without funds for taker fee fails": {
+			takerFee:           onePercent,
+			tokenIn:            sdk.NewCoin(apptesting.ETH, defaultAmount),
+			tokenOutDenom:      apptesting.USDC,
+			exactIn:            false,
+			fundAmount:         osmomath.NewInt(101_010), // 1 short of 101_011 taker fee
+			expectErrorContain: "insufficient funds",
+		},
+	}
 
-// 	var (
-// 		defaultTakerFee = osmomath.MustNewDecFromStr("0.01")
-// 		defaultAmount   = osmomath.NewInt(10000000)
-// 	)
+	for name, tc := range tests {
+		s.Run(name, func() {
+			s.SetupTest()
+			poolManager := s.App.PoolManagerKeeper
+			sender := s.TestAccs[0]
 
-// 	tests := map[string]struct {
-// 		shouldSetSenderWhitelist bool
-// 		tokenIn                  sdk.Coin
-// 		tokenOutDenom            string
-// 		senderIndex              int
-// 		exactIn                  bool
-// 		takerFee                 osmomath.Dec
+			poolManager.SetDenomPairTakerFee(s.Ctx, tc.tokenIn.Denom, tc.tokenOutDenom, tc.takerFee)
 
-// 		expectedResult sdk.Coin
-// 		expectError    error
-// 		sendCoins      bool
-// 	}{
-// 		"fee charged on token in": {
-// 			takerFee:       defaultTakerFee,
-// 			tokenIn:        sdk.NewCoin(apptesting.ETH, defaultAmount),
-// 			tokenOutDenom:  apptesting.USDC,
-// 			senderIndex:    whitelistedSenderIndex,
-// 			exactIn:        true,
-// 			expectedResult: sdk.NewCoin(apptesting.ETH, defaultAmount), // No taker fee charged
-// 		},
-// 		"fee charged on token in due to different address being whitelisted": {
-// 			takerFee:                 defaultTakerFee,
-// 			tokenIn:                  sdk.NewCoin(apptesting.ETH, defaultAmount),
-// 			tokenOutDenom:            apptesting.USDC,
-// 			senderIndex:              nonWhitelistedSenderIndex,
-// 			exactIn:                  true,
-// 			shouldSetSenderWhitelist: true,
-// 			expectedResult:           sdk.NewCoin(apptesting.ETH, defaultAmount), // No taker fee charged
-// 		},
-// 		"fee bypassed due to sender being whitelisted": {
-// 			takerFee:                 defaultTakerFee,
-// 			tokenIn:                  sdk.NewCoin(apptesting.ETH, defaultAmount),
-// 			tokenOutDenom:            apptesting.USDC,
-// 			senderIndex:              whitelistedSenderIndex,
-// 			exactIn:                  true,
-// 			shouldSetSenderWhitelist: true,
-// 			expectedResult:           sdk.NewCoin(apptesting.ETH, defaultAmount),
-// 		},
-// 		"fee charged on token out": {
-// 			takerFee:      defaultTakerFee,
-// 			tokenIn:       sdk.NewCoin(apptesting.ETH, defaultAmount),
-// 			tokenOutDenom: apptesting.USDC,
-// 			senderIndex:   whitelistedSenderIndex,
-// 			exactIn:       false,
+			if tc.fundAmount.IsPositive() {
+				s.FundAcc(sender, sdk.NewCoins(sdk.NewCoin(tc.tokenIn.Denom, tc.fundAmount)))
+			}
 
-// 			expectedResult: sdk.NewCoin(apptesting.ETH, defaultAmount), // No taker fee charged
-// 		},
-// 		"fee charged on token out due to different address being whitelisted": {
-// 			takerFee:                 defaultTakerFee,
-// 			tokenIn:                  sdk.NewCoin(apptesting.ETH, defaultAmount),
-// 			tokenOutDenom:            apptesting.USDC,
-// 			senderIndex:              nonWhitelistedSenderIndex,
-// 			exactIn:                  false,
-// 			shouldSetSenderWhitelist: true,
+			distrAddr := s.App.DistrKeeper.GetDistributionAccount(s.Ctx).GetAddress()
+			senderBalBefore := s.App.BankKeeper.GetBalance(s.Ctx, sender, tc.tokenIn.Denom)
+			distrBalBefore := s.App.BankKeeper.GetBalance(s.Ctx, distrAddr, tc.tokenIn.Denom)
+			feePoolBefore, err := s.App.DistrKeeper.FeePool.Get(s.Ctx)
+			s.Require().NoError(err)
+			commPoolBefore := feePoolBefore.CommunityPool.AmountOf(tc.tokenIn.Denom)
 
-// 			expectedResult: sdk.NewCoin(apptesting.ETH, defaultAmount), // No taker fee charged
-// 		},
-// 		"sender does not have enough coins in": {
-// 			takerFee:                 defaultTakerFee,
-// 			tokenIn:                  sdk.NewCoin(apptesting.ETH, defaultAmount),
-// 			tokenOutDenom:            apptesting.USDC,
-// 			senderIndex:              nonWhitelistedSenderIndex,
-// 			exactIn:                  true,
-// 			shouldSetSenderWhitelist: true,
+			tokenInAfterTakerFee, takerFeeCharged, err := poolManager.ChargeTakerFee(s.Ctx, tc.tokenIn, tc.tokenOutDenom, sender, tc.exactIn)
+			if tc.expectErrorContain != "" {
+				s.Require().Error(err)
+				s.Require().ErrorContains(err, tc.expectErrorContain)
+				return
+			}
+			s.Require().NoError(err)
+			s.Require().True(tc.expectedResult.IsEqual(tokenInAfterTakerFee), "expected %s, got %s", tc.expectedResult, tokenInAfterTakerFee)
+			s.Require().True(tc.expectedTakerFee.IsEqual(takerFeeCharged), "expected %s, got %s", tc.expectedTakerFee, takerFeeCharged)
 
-// 			sendCoins:   true,
-// 			expectError: fmt.Errorf("insufficient funds"),
-// 		},
-// 	}
+			// Verify sender balance, distribution module account balance, and community pool accounting.
+			senderBalAfter := s.App.BankKeeper.GetBalance(s.Ctx, sender, tc.tokenIn.Denom)
+			distrBalAfter := s.App.BankKeeper.GetBalance(s.Ctx, distrAddr, tc.tokenIn.Denom)
+			feePoolAfter, err := s.App.DistrKeeper.FeePool.Get(s.Ctx)
+			s.Require().NoError(err)
+			commPoolAfter := feePoolAfter.CommunityPool.AmountOf(tc.tokenIn.Denom)
 
-// 	for name, tc := range tests {
-// 		s.Run(name, func() {
-// 			s.SetupTest()
-// 			poolManager := s.App.PoolManagerKeeper
+			s.Require().True(senderBalBefore.Amount.Sub(tc.expectedTakerFee.Amount).Equal(senderBalAfter.Amount))
+			s.Require().True(distrBalBefore.Amount.Add(tc.expectedTakerFee.Amount).Equal(distrBalAfter.Amount))
+			s.Require().True(commPoolBefore.Add(osmomath.NewDecFromInt(tc.expectedTakerFee.Amount)).Equal(commPoolAfter))
+		})
+	}
+}
 
-// 			// Set whitelist.
-// 			if tc.shouldSetSenderWhitelist {
-// 				poolManagerParams := poolManager.GetParams(s.Ctx)
-// 				poolManagerParams.TakerFeeParams.ReducedFeeWhitelist = []string{s.TestAccs[whitelistedSenderIndex].String()}
-// 				poolManager.SetParams(s.Ctx, poolManagerParams)
-// 			}
+func (s *KeeperTestSuite) TestGetAllTradingPairTakerFees() {
+	s.SetupTest()
+	k := s.App.PoolManagerKeeper
 
-// 			// Create pool.
-// 			// s.PrepareConcentratedPool()
+	// Empty state returns no custom pair taker fees.
+	fees, err := k.GetAllTradingPairTakerFees(s.Ctx)
+	s.Require().NoError(err)
+	s.Require().Empty(fees)
 
-// 			// Set taker fee.
-// 			poolManager.SetDenomPairTakerFee(s.Ctx, tc.tokenIn.Denom, tc.tokenOutDenom, tc.takerFee)
+	feeFooBar := osmomath.MustNewDecFromStr("0.0025")
+	feeBarFoo := osmomath.MustNewDecFromStr("0.005")
+	feeBarBaz := osmomath.MustNewDecFromStr("0.01")
 
-// 			// Pre-fund owner.
-// 			s.FundAcc(s.TestAccs[tc.senderIndex], sdk.NewCoins(tc.tokenIn))
+	k.SetDenomPairTakerFee(s.Ctx, FOO, BAR, feeFooBar)
+	k.SetDenomPairTakerFee(s.Ctx, BAR, FOO, feeBarFoo)
+	k.SetDenomPairTakerFee(s.Ctx, BAR, BAZ, feeBarBaz)
 
-// 			// Send coins.
-// 			if tc.sendCoins {
-// 				s.App.BankKeeper.SendCoins(s.Ctx, s.TestAccs[nonWhitelistedSenderIndex], s.TestAccs[whitelistedSenderIndex], sdk.NewCoins(tc.tokenIn))
-// 			}
+	// Verify reverse-key ordering and exact decoded values.
+	fees, err = k.GetAllTradingPairTakerFees(s.Ctx)
+	s.Require().NoError(err)
+	expected := []types.DenomPairTakerFee{
+		{TokenInDenom: FOO, TokenOutDenom: BAR, TakerFee: feeFooBar},
+		{TokenInDenom: BAR, TokenOutDenom: FOO, TakerFee: feeBarFoo},
+		{TokenInDenom: BAR, TokenOutDenom: BAZ, TakerFee: feeBarBaz},
+	}
+	s.Require().Equal(expected, fees)
 
-// 			// System under test.
-// 			tokenInAfterTakerFee, _, err := poolManager.ChargeTakerFee(s.Ctx, tc.tokenIn, tc.tokenOutDenom, s.TestAccs[tc.senderIndex], tc.exactIn)
+	// ExportGenesis reflects the exact same custom trading pair taker fees.
+	exported := k.ExportGenesis(s.Ctx)
+	s.Require().Equal(expected, exported.DenomPairTakerFeeStore)
 
-// 			if tc.expectError != nil {
-// 				s.Require().Error(err)
-// 				return
-// 			}
-// 			s.Require().NoError(err)
-
-// 			// Since taker fees are disabled in this fork, we expect no taker fees to be taken
-// 			s.Require().Equal(tc.tokenIn, tokenInAfterTakerFee, "taker fees should not be charged")
-// 			// takerFeeModuleAccBal := s.App.BankKeeper.GetAllBalances(s.Ctx, s.App.AccountKeeper.GetModuleAddress(txfeestypes.TakerFeeCollectorName))
-// 			// s.Require().True(sdk.NewCoins(takerFeeTaken).Equal(takerFeeModuleAccBal))
-// 		})
-// 	}
-// }
+	// Resetting a pair back to the default taker fee deletes it from state.
+	k.SetDenomPairTakerFee(s.Ctx, BAR, FOO, k.GetDefaultTakerFee(s.Ctx))
+	feesAfterDelete, err := k.GetAllTradingPairTakerFees(s.Ctx)
+	s.Require().NoError(err)
+	expectedAfterDelete := []types.DenomPairTakerFee{
+		{TokenInDenom: FOO, TokenOutDenom: BAR, TakerFee: feeFooBar},
+		{TokenInDenom: BAR, TokenOutDenom: BAZ, TakerFee: feeBarBaz},
+	}
+	s.Require().Equal(expectedAfterDelete, feesAfterDelete)
+	s.Require().Equal(expectedAfterDelete, k.ExportGenesis(s.Ctx).DenomPairTakerFeeStore)
+}
 
 // func (s *KeeperTestSuite) TestTakerFeeSkim() {
 // 	tests := map[string]struct {

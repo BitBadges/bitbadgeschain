@@ -187,7 +187,7 @@ func TestCalcJoinSingleAssetTokensIn(t *testing.T) {
 		expErr         error
 	}{
 		{
-			// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+			// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 			// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 			//
 			// 2_499_999_968_750 = 1e20 * (( 1 + (50,000 / 1e12))^0.5 - 1)
@@ -207,7 +207,7 @@ func TestCalcJoinSingleAssetTokensIn(t *testing.T) {
 			expectShares: osmomath.NewInt(2_499_999_968_750),
 		},
 		{
-			// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) on page 10:
+			// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) on page 10:
 			// P_issued = P_supply * ((1 + (A_t / B_t))^W_t - 1)
 			//
 			// 2_499_999_968_750 = 1e20 * (( 1 + (50,000 / 1e12))^0.5 - 1)
@@ -227,7 +227,7 @@ func TestCalcJoinSingleAssetTokensIn(t *testing.T) {
 			expectShares: osmomath.NewInt(2_499_999_968_750 * 2),
 		},
 		{
-			// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) with on page 10
+			// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) with on page 10
 			// with spreadFactorRatio added:
 			// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 			//
@@ -249,7 +249,7 @@ func TestCalcJoinSingleAssetTokensIn(t *testing.T) {
 			expectShares: osmomath.NewInt(2_487_500_000_000),
 		},
 		{
-			// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) with on page 10
+			// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) with on page 10
 			// with spreadFactorRatio added:
 			// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 			//
@@ -273,7 +273,7 @@ func TestCalcJoinSingleAssetTokensIn(t *testing.T) {
 		{
 			// For uosmo:
 			//
-			// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) with on page 10
+			// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) with on page 10
 			// with spreadFactorRatio added:
 			// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 			//
@@ -292,7 +292,7 @@ func TestCalcJoinSingleAssetTokensIn(t *testing.T) {
 			//
 			// For uatom:
 			//
-			// Expected output from Balancer paper (https://balancer.fi/whitepaper.pdf) using equation (25) with on page 10
+			// Expected output from Balancer paper (https://docs.balancer.fi/whitepaper.pdf) using equation (25) with on page 10
 			// with spreadFactorRatio added:
 			// P_issued = P_supply * ((1 + (A_t * spreadFactorRatio  / B_t))^W_t - 1)
 			//
