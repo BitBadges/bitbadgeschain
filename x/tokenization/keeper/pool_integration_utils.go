@@ -15,6 +15,10 @@ func CheckStartsWithAliasDenom(denom string) bool {
 	return strings.HasPrefix(denom, AliasDenomPrefix)
 }
 
+func CheckStartsWithWrappedDenom(denom string) bool {
+	return strings.HasPrefix(denom, WrappedDenomPrefix)
+}
+
 func CheckStartsWithWrappedOrAliasDenom(denom string) bool {
 	return strings.HasPrefix(denom, WrappedDenomPrefix) || strings.HasPrefix(denom, AliasDenomPrefix)
 }

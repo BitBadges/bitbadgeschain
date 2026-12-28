@@ -13,6 +13,7 @@ import (
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
 	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
+	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 )
 
 // CalculateSpotPrice returns the spot price of the quote asset in terms of the base asset,
@@ -173,6 +174,18 @@ func (k Keeper) JoinPoolNoSwap(
 		return nil, osmomath.ZeroInt(), err
 	}
 
+	// Defense-in-depth: ensure every tokenization asset in the pool requires a positive deposit.
+	for _, denom := range pool.GetTotalPoolLiquidity(ctx).Denoms() {
+		if tokenizationkeeper.CheckStartsWithWrappedOrAliasDenom(denom) && !neededLpLiquidity.AmountOf(denom).IsPositive() {
+			return nil, osmomath.ZeroInt(), errorsmod.Wrapf(
+				types.ErrTokenizationPoolOperationDisallowed,
+				"join pool %d requires zero deposit for tokenization asset %s",
+				poolId,
+				denom,
+			)
+		}
+	}
+
 	// check that needed lp liquidity does not exceed the given `tokenInMaxs` parameter. Return error if so.
 	// if tokenInMaxs == 0, don't do this check.
 	if tokenInMaxs.Len() != 0 {
@@ -261,6 +274,14 @@ func (k Keeper) JoinSwapExactAmountIn(
 		return osmomath.Int{}, err
 	}
 
+	if k.PoolContainsTokenizationAsset(ctx, pool) {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(
+			types.ErrTokenizationPoolOperationDisallowed,
+			"single-sided JoinSwapExactAmountIn is disallowed for pool %d containing tokenization assets",
+			poolId,
+		)
+	}
+
 	sharesOut, err = pool.JoinPool(ctx, tokensIn, pool.GetSpreadFactor(ctx))
 	switch {
 	case err != nil:
@@ -308,6 +329,14 @@ func (k Keeper) JoinSwapShareAmountOut(
 		return osmomath.Int{}, err
 	}
 
+	if k.PoolContainsTokenizationAsset(ctx, pool) {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(
+			types.ErrTokenizationPoolOperationDisallowed,
+			"single-sided JoinSwapShareAmountOut is disallowed for pool %d containing tokenization assets",
+			poolId,
+		)
+	}
+
 	extendedPool, ok := pool.(types.PoolAmountOutExtension)
 	if !ok {
 		return osmomath.Int{}, fmt.Errorf("pool with id %d does not support this kind of join", poolId)
@@ -345,6 +374,9 @@ func (k Keeper) ExitPool(
 		return sdk.Coins{}, err
 	}
 
+	// Capture pool denoms BEFORE pool.ExitPool mutates liquidity.
+	poolDenoms := pool.GetTotalPoolLiquidity(ctx).Denoms()
+
 	totalSharesAmount := pool.GetTotalShares()
 	if shareInAmount.GTE(totalSharesAmount) {
 		return sdk.Coins{}, errorsmod.Wrapf(types.ErrInvalidMathApprox, "Trying to exit >= the number of shares contained in the pool.")
@@ -358,6 +390,17 @@ func (k Keeper) ExitPool(
 	}
 	if exitCoins.IsZero() {
 		return sdk.Coins{}, errorsmod.Wrapf(types.ErrInvalidMathApprox, "exit pool returned zero coins")
+	}
+	// Require every tokenization asset in the pool to exit a positive amount (prevent zero-amount truncation).
+	for _, denom := range poolDenoms {
+		if tokenizationkeeper.CheckStartsWithWrappedOrAliasDenom(denom) && !exitCoins.AmountOf(denom).IsPositive() {
+			return sdk.Coins{}, errorsmod.Wrapf(
+				types.ErrTokenizationPoolOperationDisallowed,
+				"exit pool %d truncated tokenization asset %s to zero",
+				poolId,
+				denom,
+			)
+		}
 	}
 	if !tokenOutMins.DenomsSubsetOf(exitCoins) || tokenOutMins.IsAnyGT(exitCoins) {
 		return sdk.Coins{}, errorsmod.Wrapf(types.ErrLimitMinAmount,
@@ -384,12 +427,24 @@ func (k Keeper) ExitSwapShareAmountIn(
 	shareInAmount osmomath.Int,
 	tokenOutMinAmount osmomath.Int,
 ) (tokenOutAmount osmomath.Int, err error) {
+	pool, err := k.GetPool(ctx, poolId)
+	if err != nil {
+		return osmomath.Int{}, err
+	}
+	if k.PoolContainsTokenizationAsset(ctx, pool) {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(
+			types.ErrTokenizationPoolOperationDisallowed,
+			"single-sided ExitSwapShareAmountIn is disallowed for pool %d containing tokenization assets",
+			poolId,
+		)
+	}
+
 	exitCoins, err := k.ExitPool(ctx, sender, poolId, shareInAmount, sdk.Coins{})
 	if err != nil {
 		return osmomath.Int{}, err
 	}
 
-	pool, err := k.GetPool(ctx, poolId)
+	pool, err = k.GetPool(ctx, poolId)
 	if err != nil {
 		return osmomath.Int{}, err
 	}
@@ -436,6 +491,14 @@ func (k Keeper) ExitSwapExactAmountOut(
 	pool, err := k.GetCFMMPool(ctx, poolId)
 	if err != nil {
 		return osmomath.Int{}, err
+	}
+
+	if k.PoolContainsTokenizationAsset(ctx, pool) {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(
+			types.ErrTokenizationPoolOperationDisallowed,
+			"single-sided ExitSwapExactAmountOut is disallowed for pool %d containing tokenization assets",
+			poolId,
+		)
 	}
 
 	extendedPool, ok := pool.(types.PoolAmountOutExtension)

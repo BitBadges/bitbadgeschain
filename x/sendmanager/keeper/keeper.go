@@ -311,10 +311,14 @@ func (k Keeper) GetBalanceWithAliasRouting(ctx sdk.Context, address sdk.AccAddre
 	return k.bankKeeper.GetBalance(ctx, address, denom), nil
 }
 
-// IsICS20Compatible checks if a denom is ICS20 compatible (not an alias denom)
+// IsICS20Compatible checks if a denom is ICS20 compatible (not an alias denom).
+// Any badgeslp: prefixed denom is never ICS20 compatible, even if unregistered.
 func (k Keeper) IsICS20Compatible(ctx sdk.Context, denom string) bool {
 	if denom == "" {
 		return true
+	}
+	if strings.HasPrefix(denom, AliasDenomPrefix) {
+		return false
 	}
 	_, found := k.getRouterForDenom(ctx, denom)
 	return !found

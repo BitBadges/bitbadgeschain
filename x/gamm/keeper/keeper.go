@@ -2,7 +2,9 @@ package keeper
 
 import (
 	"fmt"
+	"strings"
 
+	errorsmod "cosmossdk.io/errors"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
 
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
@@ -235,19 +237,67 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 	return nil
 }
 
-// ValidatePoolCreationAllowed checks if pool creation is allowed for all badges assets in the given coins.
-// Returns an error if any badges asset has disablePoolCreation set to true.
+// PoolContainsTokenizationAsset reports whether any asset in the pool uses a
+// tokenization wrapped (badges:) or alias (badgeslp:) denom.
+func (k Keeper) PoolContainsTokenizationAsset(ctx sdk.Context, pool poolmanagertypes.PoolI) bool {
+	if pool == nil {
+		return false
+	}
+	if cfmmPool, ok := pool.(types.CFMMPoolI); ok {
+		for _, coin := range cfmmPool.GetTotalPoolLiquidity(ctx) {
+			if tokenizationkeeper.CheckStartsWithWrappedOrAliasDenom(coin.Denom) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, denom := range pool.GetPoolDenoms(ctx) {
+		if tokenizationkeeper.CheckStartsWithWrappedOrAliasDenom(denom) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidatePoolCreationAllowed checks if pool creation is allowed for all assets in the given coins.
+// It blocks:
+//   - pool-of-pools containing invalid/unknown gamm/pool/ share denoms or LP shares of pools with tokenization assets;
+//   - unknown or malformed badges:/badgeslp: denoms (fail closed);
+//   - archived collections;
+//   - collections with invariants.disablePoolCreation set to true;
+//   - unregistered badgeslp: alias denoms.
 func (k Keeper) ValidatePoolCreationAllowed(ctx sdk.Context, coins sdk.Coins) error {
 	for _, coin := range coins {
-		// Check if this is a badges denom
+		// Block pool-of-pools wrapping restricted LP shares (or invalid/unknown gamm/pool/ share denoms).
+		if strings.HasPrefix(coin.Denom, types.GAMMTokenPrefix) {
+			refPoolId, err := types.GetPoolIdFromShareDenom(coin.Denom)
+			if err != nil {
+				return errorsmod.Wrapf(types.ErrPoolShareTransferRestricted, "invalid pool share denom %q: %v", coin.Denom, err)
+			}
+			refPool, err := k.GetPool(ctx, refPoolId)
+			if err != nil {
+				return errorsmod.Wrapf(types.ErrPoolShareTransferRestricted, "referenced pool %d not found for share denom %q: %v", refPoolId, coin.Denom, err)
+			}
+			if k.PoolContainsTokenizationAsset(ctx, refPool) {
+				return errorsmod.Wrapf(types.ErrPoolShareTransferRestricted, "cannot create pool containing LP shares (%s) of pool %d with tokenization assets", coin.Denom, refPoolId)
+			}
+			continue
+		}
+
+		// Check if this is a badges: or badgeslp: denom
 		if !tokenizationkeeper.CheckStartsWithWrappedOrAliasDenom(coin.Denom) {
 			continue
 		}
 
-		// Parse collection from denom
+		// Fail closed: parse collection from denom
 		collection, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, coin.Denom)
 		if err != nil {
-			continue
+			return errorsmod.Wrapf(types.ErrTokenizationPoolOperationDisallowed, "invalid or unknown tokenization denom %s: %v", coin.Denom, err)
+		}
+
+		// Disallow pool creation for archived collections
+		if tokenizationtypes.GetIsArchived(ctx, collection) {
+			return errorsmod.Wrapf(types.ErrTokenizationPoolOperationDisallowed, "pool creation is not allowed for archived collection %s (denom: %s)", collection.CollectionId.String(), coin.Denom)
 		}
 
 		// Check if the collection disables pool creation
@@ -257,6 +307,11 @@ func (k Keeper) ValidatePoolCreationAllowed(ctx sdk.Context, coins sdk.Coins) er
 			return fmt.Errorf("pool creation is not allowed for collection %s (denom: %s). The collection's disablePoolCreation invariant is set to true",
 				collection.CollectionId.String(),
 				coin.Denom)
+		}
+
+		// Reject unregistered badgeslp: alias denoms
+		if tokenizationkeeper.CheckStartsWithAliasDenom(coin.Denom) && !k.tokenizationKeeper.CheckIsAliasDenom(ctx, coin.Denom) {
+			return errorsmod.Wrapf(types.ErrTokenizationPoolOperationDisallowed, "unregistered alias denom %s cannot be used to create a pool", coin.Denom)
 		}
 	}
 
