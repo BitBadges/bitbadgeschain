@@ -5,6 +5,8 @@ import (
 
 	"github.com/bitbadges/bitbadgeschain/x/managersplitter/types"
 
+	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -48,20 +50,25 @@ func (k Keeper) AllManagerSplitters(c context.Context, req *types.QueryAllManage
 
 	ctx := sdk.UnwrapSDKContext(c)
 
-	managerSplitters := k.GetAllManagerSplittersFromStore(ctx)
+	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
+	msStore := prefix.NewStore(storeAdapter, ManagerSplitterKey)
 
-	var pagination *query.PageResponse
-	if req.Pagination != nil {
-		// Simple pagination - return all for now
-		// In a production system, implement proper pagination
-		pagination = &query.PageResponse{
-			Total: uint64(len(managerSplitters)),
+	var managerSplitters []*types.ManagerSplitter
+	pageRes, err := query.Paginate(msStore, req.Pagination, func(_ []byte, value []byte) error {
+		var ms types.ManagerSplitter
+		if err := k.cdc.Unmarshal(value, &ms); err != nil {
+			return err
 		}
+		managerSplitters = append(managerSplitters, &ms)
+		return nil
+	})
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
 	}
 
 	return &types.QueryAllManagerSplittersResponse{
 		ManagerSplitters: managerSplitters,
-		Pagination:        pagination,
+		Pagination:       pageRes,
 	}, nil
 }
 

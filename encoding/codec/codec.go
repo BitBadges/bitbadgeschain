@@ -1,8 +1,11 @@
 package codec
 
 import (
+	"sync"
+
 	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 
 	bitcoin "github.com/bitbadges/bitbadgeschain/chain-handlers/bitcoin/utils"
 	ethereumcodec "github.com/bitbadges/bitbadgeschain/chain-handlers/ethereum/crypto/codec"
@@ -17,6 +20,22 @@ import (
 	feemarkettypes "github.com/cosmos/evm/x/feemarket/types"
 )
 
+var registerMultisigEthSecp256k1Once sync.Once
+
+// RegisterMultisigEthSecp256k1 registers cosmos/evm's ethsecp256k1.PubKey on
+// Cosmos SDK's kmultisig.AminoCdc once so LegacyAminoPubKey multisigs containing
+// eth_secp256k1 subkeys (including hybrid ML-DSA-65 + eth_secp256k1 multisigs)
+// can marshal and derive addresses cleanly.
+func RegisterMultisigEthSecp256k1() {
+	registerMultisigEthSecp256k1Once.Do(func() {
+		kmultisig.AminoCdc.RegisterConcrete(&evmethsecp256k1.PubKey{}, evmethsecp256k1.PubKeyName, nil)
+	})
+}
+
+func init() {
+	RegisterMultisigEthSecp256k1()
+}
+
 /**
   The legacy `/ethereum.PubKey` types below are this chain's pre-cosmos/evm EVM
   key. They stay registered so historical accounts and txs still decode.
@@ -29,6 +48,7 @@ import (
 
 // RegisterLegacyAminoCodec registers Interfaces from types, crypto, and SDK std.
 func RegisterLegacyAminoCodec(cdc *codec.LegacyAmino) {
+	RegisterMultisigEthSecp256k1()
 	ethereumcodec.RegisterCrypto(cdc)
 
 	// cosmos/evm's own ethsecp256k1 key. See RegisterInterfaces below for why

@@ -20,21 +20,46 @@ import (
 // keeps its empty list until it is rewritten. Idempotent.
 func MigrateV35PreciseBankModulePermissions(ctx sdk.Context, ak authkeeper.AccountKeeper) error {
 	for _, moduleName := range []string{precisebanktypes.ModuleName, "evm"} {
-		acc := ak.GetModuleAccount(ctx, moduleName)
-		if acc == nil {
-			return fmt.Errorf("module account %s does not exist", moduleName)
-		}
-		if acc.HasPermission(authtypes.Minter) && acc.HasPermission(authtypes.Burner) {
-			continue
+		addr, registeredPerms := ak.GetModuleAddressAndPermissions(moduleName)
+		if addr == nil {
+			return fmt.Errorf("module account %s is not registered", moduleName)
 		}
 
-		base := authtypes.NewBaseAccount(acc.GetAddress(), nil, acc.GetAccountNumber(), acc.GetSequence())
-		permissions := append([]string(nil), acc.GetPermissions()...)
-		for _, permission := range []string{authtypes.Minter, authtypes.Burner} {
-			if !acc.HasPermission(permission) {
-				permissions = append(permissions, permission)
+		existing := ak.GetAccount(ctx, addr)
+		if existing == nil {
+			acc := ak.GetModuleAccount(ctx, moduleName)
+			if acc == nil {
+				return fmt.Errorf("module account %s does not exist", moduleName)
+			}
+			existing = acc
+		}
+
+		var permissions []string
+		if macc, ok := existing.(sdk.ModuleAccountI); ok {
+			if macc.HasPermission(authtypes.Minter) && macc.HasPermission(authtypes.Burner) {
+				continue
+			}
+			permissions = append(permissions, macc.GetPermissions()...)
+		} else {
+			// Safely convert any pre-existing BaseAccount at the module address
+			// into a ModuleAccount while preserving AccountNumber and Sequence.
+			permissions = append(permissions, registeredPerms...)
+		}
+
+		for _, required := range []string{authtypes.Minter, authtypes.Burner} {
+			found := false
+			for _, p := range permissions {
+				if p == required {
+					found = true
+					break
+				}
+			}
+			if !found {
+				permissions = append(permissions, required)
 			}
 		}
+
+		base := authtypes.NewBaseAccount(existing.GetAddress(), nil, existing.GetAccountNumber(), existing.GetSequence())
 		ak.SetModuleAccount(ctx, authtypes.NewModuleAccount(base, moduleName, permissions...))
 	}
 	return nil

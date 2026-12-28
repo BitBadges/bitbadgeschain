@@ -82,6 +82,10 @@ func (msg *MsgPurgeApprovals) ValidateBasic() error {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "approval ID at index %d cannot be empty", i)
 		}
 
+		if approval.Version.IsNil() {
+			return sdkerrors.Wrapf(ErrUintUnititialized, "approval version at index %d is uninitialized", i)
+		}
+
 		if approval.ApprovalLevel == "" {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "approval level at index %d cannot be empty", i)
 		}

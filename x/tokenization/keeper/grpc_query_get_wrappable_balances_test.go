@@ -971,3 +971,52 @@ func FuzzCalculateMaxWrappableAmount(f *testing.F) {
 		}
 	})
 }
+
+func TestGetSpendableCoinAmountTokenizationLPOnly_256BitOverflow(t *testing.T) {
+	suite := new(TestSuite)
+	suite.SetT(t)
+	suite.SetupTest()
+	ctx := suite.ctx
+	k := suite.app.TokenizationKeeper
+
+	pow200 := new(big.Int).Lsh(big.NewInt(1), 200)
+	pow100 := new(big.Int).Lsh(big.NewInt(1), 100)
+	oneRange := GetOneUintRange()
+	fullTimes := GetFullUintRanges()
+
+	col := &types.TokenCollection{
+		CollectionId:  sdkmath.NewUint(1),
+		ValidTokenIds: oneRange,
+		AliasPaths: []*types.AliasPath{{
+			Denom: "ovf",
+			Conversion: &types.ConversionWithoutDenom{
+				SideA: &types.ConversionSideA{Amount: sdkmath.NewUintFromBigInt(pow100)},
+				SideB: []*types.Balance{{
+					Amount:         sdkmath.NewUint(1),
+					TokenIds:       oneRange,
+					OwnershipTimes: fullTimes,
+				}},
+			},
+		}},
+		DefaultBalances: &types.UserBalanceStore{},
+	}
+	require.NoError(t, k.SetCollectionInStore(ctx, col, true))
+
+	bobAddr, err := sdk.AccAddressFromBech32(bob)
+	require.NoError(t, err)
+	balKey := keeper.ConstructBalanceKey(bob, sdkmath.NewUint(1))
+	require.NoError(t, k.SetUserBalanceInStore(ctx, balKey, &types.UserBalanceStore{
+		Balances: []*types.Balance{{
+			Amount:         sdkmath.NewUintFromBigInt(pow200),
+			TokenIds:       oneRange,
+			OwnershipTimes: fullTimes,
+		}},
+	}, true))
+
+	var spendable sdkmath.Int
+	require.NotPanics(t, func() {
+		spendable, err = k.GetSpendableCoinAmountTokenizationLPOnly(ctx, bobAddr, "badgeslp:1:ovf")
+	})
+	require.ErrorIs(t, err, types.ErrOverflow)
+	require.True(t, spendable.IsZero())
+}

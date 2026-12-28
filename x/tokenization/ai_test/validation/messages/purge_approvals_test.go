@@ -130,6 +130,7 @@ func TestMsgPurgeApprovals_ValidateBasic_InvalidApprovalLevel(t *testing.T) {
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "invalid_level", // Invalid
 				ApproverAddress: "",
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -152,6 +153,7 @@ func TestMsgPurgeApprovals_ValidateBasic_CollectionLevelWithApproverAddress(t *t
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "collection",
 				ApproverAddress: "bb1e0w5t53nrq7p66fye6c8p0ynyhf6y24lke5430", // Invalid: should be empty
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -170,6 +172,7 @@ func TestMsgPurgeApprovals_ValidateBasic_IncomingLevelWithoutApproverAddress(t *
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "incoming",
 				ApproverAddress: "", // Invalid: should be provided
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -188,6 +191,7 @@ func TestMsgPurgeApprovals_ValidateBasic_OutgoingLevelWithoutApproverAddress(t *
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "outgoing",
 				ApproverAddress: "", // Invalid: should be provided
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -205,6 +209,7 @@ func TestMsgPurgeApprovals_ValidateBasic_InvalidApproverAddress(t *testing.T) {
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "incoming",
 				ApproverAddress: "invalid_address",
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -228,6 +233,7 @@ func TestMsgPurgeApprovals_ValidateBasic_PurgingOwnApprovals_PurgeExpiredFalse(t
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "incoming",
 				ApproverAddress: "bb1e0w5t53nrq7p66fye6c8p0ynyhf6y24lke5430",
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -249,6 +255,7 @@ func TestMsgPurgeApprovals_ValidateBasic_PurgingOwnApprovals_PurgeCounterpartyTr
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "incoming",
 				ApproverAddress: "bb1e0w5t53nrq7p66fye6c8p0ynyhf6y24lke5430",
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -271,6 +278,7 @@ func TestMsgPurgeApprovals_ValidateBasic_ValidCollectionLevel(t *testing.T) {
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "collection",
 				ApproverAddress: "", // Must be empty for collection-level
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -291,6 +299,7 @@ func TestMsgPurgeApprovals_ValidateBasic_ValidIncomingLevel(t *testing.T) {
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "incoming",
 				ApproverAddress: "bb1jmjfq0tplp9tmx4v9uemw72y4d2wa5nrjmmk3q", // Must match msg.ApproverAddress
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}
@@ -311,6 +320,7 @@ func TestMsgPurgeApprovals_ValidateBasic_ValidOutgoingLevel(t *testing.T) {
 				ApprovalId:      "test_approval",
 				ApprovalLevel:   "outgoing",
 				ApproverAddress: "bb1jmjfq0tplp9tmx4v9uemw72y4d2wa5nrjmmk3q", // Must match msg.ApproverAddress
+				Version:         sdkmath.NewUint(0),
 			},
 		},
 	}

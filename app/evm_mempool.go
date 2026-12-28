@@ -56,7 +56,8 @@ func (app *App) configureEVMMempool(appOpts servertypes.AppOptions, logger log.L
 
 	txEncoder := evmmempool.NewTxEncoder(app.txConfig)
 	evmRechecker := evmmempool.NewTxRechecker(mpConfig.AnteHandler, txEncoder)
-	cosmosRechecker := evmmempool.NewTxRechecker(mpConfig.AnteHandler, txEncoder)
+	cosmosAnteHandler := wrapAnteWithTxBytes(mpConfig.AnteHandler, app.txConfig.TxEncoder())
+	cosmosRechecker := evmmempool.NewTxRechecker(cosmosAnteHandler, txEncoder)
 	checkTxTimeout := server.GetMempoolCheckTxTimeout(appOpts, logger)
 
 	mempool := evmmempool.NewMempool(
@@ -88,4 +89,20 @@ func (app *App) configureEVMMempool(appOpts servertypes.AppOptions, logger log.L
 	})
 
 	return nil
+}
+
+// wrapAnteWithTxBytes ensures ctx.TxBytes() is populated before delegating to
+// anteHandler so ConsumeGasForTxSizeDecorator charges accurate tx-size gas
+// during CheckTx, InsertTx, and mempool rechecks of Cosmos transactions.
+func wrapAnteWithTxBytes(anteHandler sdk.AnteHandler, txEncoder sdk.TxEncoder) sdk.AnteHandler {
+	return func(ctx sdk.Context, tx sdk.Tx, simulate bool) (sdk.Context, error) {
+		if len(ctx.TxBytes()) == 0 && txEncoder != nil {
+			bz, err := txEncoder(tx)
+			if err != nil {
+				return ctx, err
+			}
+			ctx = ctx.WithTxBytes(bz)
+		}
+		return anteHandler(ctx, tx, simulate)
+	}
 }

@@ -621,9 +621,7 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 		return nil, err
 	}
 
-	// Recompute read-only chain-verified standards from final collection state.
-	collection.VerifiedStandards = types.VerifyAllStandards(collection)
-
+	// SetCollectionInStore validates invariants and recomputes collection.VerifiedStandards deterministically.
 	if err := k.SetCollectionInStore(ctx, collection, false); err != nil {
 		return nil, err
 	}
@@ -660,16 +658,11 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 	if msg.UpdateCollectionApprovals {
 		approvalChanges = ComputeCollectionApprovalChanges(existingCollectionApprovals, collection.CollectionApprovals)
 
-		// Build JSON map for event emission: use new approvals for created/edited, existing for deleted
-		allApprovalsJSON := BuildCollectionApprovalJSONMap(collection.CollectionApprovals)
-		existingJSON := BuildCollectionApprovalJSONMap(existingCollectionApprovals)
-		for k, v := range existingJSON {
-			if _, ok := allApprovalsJSON[k]; !ok {
-				allApprovalsJSON[k] = v
-			}
+		if len(approvalChanges) > 0 {
+			// Marshal only approvals that actually changed: new approvals for created/edited, existing for deleted.
+			allApprovalsJSON := buildChangedCollectionApprovalJSONMap(approvalChanges, existingCollectionApprovals, collection.CollectionApprovals)
+			EmitApprovalChangeEventsWithJSON(ctx, collection.CollectionId, "", approvalChanges, allApprovalsJSON)
 		}
-
-		EmitApprovalChangeEventsWithJSON(ctx, collection.CollectionId, "", approvalChanges, allApprovalsJSON)
 	}
 
 	reviewItems := CollectionReviewItems(collection, approvalChanges)

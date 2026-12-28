@@ -61,6 +61,14 @@ func (k Keeper) ExecuteCoinTransfers(
 				detErrMsg := "coin in coin transfer is nil"
 				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 			}
+			if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				detErrMsg := "coin transfer amount must be positive"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			if err := sdk.ValidateDenom(coin.Denom); err != nil {
+				detErrMsg := fmt.Sprintf("invalid coin denom: %s", coin.Denom)
+				return detErrMsg, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
+			}
 		}
 	}
 
@@ -217,6 +225,10 @@ func (k Keeper) ExecuteCoinTransfers(
 				detErrMsg := "coin transfer amount must be positive"
 				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 			}
+			if err := sdk.ValidateDenom(coin.Denom); err != nil {
+				detErrMsg := fmt.Sprintf("invalid coin denom: %s", coin.Denom)
+				return detErrMsg, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
+			}
 			royaltyAmountBig := new(big.Int).Mul(coin.Amount.BigInt(), royaltyPercentage.BigInt())
 			royaltyAmountBig.Quo(royaltyAmountBig, big.NewInt(RoyaltyDivisor))
 			royaltyAmountInt := sdkmath.NewIntFromBigInt(royaltyAmountBig)
@@ -317,8 +329,11 @@ func scaleCoinTransfers(base []*types.CoinTransfer, multiplier sdkmath.Uint) ([]
 		}
 		scaledCoins := make([]*sdk.Coin, len(ct.Coins))
 		for j, coin := range ct.Coins {
-			if coin == nil || coin.Amount.IsNil() {
-				return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "coin amount is nil")
+			if coin == nil || coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "coin amount must be positive")
+			}
+			if err := sdk.ValidateDenom(coin.Denom); err != nil {
+				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
 			}
 			scaledAmt := new(big.Int).Mul(coin.Amount.BigInt(), multiplierBig)
 			if scaledAmt.BitLen() > sdkmath.MaxBitLen {

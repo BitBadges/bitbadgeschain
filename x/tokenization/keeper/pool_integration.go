@@ -449,6 +449,9 @@ func (k *Keeper) GetSpendableCoinAmountTokenizationLPOnly(ctx sdk.Context, addre
 	if err != nil {
 		return sdkmath.ZeroInt(), err
 	}
+	if maxWrappableAmount.IsNil() || maxWrappableAmount.BigInt().BitLen() > sdkmath.MaxBitLen {
+		return sdkmath.ZeroInt(), sdkerrors.Wrapf(tokenizationtypes.ErrOverflow, "max wrappable amount exceeds 256-bit maximum")
+	}
 
 	return sdkmath.NewIntFromBigInt(maxWrappableAmount.BigInt()), nil
 }

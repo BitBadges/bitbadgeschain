@@ -524,6 +524,9 @@ func compareUintRangesOrder(a, b []*UintRange) int {
 }
 
 func compareSlices(slice1, slice2 []*UintRange) bool {
+	if (slice1 == nil) != (slice2 == nil) {
+		return false
+	}
 	return compareUintRangesOrder(slice1, slice2) == 0
 }
 
