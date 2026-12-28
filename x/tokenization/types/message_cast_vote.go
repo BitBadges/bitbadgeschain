@@ -86,5 +86,11 @@ func (msg *MsgCastVote) ValidateBasic() error {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "yesWeight must be between 0 and 100")
 	}
 
+	if msg.TransferDigest != "" {
+		if err := ValidateTransferDigest(msg.TransferDigest); err != nil {
+			return sdkerrors.Wrapf(err, "invalid transferDigest")
+		}
+	}
+
 	return nil
 }

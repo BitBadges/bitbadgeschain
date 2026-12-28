@@ -94,6 +94,10 @@ message ETHSignatureChallenge {
   // Cryptographic algorithm used to verify signatures for this challenge.
   // UNSPECIFIED and ETH_SECP256K1 use ETH secp256k1; ML_DSA_65 uses FIPS 204 ML-DSA-65.
   SignatureAlgorithm algorithm = 5;
+
+  // If true, signatures must sign ETHSignatureChallengeMessageBound (v3), binding the
+  // signature to the canonical transfer digest of (from, to, balances).
+  bool bindTransferPayload = 6;
 }
 
 // MerklePathItem represents an item in a Merkle path.
@@ -158,6 +162,10 @@ message VotingChallenge {
   // If set, the transfer will fail until: now >= quorumReachedTimestamp + delayAfterQuorum.
   // During the delay, signers can remove their votes to cancel (quorum drops = delay resets).
   string delayAfterQuorum = 7 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+
+  // If true, votes and quorum tracking are scoped to the canonical transfer digest of
+  // (from, to, balances). Voters must specify the exact 64-char hex transferDigest in MsgCastVote.
+  bool bindTransferPayload = 8;
 }
 
 // Voter defines a voter with their address and weight.
@@ -184,6 +192,10 @@ message VoteProof {
 
   // Timestamp (unix ms) when this vote was cast. Set automatically by the chain.
   string votedAt = 4 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+
+  // Optional 64-char lowercase hex canonical transfer digest this vote is bound to.
+  // Empty for unbound voting challenges (bindTransferPayload = false).
+  string transferDigest = 5;
 }
 
 // VotingChallengeTracker tracks the quorum state for a voting challenge.

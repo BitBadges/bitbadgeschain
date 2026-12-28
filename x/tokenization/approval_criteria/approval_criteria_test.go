@@ -132,6 +132,14 @@ func (m *mockVotingServiceFull) ConstructChallengeTrackerKey(collectionId sdkmat
 	return fmt.Sprintf("%s-%s-%s-%s-%s", collectionId.String(), approverAddress, approvalLevel, approvalId, proposalId)
 }
 
+func (m *mockVotingServiceFull) ConstructVoteKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress string) string {
+	return fmt.Sprintf("%s-%s-%s-%s-%s-%s-%s", collectionId.String(), approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress)
+}
+
+func (m *mockVotingServiceFull) ConstructChallengeTrackerKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest string) string {
+	return fmt.Sprintf("%s-%s-%s-%s-%s-%s", collectionId.String(), approverAddress, approvalLevel, approvalId, proposalId, transferDigest)
+}
+
 // ============================================================
 // Helpers
 // ============================================================

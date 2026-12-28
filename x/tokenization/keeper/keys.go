@@ -129,10 +129,24 @@ func ConstructVotingTrackerKey(collectionId sdkmath.Uint, approverAddress string
 	return constructV2TrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId, voterAddress)
 }
 
+// ConstructVotingTrackerKeyWithDigest constructs a unique 6-field v2 key for tracking payload-bound votes.
+// The key includes: collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, and voterAddress.
+// Because it has 6 fields (vs 5 for unbound votes), legacyVotingTrackerKey never matches it.
+func ConstructVotingTrackerKeyWithDigest(collectionId sdkmath.Uint, approverAddress string, approvalLevel string, approvalId string, proposalId string, transferDigest string, voterAddress string) string {
+	return constructV2TrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress)
+}
+
 // ConstructVotingChallengeTrackerKey constructs a unique key for the voting challenge tracker.
 // Unlike ConstructVotingTrackerKey, this is per-proposal (not per-voter) and tracks quorum state.
 func ConstructVotingChallengeTrackerKey(collectionId sdkmath.Uint, approverAddress string, approvalLevel string, approvalId string, proposalId string) string {
 	return constructV2TrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId)
+}
+
+// ConstructVotingChallengeTrackerKeyWithDigest constructs a unique 5-field v2 key for tracking quorum state
+// of a payload-bound voting challenge scoped to a specific transferDigest.
+// Because it has 5 fields (vs 4 for unbound trackers), legacyVotingChallengeTrackerKey never matches it.
+func ConstructVotingChallengeTrackerKeyWithDigest(collectionId sdkmath.Uint, approverAddress string, approvalLevel string, approvalId string, proposalId string, transferDigest string) string {
+	return constructV2TrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest)
 }
 
 func constructV2TrackerKey(collectionID sdkmath.Uint, fields ...string) string {

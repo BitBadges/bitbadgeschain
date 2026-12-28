@@ -962,6 +962,10 @@ message MsgCastVote {
   // The remaining percentage (100 - yesWeight) is allocated to "no" vote.
   // Example: yesWeight=70 means 70% yes, 30% no.
   string yesWeight = 7 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+
+  // Optional 64-char lowercase hex canonical transfer digest for payload-bound voting challenges.
+  // Required when the target VotingChallenge has bindTransferPayload = true; must be empty when false.
+  string transferDigest = 8;
 }
 
 message MsgCastVoteResponse {}

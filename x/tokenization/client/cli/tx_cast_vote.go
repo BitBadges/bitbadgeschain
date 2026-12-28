@@ -28,6 +28,11 @@ func CmdCastVote() *cobra.Command {
 				return err
 			}
 
+			transferDigest, err := cmd.Flags().GetString("transfer-digest")
+			if err != nil {
+				return err
+			}
+
 			msg := types.NewMsgCastVote(
 				clientCtx.GetFromAddress().String(),
 				argCollectionId,
@@ -37,6 +42,7 @@ func CmdCastVote() *cobra.Command {
 				argProposalId,
 				argYesWeight,
 			)
+			msg.TransferDigest = transferDigest
 			if err := msg.ValidateBasic(); err != nil {
 				return err
 			}
@@ -44,6 +50,7 @@ func CmdCastVote() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().String("transfer-digest", "", "Optional 64-char lowercase hex canonical transfer digest for payload-bound voting challenges")
 	flags.AddTxFlagsToCmd(cmd)
 
 	return cmd

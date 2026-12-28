@@ -83,6 +83,14 @@ func (a *votingServiceAdapter) ConstructChallengeTrackerKey(collectionId sdkmath
 	return ConstructVotingChallengeTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId)
 }
 
+func (a *votingServiceAdapter) ConstructVoteKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress string) string {
+	return ConstructVotingTrackerKeyWithDigest(collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress)
+}
+
+func (a *votingServiceAdapter) ConstructChallengeTrackerKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest string) string {
+	return ConstructVotingChallengeTrackerKeyWithDigest(collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest)
+}
+
 // evmQueryServiceAdapter adapts the Keeper to the EVMQueryService interface
 type evmQueryServiceAdapter struct {
 	keeper *Keeper
