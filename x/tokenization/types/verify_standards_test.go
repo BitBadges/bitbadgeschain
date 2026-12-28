@@ -332,6 +332,7 @@ func TestVerifyStandard_AgentWallet(t *testing.T) {
 		Invariants: &types.CollectionInvariants{
 			NoForcefulPostMintTransfers: true,
 		},
+		CollectionPermissions: fullFrozenAllPermissions(),
 		CollectionApprovals: []*types.CollectionApproval{
 			{
 				ApprovalId:        "agent-spend",
@@ -383,12 +384,36 @@ func TestVerifyStandard_AgentWallet(t *testing.T) {
 	}
 	require.Empty(t, types.VerifyStandard(validBacked, types.StandardAgentWallet))
 
-	// Spoof: unbounded agent spending approval (unlimited transfers & infinite window).
+	// NoForcefulPostMintTransfers == true with unfrozen collection approvals must fail.
+	unfrozenWithNoForceful := *validEscrow
+	unfrozenWithNoForceful.CollectionPermissions = &types.CollectionPermissions{
+		CanArchiveCollection: fullFrozenAllPermissions().CanArchiveCollection,
+	}
+	v := types.VerifyStandard(&unfrozenWithNoForceful, types.StandardAgentWallet)
+	require.True(t, hasViolationCode(v, "AGENT_WALLET_UNPROTECTED_TERMS"))
+	require.NotContains(t, types.VerifyAllStandards(&unfrozenWithNoForceful), types.StandardAgentWallet)
+
+	// Archived Agent Wallet must fail.
+	archivedWallet := *validEscrow
+	archivedWallet.IsArchived = true
+	v = types.VerifyStandard(&archivedWallet, types.StandardAgentWallet)
+	require.True(t, hasViolationCode(v, "AGENT_WALLET_ARCHIVED"))
+
+	// Unfrozen CanArchiveCollection must fail even when collection approvals are frozen.
+	unfrozenArchive := *validEscrow
+	unfrozenArchive.CollectionPermissions = &types.CollectionPermissions{
+		CanUpdateCollectionApprovals: fullFrozenAllPermissions().CanUpdateCollectionApprovals,
+	}
+	v = types.VerifyStandard(&unfrozenArchive, types.StandardAgentWallet)
+	require.True(t, hasViolationCode(v, "AGENT_WALLET_UNFROZEN_ARCHIVE_PERMISSION"))
+
+	// Unbounded agent spending approval (unlimited transfers & infinite window).
 	spoofUnbounded := &types.TokenCollection{
 		Standards: []string{types.StandardAgentWallet},
 		Invariants: &types.CollectionInvariants{
 			NoForcefulPostMintTransfers: true,
 		},
+		CollectionPermissions: fullFrozenAllPermissions(),
 		CollectionApprovals: []*types.CollectionApproval{
 			{
 				ApprovalId:        "agent-unbounded",
@@ -410,11 +435,11 @@ func TestVerifyStandard_AgentWallet(t *testing.T) {
 			},
 		},
 	}
-	v := types.VerifyStandard(spoofUnbounded, types.StandardAgentWallet)
+	v = types.VerifyStandard(spoofUnbounded, types.StandardAgentWallet)
 	require.True(t, hasViolationCode(v, "AGENT_WALLET_UNBOUNDED_SPENDING"))
 	require.NotContains(t, types.VerifyAllStandards(spoofUnbounded), types.StandardAgentWallet)
 
-	// Spoof: missing funding source and unprotected terms.
+	// Missing funding source and unprotected terms.
 	spoofNoFunding := &types.TokenCollection{
 		CollectionApprovals: []*types.CollectionApproval{
 			{
@@ -431,6 +456,7 @@ func TestVerifyStandard_AgentWallet(t *testing.T) {
 	v = types.VerifyStandard(spoofNoFunding, types.StandardAgentWallet)
 	require.True(t, hasViolationCode(v, "AGENT_WALLET_MISSING_FUNDING_SOURCE"))
 	require.True(t, hasViolationCode(v, "AGENT_WALLET_UNPROTECTED_TERMS"))
+	require.True(t, hasViolationCode(v, "AGENT_WALLET_UNFROZEN_ARCHIVE_PERMISSION"))
 }
 
 // ---------------------------------------------------------------------------
@@ -442,6 +468,7 @@ func TestVerifyStandard_Auction(t *testing.T) {
 		ValidTokenIds:         tokenOneRange(),
 		CollectionPermissions: fullFrozenAllPermissions(),
 		Invariants: &types.CollectionInvariants{
+			MaxSupplyPerId:              sdkmath.NewUint(1),
 			NoCustomOwnershipTimes:      true,
 			NoForcefulPostMintTransfers: true,
 			DisablePoolCreation:         true,
@@ -482,6 +509,158 @@ func TestVerifyStandard_Auction(t *testing.T) {
 	// Must NOT spoof Address List (auction-burn is public, not manager-scoped).
 	require.NotContains(t, types.VerifyAllStandards(valid), types.StandardAddressList)
 
+	// Valid single-copy Auction via non-scaling PredeterminedBalances (amount == 1) without MaxSupplyPerId.
+	validViaPredetermined := *valid
+	validViaPredetermined.Invariants = &types.CollectionInvariants{
+		NoCustomOwnershipTimes:      true,
+		NoForcefulPostMintTransfers: true,
+		DisablePoolCreation:         true,
+	}
+	predMint := *valid.CollectionApprovals[0]
+	predCrit := *predMint.ApprovalCriteria
+	predCrit.PredeterminedBalances = &types.PredeterminedBalances{
+		IncrementedBalances: &types.IncrementedBalances{
+			StartBalances: []*types.Balance{
+				{Amount: sdkmath.NewUint(1), TokenIds: tokenOneRange(), OwnershipTimes: fullRanges()},
+			},
+		},
+	}
+	predMint.ApprovalCriteria = &predCrit
+	validViaPredetermined.CollectionApprovals = []*types.CollectionApproval{&predMint, valid.CollectionApprovals[1]}
+	require.Empty(t, types.VerifyStandard(&validViaPredetermined, types.StandardAuction))
+
+	// Valid single-copy Auction via non-resetting ApprovalAmounts.OverallApprovalAmount == 1.
+	validViaApprovalAmount := *valid
+	validViaApprovalAmount.Invariants = &types.CollectionInvariants{
+		NoCustomOwnershipTimes:      true,
+		NoForcefulPostMintTransfers: true,
+		DisablePoolCreation:         true,
+	}
+	amtMint := *valid.CollectionApprovals[0]
+	amtCrit := *amtMint.ApprovalCriteria
+	amtCrit.ApprovalAmounts = &types.ApprovalAmounts{
+		OverallApprovalAmount: sdkmath.NewUint(1),
+		AmountTrackerId:       "auction-amount-tracker",
+	}
+	amtMint.ApprovalCriteria = &amtCrit
+	validViaApprovalAmount.CollectionApprovals = []*types.CollectionApproval{&amtMint, valid.CollectionApprovals[1]}
+	require.Empty(t, types.VerifyStandard(&validViaApprovalAmount, types.StandardAuction))
+
+	// Multi-copy mint rejected: unlimited MaxSupplyPerId with no single-unit mint cap.
+	multiCopyUnlimited := *valid
+	multiCopyUnlimited.Invariants = &types.CollectionInvariants{
+		MaxSupplyPerId:              sdkmath.NewUint(0),
+		NoCustomOwnershipTimes:      true,
+		NoForcefulPostMintTransfers: true,
+		DisablePoolCreation:         true,
+	}
+	v := types.VerifyStandard(&multiCopyUnlimited, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	// Multi-copy mint rejected: MaxSupplyPerId > 1 with no single-unit mint cap.
+	multiCopySupplyTwo := *valid
+	multiCopySupplyTwo.Invariants = &types.CollectionInvariants{
+		MaxSupplyPerId:              sdkmath.NewUint(2),
+		NoCustomOwnershipTimes:      true,
+		NoForcefulPostMintTransfers: true,
+		DisablePoolCreation:         true,
+	}
+	v = types.VerifyStandard(&multiCopySupplyTwo, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	// Multi-copy mint rejected: MaxSupplyPerId == 1 without NoCustomOwnershipTimes and no single-unit cap.
+	multiCopyCustomTimes := *valid
+	multiCopyCustomTimes.Invariants = &types.CollectionInvariants{
+		MaxSupplyPerId:              sdkmath.NewUint(1),
+		NoCustomOwnershipTimes:      false,
+		NoForcefulPostMintTransfers: true,
+		DisablePoolCreation:         true,
+	}
+	v = types.VerifyStandard(&multiCopyCustomTimes, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	// Multi-copy mint rejected: PredeterminedBalances with amount > 1 or AllowAmountScaling == true.
+	multiCopyPredAmount := validViaPredetermined
+	predAmtTwo := *predMint.ApprovalCriteria
+	predAmtTwo.PredeterminedBalances = &types.PredeterminedBalances{
+		IncrementedBalances: &types.IncrementedBalances{
+			StartBalances: []*types.Balance{
+				{Amount: sdkmath.NewUint(2), TokenIds: tokenOneRange(), OwnershipTimes: fullRanges()},
+			},
+		},
+	}
+	predMintTwo := predMint
+	predMintTwo.ApprovalCriteria = &predAmtTwo
+	multiCopyPredAmount.CollectionApprovals = []*types.CollectionApproval{&predMintTwo, valid.CollectionApprovals[1]}
+	v = types.VerifyStandard(&multiCopyPredAmount, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	multiCopyPredScaling := validViaPredetermined
+	predScaledCrit := *predMint.ApprovalCriteria
+	predScaledCrit.PredeterminedBalances = &types.PredeterminedBalances{
+		IncrementedBalances: &types.IncrementedBalances{
+			AllowAmountScaling:   true,
+			MaxScalingMultiplier: sdkmath.NewUint(10),
+			StartBalances: []*types.Balance{
+				{Amount: sdkmath.NewUint(1), TokenIds: tokenOneRange(), OwnershipTimes: fullRanges()},
+			},
+		},
+	}
+	predMintScaled := predMint
+	predMintScaled.ApprovalCriteria = &predScaledCrit
+	multiCopyPredScaling.CollectionApprovals = []*types.CollectionApproval{&predMintScaled, valid.CollectionApprovals[1]}
+	v = types.VerifyStandard(&multiCopyPredScaling, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	// Multi-copy mint rejected: ApprovalAmounts > 1 or resetting ApprovalAmounts.
+	multiCopyApprovalAmt := validViaApprovalAmount
+	amtFiveCrit := *valid.CollectionApprovals[0].ApprovalCriteria
+	amtFiveCrit.ApprovalAmounts = &types.ApprovalAmounts{
+		OverallApprovalAmount: sdkmath.NewUint(5),
+	}
+	amtFiveMint := *valid.CollectionApprovals[0]
+	amtFiveMint.ApprovalCriteria = &amtFiveCrit
+	multiCopyApprovalAmt.CollectionApprovals = []*types.CollectionApproval{&amtFiveMint, valid.CollectionApprovals[1]}
+	v = types.VerifyStandard(&multiCopyApprovalAmt, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	resettingApprovalAmt := validViaApprovalAmount
+	amtResetCrit := *valid.CollectionApprovals[0].ApprovalCriteria
+	amtResetCrit.ApprovalAmounts = &types.ApprovalAmounts{
+		OverallApprovalAmount: sdkmath.NewUint(1),
+		ResetTimeIntervals: &types.ResetTimeIntervals{
+			StartTime:      sdkmath.NewUint(1),
+			IntervalLength: sdkmath.NewUint(60000),
+		},
+	}
+	amtResetMint := *valid.CollectionApprovals[0]
+	amtResetMint.ApprovalCriteria = &amtResetCrit
+	resettingApprovalAmt.CollectionApprovals = []*types.CollectionApproval{&amtResetMint, valid.CollectionApprovals[1]}
+	v = types.VerifyStandard(&resettingApprovalAmt, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	// Multi-copy mint rejected: two active Mint approvals without MaxSupplyPerId == 1.
+	twoSingleMintApprovals := validViaPredetermined
+	secondPredMint := predMint
+	secondPredMint.ApprovalId = "auction-mint-to-winner-2"
+	twoSingleMintApprovals.CollectionApprovals = []*types.CollectionApproval{&predMint, &secondPredMint, valid.CollectionApprovals[1]}
+	v = types.VerifyStandard(&twoSingleMintApprovals, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_SUPPLY"))
+
+	// Archived Auction must fail.
+	archivedAuction := *valid
+	archivedAuction.IsArchived = true
+	v = types.VerifyStandard(&archivedAuction, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_ARCHIVED"))
+
+	// Unfrozen CanArchiveCollection must fail even when approvals are frozen.
+	unfrozenArchiveAuction := *valid
+	unfrozenArchiveAuction.CollectionPermissions = &types.CollectionPermissions{
+		CanUpdateCollectionApprovals: fullFrozenAllPermissions().CanUpdateCollectionApprovals,
+	}
+	v = types.VerifyStandard(&unfrozenArchiveAuction, types.StandardAuction)
+	require.True(t, hasViolationCode(v, "AUCTION_UNFROZEN_ARCHIVE_PERMISSION"))
+
 	// Spoof 1: FOREVER transfer window (unbounded auction).
 	spoofForever := *valid
 	spoofForever.CollectionApprovals = []*types.CollectionApproval{
@@ -496,7 +675,7 @@ func TestVerifyStandard_Auction(t *testing.T) {
 			ApprovalCriteria:  valid.CollectionApprovals[0].ApprovalCriteria,
 		},
 	}
-	v := types.VerifyStandard(&spoofForever, types.StandardAuction)
+	v = types.VerifyStandard(&spoofForever, types.StandardAuction)
 	require.True(t, hasViolationCode(v, "AUCTION_UNBOUNDED_TRANSFER_WINDOW"))
 
 	// Spoof 2: overallMaxNumTransfers != 1.
@@ -664,6 +843,20 @@ func TestVerifyStandard_Bounty(t *testing.T) {
 	noPayout.CollectionApprovals[1].ApprovalCriteria.CoinTransfers = nil
 	v = types.VerifyStandard(noPayout, types.StandardBounty)
 	require.True(t, hasViolationCode(v, "BOUNTY_MISSING_ESCROW_PAYOUT"))
+
+	// Archived Bounty must fail.
+	archivedBounty := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	archivedBounty.IsArchived = true
+	v = types.VerifyStandard(archivedBounty, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_ARCHIVED"))
+
+	// Unfrozen CanArchiveCollection must fail even when collection approvals are frozen.
+	unfrozenArchiveBounty := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	unfrozenArchiveBounty.CollectionPermissions = &types.CollectionPermissions{
+		CanUpdateCollectionApprovals: fullFrozenAllPermissions().CanUpdateCollectionApprovals,
+	}
+	v = types.VerifyStandard(unfrozenArchiveBounty, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_UNFROZEN_ARCHIVE_PERMISSION"))
 }
 
 // ---------------------------------------------------------------------------
@@ -938,6 +1131,20 @@ func TestVerifyStandard_Crowdfund(t *testing.T) {
 	}
 	explicitEscrow.CollectionApprovals[0] = &escrowDeposit
 	require.Empty(t, types.VerifyStandard(&explicitEscrow, types.StandardCrowdfund))
+
+	// Archived Crowdfund must fail.
+	archivedCrowdfund := *valid
+	archivedCrowdfund.IsArchived = true
+	v = types.VerifyStandard(&archivedCrowdfund, types.StandardCrowdfund)
+	require.True(t, hasViolationCode(v, "CROWDFUND_ARCHIVED"))
+
+	// Unfrozen CanArchiveCollection must fail even when collection approvals are frozen.
+	unfrozenArchiveCrowdfund := *valid
+	unfrozenArchiveCrowdfund.CollectionPermissions = &types.CollectionPermissions{
+		CanUpdateCollectionApprovals: fullFrozenAllPermissions().CanUpdateCollectionApprovals,
+	}
+	v = types.VerifyStandard(&unfrozenArchiveCrowdfund, types.StandardCrowdfund)
+	require.True(t, hasViolationCode(v, "CROWDFUND_UNFROZEN_ARCHIVE_PERMISSION"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1760,6 +1967,115 @@ func TestVerifyStandard_PredictionMarket(t *testing.T) {
 	pmMintEscrow.ApprovalCriteria = &pmMintEscrowCrit
 	pmExplicitEscrow.CollectionApprovals[0] = &pmMintEscrow
 	require.Empty(t, types.VerifyStandard(&pmExplicitEscrow, types.StandardPredictionMarket))
+
+	// Valid paired mint with separate equal positive StartBalances entries for YES (1) and NO (2) passes.
+	pmSplitEqual := *valid
+	pmSplitEqual.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	pmSplitMint := *valid.CollectionApprovals[0]
+	pmSplitCrit := *pmSplitMint.ApprovalCriteria
+	pmSplitCrit.PredeterminedBalances = &types.PredeterminedBalances{
+		IncrementedBalances: &types.IncrementedBalances{
+			AllowAmountScaling:   true,
+			MaxScalingMultiplier: sdkmath.NewUint(math.MaxUint64),
+			StartBalances: []*types.Balance{
+				{Amount: sdkmath.NewUint(10), TokenIds: tokenOneRange(), OwnershipTimes: fullRanges()},
+				{Amount: sdkmath.NewUint(10), TokenIds: []*types.UintRange{{Start: sdkmath.NewUint(2), End: sdkmath.NewUint(2)}}, OwnershipTimes: fullRanges()},
+			},
+		},
+	}
+	pmSplitMint.ApprovalCriteria = &pmSplitCrit
+	pmSplitEqual.CollectionApprovals[0] = &pmSplitMint
+	require.Empty(t, types.VerifyStandard(&pmSplitEqual, types.StandardPredictionMarket))
+
+	// Extra active Mint approval without escrow deposit must fail even when a valid paired mint exists.
+	for _, extraFrom := range []string{"Mint", "All", "!AllWithoutMint", "customMintList"} {
+		pmExtraMint := *valid
+		pmExtraMint.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+		pmExtraMint.CollectionApprovals = append(pmExtraMint.CollectionApprovals, &types.CollectionApproval{
+			ApprovalId:        "pm-extra-unbacked-mint",
+			FromListId:        extraFrom,
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     fullRanges(),
+			TokenIds:          twoTokenRanges(),
+			OwnershipTimes:    fullRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+			},
+		})
+		v = types.VerifyStandard(&pmExtraMint, types.StandardPredictionMarket)
+		require.True(t, hasViolationCode(v, "PREDICTION_MARKET_INVALID_MINT_APPROVAL"), "expected extra mint approval with fromListId %q to fail", extraFrom)
+	}
+
+	// Unpaired mint (only token ID 1 or only token ID 2) must fail.
+	for _, singleId := range [][]*types.UintRange{
+		tokenOneRange(),
+		{{Start: sdkmath.NewUint(2), End: sdkmath.NewUint(2)}},
+	} {
+		pmUnpaired := *valid
+		pmUnpaired.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+		unpairedMint := *valid.CollectionApprovals[0]
+		unpairedCrit := *unpairedMint.ApprovalCriteria
+		unpairedCrit.PredeterminedBalances = &types.PredeterminedBalances{
+			IncrementedBalances: &types.IncrementedBalances{
+				AllowAmountScaling:   true,
+				MaxScalingMultiplier: sdkmath.NewUint(math.MaxUint64),
+				StartBalances: []*types.Balance{
+					{Amount: sdkmath.NewUint(1), TokenIds: singleId, OwnershipTimes: fullRanges()},
+				},
+			},
+		}
+		unpairedMint.ApprovalCriteria = &unpairedCrit
+		pmUnpaired.CollectionApprovals[0] = &unpairedMint
+		v = types.VerifyStandard(&pmUnpaired, types.StandardPredictionMarket)
+		require.True(t, hasViolationCode(v, "PREDICTION_MARKET_MISSING_PAIRED_MINT"))
+		require.True(t, hasViolationCode(v, "PREDICTION_MARKET_INVALID_MINT_APPROVAL"))
+	}
+
+	// Unequal YES vs NO mint amounts must fail.
+	pmUnequal := *valid
+	pmUnequal.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	unequalMint := *valid.CollectionApprovals[0]
+	unequalCrit := *unequalMint.ApprovalCriteria
+	unequalCrit.PredeterminedBalances = &types.PredeterminedBalances{
+		IncrementedBalances: &types.IncrementedBalances{
+			AllowAmountScaling:   true,
+			MaxScalingMultiplier: sdkmath.NewUint(math.MaxUint64),
+			StartBalances: []*types.Balance{
+				{Amount: sdkmath.NewUint(2), TokenIds: tokenOneRange(), OwnershipTimes: fullRanges()},
+				{Amount: sdkmath.NewUint(1), TokenIds: []*types.UintRange{{Start: sdkmath.NewUint(2), End: sdkmath.NewUint(2)}}, OwnershipTimes: fullRanges()},
+			},
+		},
+	}
+	unequalMint.ApprovalCriteria = &unequalCrit
+	pmUnequal.CollectionApprovals[0] = &unequalMint
+	v = types.VerifyStandard(&pmUnequal, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_MISSING_PAIRED_MINT"))
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_INVALID_MINT_APPROVAL"))
+
+	// Extra unpaired mint alongside a valid paired mint must fail.
+	pmExtraUnpaired := *valid
+	pmExtraUnpaired.CollectionApprovals = []*types.CollectionApproval{
+		valid.CollectionApprovals[0],
+		&unequalMint,
+		valid.CollectionApprovals[1],
+	}
+	v = types.VerifyStandard(&pmExtraUnpaired, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_INVALID_MINT_APPROVAL"))
+
+	// Archived Prediction Market must fail.
+	archivedPM := *valid
+	archivedPM.IsArchived = true
+	v = types.VerifyStandard(&archivedPM, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_ARCHIVED"))
+
+	// Unfrozen CanArchiveCollection must fail even when collection approvals are frozen.
+	unfrozenArchivePM := *valid
+	unfrozenArchivePM.CollectionPermissions = &types.CollectionPermissions{
+		CanUpdateCollectionApprovals: fullFrozenAllPermissions().CanUpdateCollectionApprovals,
+	}
+	v = types.VerifyStandard(&unfrozenArchivePM, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_UNFROZEN_ARCHIVE_PERMISSION"))
 }
 
 // ---------------------------------------------------------------------------
