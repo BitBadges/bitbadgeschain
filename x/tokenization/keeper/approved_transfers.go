@@ -59,7 +59,10 @@ func (k Keeper) DeductAndGetUserApprovals(
 	approverAddress := transferMetadata.ApproverAddress
 
 	originalTransferBalances = types.DeepCopyBalances(originalTransferBalances)
-	remainingBalances := types.DeepCopyBalances(transfer.Balances) // Keep a running tally of all the tokens we still have to handle
+	remainingBalances := types.FilterZeroBalances(types.DeepCopyBalances(transfer.Balances)) // Keep a running tally of all the tokens we still have to handle
+	if len(remainingBalances) == 0 {
+		return []*UserApprovalsToCheck{}, sdkerrors.Wrapf(types.ErrInvalidTransfers, "transfer balances cannot be empty")
+	}
 	approvals, err := FilterApprovalsWithPrioritizedHandling(_approvals, transfer, approvalLevel, approverAddress)
 	if err != nil {
 		return []*UserApprovalsToCheck{}, err

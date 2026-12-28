@@ -154,6 +154,11 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 			if err := ValidateNoCustomOwnershipTimesInvariant(incomingApproval.OwnershipTimes, true); err != nil {
 				return sdkerrors.Wrap(err, "default balances incoming approval ownership times validation failed")
 			}
+			if incomingApproval.ApprovalCriteria != nil {
+				if err := ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(incomingApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+					return sdkerrors.Wrap(err, "default balances incoming approval predetermined balances validation failed")
+				}
+			}
 		}
 	}
 
@@ -165,6 +170,11 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 		if msg.CollectionId.IsZero() && msg.Invariants != nil && msg.Invariants.NoCustomOwnershipTimes {
 			if err := ValidateNoCustomOwnershipTimesInvariant(outgoingApproval.OwnershipTimes, true); err != nil {
 				return sdkerrors.Wrap(err, "default balances outgoing approval ownership times validation failed")
+			}
+			if outgoingApproval.ApprovalCriteria != nil {
+				if err := ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(outgoingApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+					return sdkerrors.Wrap(err, "default balances outgoing approval predetermined balances validation failed")
+				}
 			}
 		}
 	}

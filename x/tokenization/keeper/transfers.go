@@ -148,6 +148,9 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 		totalMinted := []*types.Balance{}
 
 		for _, to := range transfer.ToAddresses {
+			recipientTransferVal := *transfer
+			recipientTransfer := &recipientTransferVal
+
 			approvalsUsed := []ApprovalsUsed{}
 			coinTransfers := []CoinTransfers{}
 			eventTracking := &EventTracking{
@@ -160,11 +163,11 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 				return err
 			}
 
-			if transfer.PrecalculateBalancesFromApproval != nil && transfer.PrecalculateBalancesFromApproval.ApprovalId != "" {
+			if recipientTransfer.PrecalculateBalancesFromApproval != nil && recipientTransfer.PrecalculateBalancesFromApproval.ApprovalId != "" {
 				// Here, we precalculate balances from a specified approval
-				precalcDetails := transfer.PrecalculateBalancesFromApproval
+				precalcDetails := recipientTransfer.PrecalculateBalancesFromApproval
 				transferMetadata := TransferMetadata{
-					From:            transfer.From,
+					From:            recipientTransfer.From,
 					To:              to,
 					InitiatedBy:     initiatedBy,
 					ApproverAddress: "",
@@ -176,7 +179,7 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 						return sdkerrors.Wrapf(ErrNotImplemented, "approver address must be blank for collection level approvals")
 					}
 				} else {
-					if precalcDetails.ApproverAddress != to && precalcDetails.ApproverAddress != transfer.From {
+					if precalcDetails.ApproverAddress != to && precalcDetails.ApproverAddress != recipientTransfer.From {
 						return sdkerrors.Wrapf(ErrNotImplemented, "approver address %s must match to or from address for user level precalculations", precalcDetails.ApproverAddress)
 					}
 
@@ -187,9 +190,9 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 						handled = true
 					}
 
-					if precalcDetails.ApprovalLevel == "outgoing" && !handled && precalcDetails.ApproverAddress == transfer.From {
+					if precalcDetails.ApprovalLevel == "outgoing" && !handled && precalcDetails.ApproverAddress == recipientTransfer.From {
 						userApprovals := fromUserBalance.OutgoingApprovals
-						approvals = types.CastOutgoingTransfersToCollectionTransfers(userApprovals, transfer.From)
+						approvals = types.CastOutgoingTransfersToCollectionTransfers(userApprovals, recipientTransfer.From)
 						handled = true
 					}
 
@@ -198,25 +201,38 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 					}
 				}
 
-				// Precaluclate the balances that will be transferred
-				transfer.Balances, err = k.GetPredeterminedBalancesForPrecalculationId(
+				// Precalculate the balances that will be transferred without mutating the shared transfer struct
+				recipientTransfer.Balances, err = k.GetPredeterminedBalancesForPrecalculationId(
 					ctx,
 					collection,
 					approvals,
-					transfer,
+					recipientTransfer,
 					transferMetadata,
 				)
 				if err != nil {
 					return err
 				}
 
-				if types.IsMintAddress(transfer.From) || k.IsBackingPathAddress(ctx, collection, transfer.From) {
-					if err := types.ValidateBalancesWithinValidTokenIds(transfer.Balances, collection.ValidTokenIds); err != nil {
+				recipientTransfer.Balances, err = types.ValidateBalances(ctx, recipientTransfer.Balances, true)
+				if err != nil {
+					return err
+				}
+				if len(recipientTransfer.Balances) == 0 {
+					return sdkerrors.Wrapf(types.ErrInvalidTransfers, "precalculated transfer balances cannot be empty")
+				}
+
+				if err := types.ValidateTransferWithInvariants(ctx, recipientTransfer, true, collection); err != nil {
+					detErrMsg := fmt.Sprintf("invariants validation failed for collection %s", collection.CollectionId.String())
+					return customhookstypes.WrapErrSimple(&ctx, err, detErrMsg)
+				}
+
+				if types.IsMintAddress(recipientTransfer.From) || k.IsBackingPathAddress(ctx, collection, recipientTransfer.From) {
+					if err := types.ValidateBalancesWithinValidTokenIds(recipientTransfer.Balances, collection.ValidTokenIds); err != nil {
 						return err
 					}
 				}
 
-				amountsJsonData, err := json.Marshal(transfer)
+				amountsJsonData, err := json.Marshal(recipientTransfer)
 				if err != nil {
 					return err
 				}
@@ -230,8 +246,8 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 				)
 			}
 
-			if types.IsMintAddress(transfer.From) {
-				copiedBalances := types.DeepCopyBalances(transfer.Balances)
+			if types.IsMintAddress(recipientTransfer.From) {
+				copiedBalances := types.DeepCopyBalances(recipientTransfer.Balances)
 				totalMinted, err = types.AddBalances(ctx, totalMinted, copiedBalances)
 				if err != nil {
 					return err
@@ -242,10 +258,10 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 			// All must pass for the transfer to be allowed
 			// In case of failure, whole transfer fails so it is rolled back
 			for _, provider := range k.customGlobalTransferCheckerProviders {
-				checkers := provider(ctx, transfer.From, to, initiatedBy, collection, transfer.Balances, transfer.Memo)
+				checkers := provider(ctx, recipientTransfer.From, to, initiatedBy, collection, recipientTransfer.Balances, recipientTransfer.Memo)
 				for _, checker := range checkers {
-					balances := types.DeepCopyBalances(transfer.Balances)
-					detErrMsg, err := checker.Check(ctx, transfer.From, to, initiatedBy, collection, balances, transfer.Memo)
+					balances := types.DeepCopyBalances(recipientTransfer.Balances)
+					detErrMsg, err := checker.Check(ctx, recipientTransfer.From, to, initiatedBy, collection, balances, recipientTransfer.Memo)
 					if err != nil {
 						if detErrMsg != "" {
 							return sdkerrors.Wrapf(err, "%s: %s", checker.Name(), detErrMsg)
@@ -258,10 +274,10 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 			fromUserBalance, toUserBalance, err = k.HandleTransfer(
 				ctx,
 				collection,
-				transfer,
+				recipientTransfer,
 				fromUserBalance,
 				toUserBalance,
-				transfer.From,
+				recipientTransfer.From,
 				to,
 				initiatedBy,
 				eventTracking,
@@ -277,8 +293,8 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 			// the state is consistent (though the cache context will roll back all changes).
 			// More importantly, this ensures that fromUserBalance reflects the cumulative
 			// deductions across all recipients in the loop, preventing balance calculation errors.
-			if !types.IsMintAddress(transfer.From) {
-				if err := k.SetBalanceForAddress(ctx, collection, transfer.From, fromUserBalance); err != nil {
+			if !types.IsMintAddress(recipientTransfer.From) {
+				if err := k.SetBalanceForAddress(ctx, collection, recipientTransfer.From, fromUserBalance); err != nil {
 					return err
 				}
 			}
@@ -296,7 +312,7 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 			// Add protocol fee transfers to the main coinTransfers slice
 			coinTransfers = append(coinTransfers, protocolFeeTransfers...)
 
-			err = EmitUsedApprovalDetailsEvent(ctx, collection.CollectionId, transfer.From, to, initiatedBy, coinTransfers, approvalsUsed, transfer.Balances)
+			err = EmitUsedApprovalDetailsEvent(ctx, collection.CollectionId, recipientTransfer.From, to, initiatedBy, coinTransfers, approvalsUsed, recipientTransfer.Balances)
 			if err != nil {
 				return err
 			}
@@ -305,7 +321,7 @@ func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.Token
 			if tracking != nil {
 				tracking.AllApprovalsUsed = append(tracking.AllApprovalsUsed, approvalsUsed...)
 				tracking.AllCoinTransfers = append(tracking.AllCoinTransfers, coinTransfers...)
-				tracking.AllBalances = append(tracking.AllBalances, transfer.Balances...)
+				tracking.AllBalances = append(tracking.AllBalances, recipientTransfer.Balances...)
 			}
 		}
 

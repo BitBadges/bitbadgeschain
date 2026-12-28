@@ -1,7 +1,6 @@
 package types
 
 import (
-	"encoding/json"
 	"math/big"
 	"math/bits"
 	"sort"
@@ -525,23 +524,7 @@ func compareUintRangesOrder(a, b []*UintRange) int {
 }
 
 func compareSlices(slice1, slice2 []*UintRange) bool {
-	// Compare two slices for equality
-	return jsonEqual(slice1, slice2)
-}
-
-func jsonEqual(a, b interface{}) bool {
-	// Compare JSON representations of two values
-	aJSON, err := json.Marshal(a)
-	if err != nil {
-		return false
-	}
-
-	bJSON, err := json.Marshal(b)
-	if err != nil {
-		return false
-	}
-
-	return string(aJSON) == string(bJSON)
+	return compareUintRangesOrder(slice1, slice2) == 0
 }
 
 func IncrementBalances(

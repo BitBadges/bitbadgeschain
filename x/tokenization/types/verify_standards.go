@@ -481,6 +481,7 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 
 	sawResettingLatch := false
 	hasMintMissingOverride := false
+	hasNonConformingEscrowApproval := false
 
 	hasMutualExclusionInvariants := isSingleTokenOne(c.ValidTokenIds) &&
 		c.Invariants != nil &&
@@ -496,23 +497,26 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
 			hasMintMissingOverride = true
 		}
-		if a.ApprovalCriteria == nil || a.ApprovalCriteria.MaxNumTransfers == nil {
-			continue
-		}
-		mnt := a.ApprovalCriteria.MaxNumTransfers
-		if !uintEquals(mnt.OverallMaxNumTransfers, 1) {
-			continue
-		}
-		if isResetTimeIntervalsActive(mnt.ResetTimeIntervals) {
-			sawResettingLatch = true
-			continue
+
+		isEscrowFunded := hasEscrowFundedCoinTransfer(a.ApprovalCriteria)
+		isSingleUseMintOutcome := false
+		if a.ApprovalCriteria != nil && a.ApprovalCriteria.MaxNumTransfers != nil {
+			mnt := a.ApprovalCriteria.MaxNumTransfers
+			if uintEquals(mnt.OverallMaxNumTransfers, 1) {
+				if isResetTimeIntervalsActive(mnt.ResetTimeIntervals) {
+					sawResettingLatch = true
+				} else if a.FromListId == MintAddress {
+					isSingleUseMintOutcome = true
+					mintSingleUseCount++
+					if hasFixedEscrowPayoutCoinTransfer(a.ApprovalCriteria) {
+						mintSingleUseHasEscrow = true
+					}
+				}
+			}
 		}
 
-		if a.FromListId == MintAddress {
-			mintSingleUseCount++
-			if hasFixedEscrowPayoutCoinTransfer(a.ApprovalCriteria) {
-				mintSingleUseHasEscrow = true
-			}
+		if isEscrowFunded && (!isSingleUseMintOutcome || !allEscrowCoinTransfersAreFixedPayout(a.ApprovalCriteria)) {
+			hasNonConformingEscrowApproval = true
 		}
 	}
 
@@ -535,6 +539,12 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		violations = append(violations, StandardViolation{
 			Code:    "BOUNTY_MISSING_ESCROW_PAYOUT",
 			Message: "at least one mutually-exclusive outcome approval must disburse escrow funds via coinTransfers (overrideFromWithApproverAddress == true, overrideToWithInitiator == false, valid payout target)",
+		})
+	}
+	if hasNonConformingEscrowApproval {
+		violations = append(violations, StandardViolation{
+			Code:    "BOUNTY_NONCONFORMING_ESCROW_APPROVAL",
+			Message: "every active escrow-funded approval must be a non-resetting single-use Mint outcome approval with fixed payout targets",
 		})
 	}
 	if hasMintMissingOverride {
@@ -673,7 +683,9 @@ func verifyCrowdfund(c *TokenCollection) []StandardViolation {
 	hasContributionWithCoins := false
 	hasFiniteContribution := false
 	hasEscrowReleaseOrRefund := false
+	hasNonConformingEscrowApproval := false
 	hasMintMissingOverride := false
+	var maxContributionEnd Uint
 
 	for _, a := range c.CollectionApprovals {
 		if !isApprovalActive(a) {
@@ -689,12 +701,39 @@ func verifyCrowdfund(c *TokenCollection) []StandardViolation {
 				hasContributionWithCoins = true
 				if hasFiniteTransferTimes(a.TransferTimes) {
 					hasFiniteContribution = true
+					for _, r := range a.TransferTimes {
+						if rangeIsValid(r) && (maxContributionEnd.IsNil() || r.End.GT(maxContributionEnd)) {
+							maxContributionEnd = r.End
+						}
+					}
 				}
 			}
 		}
 
 		if hasEscrowFundedCoinTransfer(a.ApprovalCriteria) {
 			hasEscrowReleaseOrRefund = true
+		}
+	}
+
+	for _, a := range c.CollectionApprovals {
+		if !isApprovalActive(a) || !hasEscrowFundedCoinTransfer(a.ApprovalCriteria) {
+			continue
+		}
+		if !isUnspendableBurnAddress(a.ToListId) {
+			hasNonConformingEscrowApproval = true
+			continue
+		}
+		if listIdMayIncludeMint(a.FromListId) && (a.FromListId != MintAddress || !isConcreteAddressListId(a.InitiatedByListId)) {
+			hasNonConformingEscrowApproval = true
+			continue
+		}
+		if hasFiniteContribution && !maxContributionEnd.IsNil() {
+			for _, r := range a.TransferTimes {
+				if rangeIsValid(r) && r.Start.LTE(maxContributionEnd) {
+					hasNonConformingEscrowApproval = true
+					break
+				}
+			}
 		}
 	}
 
@@ -721,6 +760,13 @@ func verifyCrowdfund(c *TokenCollection) []StandardViolation {
 		violations = append(violations, StandardViolation{
 			Code:    "CROWDFUND_MISSING_RELEASE_OR_REFUND",
 			Message: "must have an active escrow release or refund approval using coinTransfers with overrideFromWithApproverAddress",
+		})
+	}
+
+	if hasNonConformingEscrowApproval {
+		violations = append(violations, StandardViolation{
+			Code:    "CROWDFUND_NONCONFORMING_ESCROW_APPROVAL",
+			Message: "every active escrow-funded approval must target an unspendable burn address after the contribution deadline (and require a concrete initiator when minting)",
 		})
 	}
 
@@ -2427,6 +2473,23 @@ func hasFixedEscrowPayoutCoinTransfer(c *ApprovalCriteria) bool {
 		}
 	}
 	return false
+}
+
+func allEscrowCoinTransfersAreFixedPayout(c *ApprovalCriteria) bool {
+	if c == nil {
+		return false
+	}
+	found := false
+	for _, ct := range c.CoinTransfers {
+		if ct == nil || !ct.OverrideFromWithApproverAddress || !hasPositiveCoins(ct.Coins) {
+			continue
+		}
+		found = true
+		if ct.OverrideToWithInitiator || !isValidPayoutTarget(ct.To) {
+			return false
+		}
+	}
+	return found
 }
 
 func hasOverrideToInitiatorCoinTransfer(c *ApprovalCriteria) bool {

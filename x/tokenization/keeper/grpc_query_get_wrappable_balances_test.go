@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"fmt"
+	"math/big"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
@@ -763,29 +764,210 @@ func TestKeeper_GetWrappableBalances_MultipleUserBalances(t *testing.T) {
 	}
 }
 
-// FuzzCalculateAmount tests the calculation with random values
-func FuzzCalculateAmount(f *testing.F) {
-	// Add seed corpus
-	f.Add(uint64(1), uint64(1), uint64(1))
-	f.Add(uint64(2), uint64(1), uint64(5))
-	f.Add(uint64(1), uint64(2), uint64(6))
-	f.Add(uint64(100), uint64(50), uint64(250))
-	f.Add(uint64(10), uint64(7), uint64(7))
+func TestCalculateMaxWrappableAmount_OverflowAndNilGuards(t *testing.T) {
+	suite := new(TestSuite)
+	suite.SetT(t)
+	suite.SetupTest()
 
-	f.Fuzz(func(t *testing.T, pathAmount, pathBalanceAmount, userBalanceAmount uint64) {
-		// Skip invalid inputs
-		if pathAmount == 0 || pathBalanceAmount == 0 {
-			t.Skip()
+	oneRange := GetOneUintRange()
+	fullTimes := GetFullUintRanges()
+
+	twoPow130 := new(big.Int).Lsh(big.NewInt(1), 130)
+	twoPow128 := new(big.Int).Lsh(big.NewInt(1), 128)
+	twoPow127 := new(big.Int).Lsh(big.NewInt(1), 127)
+
+	// 130-bit user balance * 130-bit SideA.Amount = 260 bits (> 256-bit sdkmath.Uint) -> clean ErrOverflow, zero panic
+	userBalances := []*types.Balance{
+		{
+			Amount:         sdkmath.NewUintFromBigInt(twoPow130),
+			TokenIds:       oneRange,
+			OwnershipTimes: fullTimes,
+		},
+	}
+	overflowPath := &types.AliasPath{
+		Denom: "big",
+		Conversion: &types.ConversionWithoutDenom{
+			SideA: &types.ConversionSideA{
+				Amount: sdkmath.NewUintFromBigInt(twoPow130),
+			},
+			SideB: []*types.Balance{
+				{
+					Amount:         sdkmath.NewUint(1),
+					TokenIds:       oneRange,
+					OwnershipTimes: fullTimes,
+				},
+			},
+		},
+	}
+	require.NotPanics(t, func() {
+		_, err := suite.app.TokenizationKeeper.CalculateMaxWrappableAmountForTest(suite.ctx, userBalances, overflowPath)
+		require.Error(t, err)
+		require.ErrorIs(t, err, types.ErrOverflow)
+	})
+
+	// Boundary: 2^128 * 2^127 = 2^255 fits in 256 bits and succeeds
+	validBigUser := []*types.Balance{
+		{
+			Amount:         sdkmath.NewUintFromBigInt(twoPow128),
+			TokenIds:       oneRange,
+			OwnershipTimes: fullTimes,
+		},
+	}
+	validBigPath := &types.AliasPath{
+		Denom: "validbig",
+		Conversion: &types.ConversionWithoutDenom{
+			SideA: &types.ConversionSideA{
+				Amount: sdkmath.NewUintFromBigInt(twoPow127),
+			},
+			SideB: []*types.Balance{
+				{
+					Amount:         sdkmath.NewUint(1),
+					TokenIds:       oneRange,
+					OwnershipTimes: fullTimes,
+				},
+			},
+		},
+	}
+	got, err := suite.app.TokenizationKeeper.CalculateMaxWrappableAmountForTest(suite.ctx, validBigUser, validBigPath)
+	require.NoError(t, err)
+	require.Equal(t, new(big.Int).Lsh(big.NewInt(1), 255), got.BigInt())
+
+	// Nil guards: nil path, nil SideA.Amount, nil SideB entry, nil SideB.Amount
+	nilCases := []struct {
+		name string
+		path *types.AliasPath
+	}{
+		{name: "nil path", path: nil},
+		{
+			name: "nil SideA.Amount",
+			path: &types.AliasPath{
+				Denom: "nilsidea",
+				Conversion: &types.ConversionWithoutDenom{
+					SideA: &types.ConversionSideA{},
+					SideB: []*types.Balance{{Amount: sdkmath.NewUint(1), TokenIds: oneRange, OwnershipTimes: fullTimes}},
+				},
+			},
+		},
+		{
+			name: "nil SideB entry",
+			path: &types.AliasPath{
+				Denom: "nilsideb",
+				Conversion: &types.ConversionWithoutDenom{
+					SideA: &types.ConversionSideA{Amount: sdkmath.NewUint(1)},
+					SideB: []*types.Balance{nil},
+				},
+			},
+		},
+		{
+			name: "nil SideB.Amount",
+			path: &types.AliasPath{
+				Denom: "nilsidebamt",
+				Conversion: &types.ConversionWithoutDenom{
+					SideA: &types.ConversionSideA{Amount: sdkmath.NewUint(1)},
+					SideB: []*types.Balance{{TokenIds: oneRange, OwnershipTimes: fullTimes}},
+				},
+			},
+		},
+	}
+
+	for _, tc := range nilCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NotPanics(t, func() {
+				_, err := suite.app.TokenizationKeeper.CalculateMaxWrappableAmountForTest(suite.ctx, userBalances, tc.path)
+				require.Error(t, err)
+			})
+		})
+	}
+}
+
+// FuzzCalculateMaxWrappableAmount exercises Keeper.calculateMaxWrappableAmount across
+// uint64 and multi-word (>128-bit) inputs to verify overflow bounds and zero panics.
+func FuzzCalculateMaxWrappableAmount(f *testing.F) {
+	twoPow130 := new(big.Int).Lsh(big.NewInt(1), 130).Bytes()
+	twoPow128 := new(big.Int).Lsh(big.NewInt(1), 128).Bytes()
+	twoPow127 := new(big.Int).Lsh(big.NewInt(1), 127).Bytes()
+
+	f.Add([]byte{1}, []byte{1}, []byte{1})
+	f.Add([]byte{5}, []byte{2}, []byte{1})
+	f.Add([]byte{250}, []byte{100}, []byte{50})
+	f.Add(twoPow130, twoPow130, []byte{1})
+	f.Add(twoPow128, twoPow127, []byte{1})
+
+	suite := new(TestSuite)
+	var k *keeper.Keeper
+	var ctx sdk.Context
+	setupDone := false
+
+	clampTo256Bits := func(bz []byte) *big.Int {
+		if len(bz) > 32 {
+			bz = bz[:32]
+		}
+		return new(big.Int).SetBytes(bz)
+	}
+
+	f.Fuzz(func(t *testing.T, userAmtBytes, sideAAmtBytes, sideBAmtBytes []byte) {
+		if !setupDone {
+			suite.SetT(t)
+			suite.SetupTest()
+			k = suite.app.TokenizationKeeper
+			ctx = suite.ctx
+			setupDone = true
 		}
 
-		// Calculate expected result
-		conversions := userBalanceAmount / pathBalanceAmount
-		expected := conversions * pathAmount
+		userBig := clampTo256Bits(userAmtBytes)
+		sideABig := clampTo256Bits(sideAAmtBytes)
+		sideBBig := clampTo256Bits(sideBAmtBytes)
 
-		// Verify the calculation logic
-		// This is a unit test of the algorithm itself
-		require.Equal(t, uint64(expected), uint64(conversions*pathAmount),
-			"pathAmount=%d, pathBalanceAmount=%d, userBalanceAmount=%d",
-			pathAmount, pathBalanceAmount, userBalanceAmount)
+		oneRange := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+		fullTimes := GetFullUintRanges()
+
+		var userBalances []*types.Balance
+		if userBig.Sign() > 0 {
+			userBalances = []*types.Balance{{
+				Amount:         sdkmath.NewUintFromBigInt(userBig),
+				TokenIds:       oneRange,
+				OwnershipTimes: fullTimes,
+			}}
+		}
+
+		path := &types.AliasPath{
+			Denom: "fuzzdenom",
+			Conversion: &types.ConversionWithoutDenom{
+				SideA: &types.ConversionSideA{
+					Amount: sdkmath.NewUintFromBigInt(sideABig),
+				},
+				SideB: []*types.Balance{{
+					Amount:         sdkmath.NewUintFromBigInt(sideBBig),
+					TokenIds:       oneRange,
+					OwnershipTimes: fullTimes,
+				}},
+			},
+		}
+
+		var res sdkmath.Uint
+		var err error
+		require.NotPanics(t, func() {
+			res, err = k.CalculateMaxWrappableAmountForTest(ctx, userBalances, path)
+		})
+
+		if sideABig.Sign() == 0 {
+			require.Error(t, err)
+			return
+		}
+		if sideBBig.Sign() == 0 || userBig.Sign() == 0 {
+			require.NoError(t, err)
+			require.True(t, res.IsZero())
+			return
+		}
+
+		conversions := new(big.Int).Quo(userBig, sideBBig)
+		expected := new(big.Int).Mul(conversions, sideABig)
+		if expected.BitLen() > sdkmath.MaxBitLen {
+			require.Error(t, err)
+			require.ErrorIs(t, err, types.ErrOverflow)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, expected, res.BigInt())
+		}
 	})
 }

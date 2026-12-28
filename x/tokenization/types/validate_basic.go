@@ -1155,6 +1155,11 @@ func ValidateCollectionApprovalsWithInvariants(ctx sdk.Context, collectionApprov
 				if err := ValidateNoCustomOwnershipTimesInvariant(collectionApproval.OwnershipTimes, true); err != nil {
 					return err
 				}
+				if collectionApproval.ApprovalCriteria != nil {
+					if err := ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(collectionApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -1372,6 +1377,15 @@ func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool)
 		return err
 	}
 
+	hasPrecalc := transfer.PrecalculateBalancesFromApproval != nil && transfer.PrecalculateBalancesFromApproval.ApprovalId != ""
+	if !hasPrecalc && len(transfer.Balances) == 0 {
+		return sdkerrors.Wrapf(ErrInvalidTransfers, "transfer balances cannot be empty unless precalculateBalancesFromApproval is set")
+	}
+
+	if len(transfer.ToAddresses) == 0 {
+		return sdkerrors.Wrapf(ErrInvalidTransfers, "transfer must have at least one recipient address")
+	}
+
 	err = ValidateNoStringElementIsX(transfer.ToAddresses, transfer.From)
 	if err != nil {
 		return sdkerrors.Wrapf(ErrSenderAndReceiverSame, "sender address '%s' cannot equal any receiver address", transfer.From)
@@ -1501,6 +1515,54 @@ func ValidateNoCustomOwnershipTimesInvariant(ownershipTimes []*UintRange, invari
 
 	if !IsFullOwnershipTimesRange(ownershipTimes) {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "noCustomOwnershipTimes invariant is enabled: ownership times must be full range [{ start: 1, end: 18446744073709551615 }]")
+	}
+
+	return nil
+}
+
+// ValidatePredeterminedBalancesWithNoCustomOwnershipTimes validates that predetermined
+// balances cannot produce custom ownership times when the NoCustomOwnershipTimes invariant is enabled.
+func ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(pb *PredeterminedBalances, invariantEnabled bool) error {
+	if !invariantEnabled || pb == nil {
+		return nil
+	}
+
+	for _, mb := range pb.ManualBalances {
+		if mb == nil {
+			continue
+		}
+		for _, bal := range mb.Balances {
+			if bal == nil {
+				continue
+			}
+			if err := ValidateNoCustomOwnershipTimesInvariant(bal.OwnershipTimes, true); err != nil {
+				return sdkerrors.Wrap(err, "manual balances ownership times violate noCustomOwnershipTimes invariant")
+			}
+		}
+	}
+
+	if inc := pb.IncrementedBalances; inc != nil {
+		for _, bal := range inc.StartBalances {
+			if bal == nil {
+				continue
+			}
+			if err := ValidateNoCustomOwnershipTimesInvariant(bal.OwnershipTimes, true); err != nil {
+				return sdkerrors.Wrap(err, "incremented startBalances ownership times violate noCustomOwnershipTimes invariant")
+			}
+		}
+		if !inc.DurationFromTimestamp.IsNil() && !inc.DurationFromTimestamp.IsZero() {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "noCustomOwnershipTimes invariant is enabled: durationFromTimestamp must be 0")
+		}
+		if !inc.IncrementOwnershipTimesBy.IsNil() && !inc.IncrementOwnershipTimesBy.IsZero() {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "noCustomOwnershipTimes invariant is enabled: incrementOwnershipTimesBy must be 0")
+		}
+		if rot := inc.RecurringOwnershipTimes; rot != nil {
+			if (!rot.StartTime.IsNil() && !rot.StartTime.IsZero()) ||
+				(!rot.IntervalLength.IsNil() && !rot.IntervalLength.IsZero()) ||
+				(!rot.ChargePeriodLength.IsNil() && !rot.ChargePeriodLength.IsZero()) {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "noCustomOwnershipTimes invariant is enabled: recurringOwnershipTimes cannot be configured")
+			}
+		}
 	}
 
 	return nil
