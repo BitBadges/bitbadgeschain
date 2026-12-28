@@ -204,3 +204,144 @@ func TestMaximalExactRatioJoin(t *testing.T) {
 		require.Equal(t, test.expRemCoin, remCoins)
 	}
 }
+
+func TestMaximalExactRatioJoinZeroRatioAndOverflow(t *testing.T) {
+	ctx := sdk.Context{}
+
+	t.Run("zero minShareRatio returns all tokensIn as remCoins without dropping any coin", func(t *testing.T) {
+		hugeBal, ok := osmomath.NewIntFromString("100000000000000000000") // 1e20
+		require.True(t, ok)
+
+		// Mixed case: bar has shareRatio = 1 / 1e20 = 0 in LegacyDec, foo has shareRatio = 1.
+		pool, err := balancer.NewBalancerPool(
+			1,
+			balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+			[]balancer.PoolAsset{
+				{Token: sdk.NewCoin("bar", hugeBal), Weight: osmomath.NewInt(5)},
+				{Token: sdk.NewCoin("foo", osmomath.NewInt(100)), Weight: osmomath.NewInt(5)},
+			},
+			time.Now(),
+		)
+		require.NoError(t, err)
+
+		tokensIn := sdk.NewCoins(
+			sdk.NewCoin("bar", osmomath.OneInt()),
+			sdk.NewCoin("foo", osmomath.NewInt(100)),
+		)
+		numShares, remCoins, err := cfmm_common.MaximalExactRatioJoin(&pool, ctx, tokensIn)
+		require.NoError(t, err)
+		require.Equal(t, osmomath.ZeroInt(), numShares)
+		require.Equal(t, tokensIn, remCoins, "all input coins must remain in remCoins when minShareRatio is zero")
+
+		noSwapShares, joined, err := pool.CalcJoinPoolNoSwapShares(ctx, tokensIn, osmomath.ZeroDec())
+		require.NoError(t, err)
+		require.Equal(t, osmomath.ZeroInt(), noSwapShares)
+		require.True(t, joined.IsZero(), "no coin may be consumed for zero shares")
+
+		// Both coins truncate to zero shareRatio.
+		poolBothHuge, err := balancer.NewBalancerPool(
+			2,
+			balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+			[]balancer.PoolAsset{
+				{Token: sdk.NewCoin("bar", hugeBal), Weight: osmomath.NewInt(5)},
+				{Token: sdk.NewCoin("foo", hugeBal), Weight: osmomath.NewInt(5)},
+			},
+			time.Now(),
+		)
+		require.NoError(t, err)
+
+		smallIn := sdk.NewCoins(sdk.NewCoin("bar", osmomath.OneInt()), sdk.NewCoin("foo", osmomath.OneInt()))
+		numShares, remCoins, err = cfmm_common.MaximalExactRatioJoin(&poolBothHuge, ctx, smallIn)
+		require.NoError(t, err)
+		require.Equal(t, osmomath.ZeroInt(), numShares)
+		require.Equal(t, smallIn, remCoins)
+
+		// CalcJoinPoolShares still succeeds cleanly when falling back to single-asset joins.
+		poolMix, err := balancer.NewBalancerPool(
+			3,
+			balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+			[]balancer.PoolAsset{
+				{Token: sdk.NewCoin("bar", hugeBal), Weight: osmomath.NewInt(5)},
+				{Token: sdk.NewCoin("foo", osmomath.NewInt(1_000_000)), Weight: osmomath.NewInt(5)},
+			},
+			time.Now(),
+		)
+		require.NoError(t, err)
+		mixIn := sdk.NewCoins(sdk.NewCoin("bar", osmomath.OneInt()), sdk.NewCoin("foo", osmomath.NewInt(1_000)))
+		_, joinedMix, err := poolMix.CalcJoinPoolShares(ctx, mixIn, osmomath.ZeroDec())
+		require.NoError(t, err)
+		require.Equal(t, mixIn, joinedMix)
+	})
+
+	t.Run("overflow in minShareRatio * totalShares returns ErrInvalidMathApprox without panicking", func(t *testing.T) {
+		// Case 1: shareRatio < LegacyMaxSortableDec (1e15) while minShareRatio * totalShares overflows 315-bit LegacyDec.
+		hugeShares, ok := osmomath.NewIntFromString("1000000000000000000000000000000000000000000000000000000000000000000") // 1e66
+		require.True(t, ok)
+		pool, err := balancer.NewBalancerPool(
+			10,
+			balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+			[]balancer.PoolAsset{
+				{Token: sdk.NewInt64Coin("bar", 10), Weight: osmomath.NewInt(5)},
+				{Token: sdk.NewInt64Coin("foo", 10), Weight: osmomath.NewInt(5)},
+			},
+			time.Now(),
+		)
+		require.NoError(t, err)
+		pool.TotalShares = sdk.NewCoin("gamm/pool/10", hugeShares)
+
+		// ratio = 1e15 < LegacyMaxSortableDec; 1e15 * 1e66 = 1e81 >> 2^256 (overflows 315-bit LegacyDec & 256-bit Int).
+		inAmt := osmomath.NewInt(10_000_000_000_000_000) // 1e16
+		tokensIn := sdk.NewCoins(sdk.NewCoin("bar", inAmt), sdk.NewCoin("foo", inAmt))
+
+		require.NotPanics(t, func() {
+			_, _, err := cfmm_common.MaximalExactRatioJoin(&pool, ctx, tokensIn)
+			require.ErrorIs(t, err, gammtypes.ErrInvalidMathApprox)
+
+			_, _, err = pool.CalcJoinPoolNoSwapShares(ctx, tokensIn, osmomath.ZeroDec())
+			require.ErrorIs(t, err, gammtypes.ErrInvalidMathApprox)
+
+			_, _, err = pool.CalcJoinPoolShares(ctx, tokensIn, osmomath.ZeroDec())
+			require.ErrorIs(t, err, gammtypes.ErrInvalidMathApprox)
+		})
+
+		// Case 2: shareRatio >= LegacyMaxSortableDec also returns ErrInvalidMathApprox without panicking.
+		hugeIn, ok := osmomath.NewIntFromString("100000000000000000000000000000000000000000000000000000000000000000")
+		require.True(t, ok)
+		hugeTokensIn := sdk.NewCoins(sdk.NewCoin("bar", hugeIn), sdk.NewCoin("foo", hugeIn))
+		require.NotPanics(t, func() {
+			_, _, err := cfmm_common.MaximalExactRatioJoin(&pool, ctx, hugeTokensIn)
+			require.ErrorIs(t, err, gammtypes.ErrInvalidMathApprox)
+		})
+	})
+
+	t.Run("overflow in minShareRatio * poolBal returns ErrInvalidMathApprox without panicking", func(t *testing.T) {
+		// barBal = 1, barIn = 1e10 => minShareRatio = 1e10 (< LegacyMaxSortableDec).
+		// totalShares = 100 => minShareRatio * totalShares = 1e12 (fits easily).
+		// fooBal = 1e67, fooIn = 1.1e77 (< 2^256) => foo shareRatio = 1.1e10 > minShareRatio,
+		// so remCoins computes minShareRatio * fooBal = 1e10 * 1e67 = 1e77 (* 1e18 = 1e95 > 2^315!).
+		fooBal, ok := osmomath.NewIntFromString("10000000000000000000000000000000000000000000000000000000000000000000") // 1e67
+		require.True(t, ok)
+		barBal := osmomath.OneInt()
+		barIn := osmomath.NewInt(10_000_000_000)                                                                                 // 1e10
+		fooIn, ok := osmomath.NewIntFromString("110000000000000000000000000000000000000000000000000000000000000000000000000000") // 1.1e77 < 2^256
+		require.True(t, ok)
+
+		pool, err := balancer.NewBalancerPool(
+			11,
+			balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+			[]balancer.PoolAsset{
+				{Token: sdk.NewCoin("bar", barBal), Weight: osmomath.NewInt(5)},
+				{Token: sdk.NewCoin("foo", fooBal), Weight: osmomath.NewInt(5)},
+			},
+			time.Now(),
+		)
+		require.NoError(t, err)
+		pool.TotalShares = sdk.NewInt64Coin("gamm/pool/11", 100)
+
+		tokensIn := sdk.NewCoins(sdk.NewCoin("bar", barIn), sdk.NewCoin("foo", fooIn))
+		require.NotPanics(t, func() {
+			_, _, err := cfmm_common.MaximalExactRatioJoin(&pool, ctx, tokensIn)
+			require.ErrorIs(t, err, gammtypes.ErrInvalidMathApprox)
+		})
+	})
+}

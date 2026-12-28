@@ -2,6 +2,7 @@ package cfmm_common
 
 import (
 	"errors"
+	"math/big"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
@@ -12,7 +13,16 @@ import (
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
 )
 
-const errMsgFormatSharesLargerThanMax = "cannot exit all shares in a pool. Attempted to exit %s shares, max allowed is %s"
+const (
+	errMsgFormatSharesLargerThanMax = "cannot exit all shares in a pool. Attempted to exit %s shares, max allowed is %s"
+	legacyDecMaxBitLen              = 315
+	sdkIntMaxBitLen                 = 256
+)
+
+var (
+	legacyDecPrecision = new(big.Int).Exp(big.NewInt(10), big.NewInt(osmomath.DecPrecision), nil)
+	bigOne             = big.NewInt(1)
+)
 
 // CalcExitPool returns how many tokens should come out, when exiting k LP shares against a "standard" CFMM
 func CalcExitPool(ctx sdk.Context, pool types.CFMMPoolI, exitingShares osmomath.Int, exitFee osmomath.Dec) (sdk.Coins, error) {
@@ -69,36 +79,68 @@ func CalcExitPool(ctx sdk.Context, pool types.CFMMPoolI, exitingShares osmomath.
 //  2. get the minimal share ratio that would work as the benchmark for all tokens.
 //  3. calculate the number of shares that could be joined (total share * min share ratio), return the remaining coins
 func MaximalExactRatioJoin(p types.CFMMPoolI, ctx sdk.Context, tokensIn sdk.Coins) (numShares osmomath.Int, remCoins sdk.Coins, err error) {
-	coinShareRatios := make([]osmomath.Dec, len(tokensIn))
-	minShareRatio := math.LegacyMaxSortableDec
-	maxShareRatio := osmomath.ZeroDec()
+	if len(tokensIn) == 0 {
+		return osmomath.ZeroInt(), sdk.Coins{}, errors.New("unexpected error in MaximalExactRatioJoin")
+	}
 
 	poolLiquidity := p.GetTotalPoolLiquidity(ctx)
 	totalShares := p.GetTotalShares()
+	if totalShares.IsNil() || !totalShares.IsPositive() {
+		return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+	}
+
+	coinShareRatios := make([]osmomath.Dec, len(tokensIn))
+	var minShareRatio osmomath.Dec
+	maxShareRatio := osmomath.ZeroDec()
 
 	for i, coin := range tokensIn {
-		// Note: QuoInt implements floor division, unlike Quo
-		// This is because it calls the native golang routine big.Int.Quo
-		// https://pkg.go.dev/math/big#Int.Quo
-		shareRatio := coin.Amount.ToLegacyDec().QuoInt(poolLiquidity.AmountOfNoDenomValidation(coin.Denom))
-		if shareRatio.LT(minShareRatio) {
+		poolBal := poolLiquidity.AmountOfNoDenomValidation(coin.Denom)
+		if coin.Amount.IsNil() || !coin.Amount.IsPositive() || poolBal.IsNil() || !poolBal.IsPositive() {
+			return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+		}
+		// Compute floor(coin.Amount * 10^18 / poolBal) using big.Int so large coin amounts
+		// never panic on LegacyDec conversion, then enforce the 315-bit LegacyDec bound.
+		shareRatioRaw := new(big.Int).Mul(coin.Amount.BigInt(), legacyDecPrecision)
+		shareRatioRaw.Quo(shareRatioRaw, poolBal.BigInt())
+		if shareRatioRaw.BitLen() > legacyDecMaxBitLen {
+			return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+		}
+		shareRatio := osmomath.NewDecFromBigIntWithPrec(shareRatioRaw, osmomath.DecPrecision)
+		if i == 0 || shareRatio.LT(minShareRatio) {
 			minShareRatio = shareRatio
 		}
-		if shareRatio.GT(maxShareRatio) {
+		if i == 0 || shareRatio.GT(maxShareRatio) {
 			maxShareRatio = shareRatio
 		}
 		coinShareRatios[i] = shareRatio
 	}
 
-	if minShareRatio.Equal(math.LegacyMaxSortableDec) {
-		return numShares, remCoins, errors.New("unexpected error in MaximalExactRatioJoin")
+	if minShareRatio.GTE(math.LegacyMaxSortableDec) {
+		return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+	}
+
+	// If minShareRatio truncated to zero, no exact-ratio shares can be minted;
+	// return all input coins as remCoins so no coin is dropped for 0 shares.
+	if minShareRatio.IsZero() {
+		return osmomath.ZeroInt(), sdk.NewCoins(tokensIn...), nil
+	}
+
+	// Guard minShareRatio * totalShares against 315-bit LegacyDec and 256-bit Int overflow.
+	totalSharesProd := new(big.Int).Mul(minShareRatio.BigInt(), totalShares.BigInt())
+	if totalSharesProd.BitLen() > legacyDecMaxBitLen {
+		return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+	}
+	// Critically round down (floor) so returned LP shares are always <= % liquidity added.
+	numSharesBig := new(big.Int).Quo(totalSharesProd, legacyDecPrecision)
+	if numSharesBig.BitLen() > sdkIntMaxBitLen || new(big.Int).Add(totalShares.BigInt(), numSharesBig).BitLen() > sdkIntMaxBitLen {
+		return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+	}
+	numShares = osmomath.NewIntFromBigInt(numSharesBig)
+	if numShares.IsZero() {
+		return osmomath.ZeroInt(), sdk.NewCoins(tokensIn...), nil
 	}
 
 	remCoins = sdk.Coins{}
-	// critically we round down here (TruncateInt), to ensure that the returned LP shares
-	// are always less than or equal to % liquidity added.
-	numShares = minShareRatio.MulInt(totalShares).TruncateInt()
-
 	// if we have multiple share values, calculate remainingCoins
 	if !minShareRatio.Equal(maxShareRatio) {
 		// we have to calculate remCoins
@@ -108,7 +150,19 @@ func MaximalExactRatioJoin(p types.CFMMPoolI, ctx sdk.Context, tokensIn sdk.Coin
 				continue
 			}
 
-			usedAmount := minShareRatio.MulInt(poolLiquidity.AmountOfNoDenomValidation(coin.Denom)).Ceil().TruncateInt()
+			poolBal := poolLiquidity.AmountOfNoDenomValidation(coin.Denom)
+			usedProd := new(big.Int).Mul(minShareRatio.BigInt(), poolBal.BigInt())
+			if usedProd.BitLen() > legacyDecMaxBitLen {
+				return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+			}
+			usedBig, usedRem := new(big.Int).QuoRem(usedProd, legacyDecPrecision, new(big.Int))
+			if usedRem.Sign() > 0 {
+				usedBig.Add(usedBig, bigOne)
+			}
+			if usedBig.BitLen() > sdkIntMaxBitLen || usedBig.Cmp(coin.Amount.BigInt()) > 0 {
+				return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+			}
+			usedAmount := osmomath.NewIntFromBigInt(usedBig)
 			newAmt := coin.Amount.Sub(usedAmount)
 			// if newAmt is non-zero, add to RemCoins. (It could be zero due to rounding)
 			if !newAmt.IsZero() {

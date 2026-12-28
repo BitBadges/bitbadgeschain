@@ -1124,8 +1124,8 @@ func TestJoinPoolSharesInternal(t *testing.T) {
 		},
 		"all-asset pool join attempt exceeds max scaled asset amount": {
 			tokensIn: sdk.NewCoins(
-				sdk.NewInt64Coin("foo", 1),
-				sdk.NewInt64Coin("bar", 1),
+				sdk.NewInt64Coin("foo", 10_000_000_000_000_000),
+				sdk.NewInt64Coin("bar", 10_000_000_000_000_000),
 			),
 			poolAssets: sdk.NewCoins(
 				sdk.NewCoin("foo", types.StableswapMaxScaledAmtPerAsset),
@@ -1161,19 +1161,19 @@ func TestJoinPoolSharesInternal(t *testing.T) {
 		},
 		"all-asset pool join attempt exactly hits max scaled asset amount": {
 			tokensIn: sdk.NewCoins(
-				sdk.NewInt64Coin("foo", 1),
-				sdk.NewInt64Coin("bar", 1),
+				sdk.NewInt64Coin("foo", 10_000_000_000_000_000),
+				sdk.NewInt64Coin("bar", 10_000_000_000_000_000),
 			),
 			poolAssets: sdk.NewCoins(
-				sdk.NewCoin("foo", types.StableswapMaxScaledAmtPerAsset.Sub(osmomath.NewInt(1))),
-				sdk.NewCoin("bar", types.StableswapMaxScaledAmtPerAsset.Sub(osmomath.NewInt(1))),
+				sdk.NewCoin("foo", types.StableswapMaxScaledAmtPerAsset.Sub(osmomath.NewInt(10_000_000_000_000_000))),
+				sdk.NewCoin("bar", types.StableswapMaxScaledAmtPerAsset.Sub(osmomath.NewInt(10_000_000_000_000_000))),
 			),
 			scalingFactors: defaultTwoAssetScalingFactors,
 			spreadFactor:   osmomath.ZeroDec(),
-			expNumShare:    types.InitPoolSharesSupply.Quo(types.StableswapMaxScaledAmtPerAsset),
+			expNumShare:    osmomath.NewInt(100),
 			expTokensJoined: sdk.NewCoins(
-				sdk.NewInt64Coin("foo", 1),
-				sdk.NewInt64Coin("bar", 1),
+				sdk.NewInt64Coin("foo", 10_000_000_000_000_000),
+				sdk.NewInt64Coin("bar", 10_000_000_000_000_000),
 			),
 			expPoolAssets: sdk.NewCoins(
 				sdk.NewCoin("foo", types.StableswapMaxScaledAmtPerAsset),

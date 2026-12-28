@@ -7,6 +7,20 @@
 //   - Integer ceiling rounding on proportional LP joins (matching MulDecRoundUp)
 //   - Atomic join-then-exit round-trip safety check
 //
+// Implementation correspondence (36-decimal directional BigDec arithmetic):
+//   In x/gamm/poolmodels/balancer, the constant-function invariant
+//     balUnknown * |1 - (balFixedBefore / balFixedAfter)^(wFixed / wUnknown)|
+//   is evaluated in 36-decimal osmomath.BigDec precision with directional rounding
+//   at every intermediate quotient, exponent, power, and fee adjustment so the
+//   on-chain fixed-point computation preserves the exact-arithmetic invariants
+//   modeled below even for large reserves (up to 10^27+ base units):
+//     - Pool outputs (CalcOutAmtGivenIn, single-asset JoinPool shares out):
+//       round strictly DOWN (<= exact real value), with exact algebraic floor
+//       for equal-weight swaps: floor(balOut * inAfterFee / (balIn + inAfterFee)).
+//     - Required pool inputs (CalcInAmtGivenOut, single-asset exact-shares-out
+//       token in, ExitSwapExactAmountOut shares in):
+//       round strictly UP (>= exact real value) before final integer Ceil().
+//
 // Invariants verified:
 //   1. bankSupplyConserved: total A and B across users + pool + takerFeePool == initial supply
 //   2. lpSupplyConserved: sum(user lpShares) == totalShares

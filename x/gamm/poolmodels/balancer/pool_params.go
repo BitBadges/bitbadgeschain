@@ -13,7 +13,7 @@ func NewPoolParams(spreadFactor, exitFee osmomath.Dec) PoolParams {
 }
 
 func (params PoolParams) Validate(poolWeights []PoolAsset) error {
-	if params.ExitFee.IsNegative() {
+	if params.ExitFee.IsNil() || params.ExitFee.IsNegative() {
 		return types.ErrNegativeExitFee
 	}
 
@@ -21,7 +21,7 @@ func (params PoolParams) Validate(poolWeights []PoolAsset) error {
 		return types.ErrTooMuchExitFee
 	}
 
-	if params.SwapFee.IsNegative() {
+	if params.SwapFee.IsNil() || params.SwapFee.IsNegative() {
 		return types.ErrNegativeSpreadFactor
 	}
 

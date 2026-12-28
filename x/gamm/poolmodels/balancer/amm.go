@@ -59,6 +59,10 @@ func addPoolAssetWeights(base []PoolAsset, other []PoolAsset) []PoolAsset {
 // for creating a pool obeys the expected guarantees.
 // Namely, that the weight is in the range [1, MaxUserSpecifiedWeight)
 func ValidateUserSpecifiedWeight(weight osmomath.Int) error {
+	if weight.IsNil() {
+		return errorsmod.Wrap(types.ErrNotPositiveWeight, "weight cannot be nil")
+	}
+
 	if !weight.IsPositive() {
 		return errorsmod.Wrap(types.ErrNotPositiveWeight, weight.String())
 	}
@@ -69,34 +73,160 @@ func ValidateUserSpecifiedWeight(weight osmomath.Int) error {
 	return nil
 }
 
-// solveConstantFunctionInvariant solves the constant function of an AMM
-// that determines the relationship between the differences of two sides
-// of assets inside the pool.
-// For fixed balanceXBefore, balanceXAfter, weightX, balanceY, weightY,
-// we could deduce the balanceYDelta, calculated by:
-// balanceYDelta = balanceY * (1 - (balanceXBefore/balanceXAfter)^(weightX/weightY))
-// balanceYDelta is positive when the balance liquidity decreases.
-// balanceYDelta is negative when the balance liquidity increases.
+var (
+	oneBigDec = osmomath.OneBigDec()
+	twoBigDec = osmomath.NewBigDec(2)
+)
+
+// solveConstantFunctionInvariantDirected computes the non-negative constant-function
+// invariant delta in 36-decimal BigDec arithmetic with directional rounding:
+//   - when tokenBalanceFixedBefore <= tokenBalanceFixedAfter (y <= 1):
+//     tokenBalanceUnknownBefore * (1 - (tokenBalanceFixedBefore / tokenBalanceFixedAfter)^(tokenWeightFixed / tokenWeightUnknown))
+//   - when tokenBalanceFixedBefore > tokenBalanceFixedAfter (y > 1):
+//     tokenBalanceUnknownBefore * ((tokenBalanceFixedBefore / tokenBalanceFixedAfter)^(tokenWeightFixed / tokenWeightUnknown) - 1)
 //
-// panics if tokenWeightUnknown is 0.
-func solveConstantFunctionInvariant(
+// Rounding direction applies to the returned non-negative magnitude:
+//   - osmomath.RoundDown: underestimates (<= exact), used for pool outputs.
+//   - osmomath.RoundUp:   overestimates (>= exact), used for required pool inputs.
+func solveConstantFunctionInvariantDirected(
 	tokenBalanceFixedBefore,
 	tokenBalanceFixedAfter,
 	tokenWeightFixed,
 	tokenBalanceUnknownBefore,
-	tokenWeightUnknown osmomath.Dec,
-) osmomath.Dec {
-	// weightRatio = (weightX/weightY)
-	weightRatio := tokenWeightFixed.Quo(tokenWeightUnknown)
+	tokenWeightUnknown osmomath.BigDec,
+	round osmomath.RoundingDirection,
+) (osmomath.BigDec, error) {
+	if !tokenBalanceFixedBefore.IsPositive() || !tokenBalanceFixedAfter.IsPositive() ||
+		!tokenWeightFixed.IsPositive() || !tokenBalanceUnknownBefore.IsPositive() ||
+		!tokenWeightUnknown.IsPositive() {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "non-positive invariant input")
+	}
 
-	// y = balanceXBefore/balanceXAfter
-	y := tokenBalanceFixedBefore.Quo(tokenBalanceFixedAfter)
+	if tokenBalanceFixedBefore.Equal(tokenBalanceFixedAfter) {
+		return osmomath.ZeroBigDec(), nil
+	}
 
-	// amountY = balanceY * (1 - (y ^ weightRatio))
-	yToWeightRatio := osmomath.Pow(y, weightRatio)
-	paranthetical := oneDec.Sub(yToWeightRatio)
-	amountY := paranthetical.MulMut(tokenBalanceUnknownBefore)
-	return amountY
+	// Equal-weight algebraic identity (w == 1): avoids cancellation and power approximation
+	// completely across arbitrarily large reserves.
+	if tokenWeightFixed.Equal(tokenWeightUnknown) {
+		if tokenBalanceFixedBefore.LT(tokenBalanceFixedAfter) {
+			delta := tokenBalanceFixedAfter.Sub(tokenBalanceFixedBefore)
+			if round == osmomath.RoundDown {
+				return tokenBalanceUnknownBefore.MulTruncate(delta).QuoTruncate(tokenBalanceFixedAfter), nil
+			}
+			return tokenBalanceUnknownBefore.MulRoundUp(delta).QuoRoundUp(tokenBalanceFixedAfter), nil
+		}
+		delta := tokenBalanceFixedBefore.Sub(tokenBalanceFixedAfter)
+		if round == osmomath.RoundDown {
+			return tokenBalanceUnknownBefore.MulTruncate(delta).QuoTruncate(tokenBalanceFixedAfter), nil
+		}
+		return tokenBalanceUnknownBefore.MulRoundUp(delta).QuoRoundUp(tokenBalanceFixedAfter), nil
+	}
+
+	if tokenBalanceFixedBefore.LT(tokenBalanceFixedAfter) {
+		// y = balFixedBefore / balFixedAfter in (0, 1); target = balUnknown * (1 - y^w).
+		if round == osmomath.RoundDown {
+			// Minimize (1 - y^w) => maximize y^w => round y UP, round w DOWN, round Pow UP.
+			y := tokenBalanceFixedBefore.QuoRoundUp(tokenBalanceFixedAfter)
+			if y.GTE(oneBigDec) {
+				return osmomath.ZeroBigDec(), nil
+			}
+			w := tokenWeightFixed.QuoTruncate(tokenWeightUnknown)
+			yPowW, err := osmomath.PowBigDecChecked(y, w, osmomath.RoundUp)
+			if err != nil {
+				return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, err.Error())
+			}
+			if yPowW.GTE(oneBigDec) {
+				return osmomath.ZeroBigDec(), nil
+			}
+			return oneBigDec.Sub(yPowW).MulTruncate(tokenBalanceUnknownBefore), nil
+		}
+
+		// RoundUp: maximize (1 - y^w) => minimize y^w => round y DOWN, round w UP, round Pow DOWN.
+		y := tokenBalanceFixedBefore.QuoTruncate(tokenBalanceFixedAfter)
+		if y.IsZero() {
+			// Since exact y^w > 0, 1 is a strict upper bound on (1 - y^w).
+			return tokenBalanceUnknownBefore.Clone(), nil
+		}
+		w := tokenWeightFixed.QuoRoundUp(tokenWeightUnknown)
+		yPowW, err := osmomath.PowBigDecChecked(y, w, osmomath.RoundDown)
+		if err != nil {
+			return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, err.Error())
+		}
+		return oneBigDec.Sub(yPowW).MulRoundUp(tokenBalanceUnknownBefore), nil
+	}
+
+	// tokenBalanceFixedBefore > tokenBalanceFixedAfter => y > 1; target = balUnknown * (y^w - 1).
+	if round == osmomath.RoundDown {
+		// Minimize (y^w - 1) => minimize y^w => round y DOWN, round w DOWN, round Pow DOWN.
+		y := tokenBalanceFixedBefore.QuoTruncate(tokenBalanceFixedAfter)
+		if y.GTE(twoBigDec) {
+			return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "ratio exceeds power domain bound")
+		}
+		if y.LTE(oneBigDec) {
+			return osmomath.ZeroBigDec(), nil
+		}
+		w := tokenWeightFixed.QuoTruncate(tokenWeightUnknown)
+		yPowW, err := osmomath.PowBigDecChecked(y, w, osmomath.RoundDown)
+		if err != nil {
+			return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, err.Error())
+		}
+		if yPowW.LTE(oneBigDec) {
+			return osmomath.ZeroBigDec(), nil
+		}
+		return yPowW.Sub(oneBigDec).MulTruncate(tokenBalanceUnknownBefore), nil
+	}
+
+	// RoundUp: maximize (y^w - 1) => maximize y^w => round y UP, round w UP, round Pow UP.
+	y := tokenBalanceFixedBefore.QuoRoundUp(tokenBalanceFixedAfter)
+	if y.GTE(twoBigDec) {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "ratio exceeds power domain bound")
+	}
+	w := tokenWeightFixed.QuoRoundUp(tokenWeightUnknown)
+	yPowW, err := osmomath.PowBigDecChecked(y, w, osmomath.RoundUp)
+	if err != nil {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, err.Error())
+	}
+	return yPowW.Sub(oneBigDec).MulRoundUp(tokenBalanceUnknownBefore), nil
+}
+
+// feeRatioBigDecMin returns a lower bound on 1 - (1 - weight/totalWeight) * spreadFactor
+// in 36-decimal BigDec precision so that multiplying input amounts by it rounds down and
+// dividing output/required amounts by it rounds up (always conserving pool invariant).
+func feeRatioBigDecMin(tokenWeight, totalWeight osmomath.BigDec, spreadFactor osmomath.Dec) osmomath.BigDec {
+	if spreadFactor.IsZero() {
+		return oneBigDec.Clone()
+	}
+	// normWeightDown <= w / W => oneMinusNormWeightUp >= 1 - w / W => feeDeductionUp >= (1 - w/W)*fee
+	normWeightDown := tokenWeight.QuoTruncate(totalWeight)
+	oneMinusNormWeightUp := oneBigDec.Sub(normWeightDown)
+	feeDeductionUp := oneMinusNormWeightUp.MulRoundUpDec(spreadFactor)
+	return oneBigDec.Sub(feeDeductionUp)
+}
+
+// calcPoolSharesOutGivenSingleAssetInBigDec computes single-asset join shares out
+// in 36-decimal BigDec precision, rounding strictly DOWN in favor of the pool.
+func calcPoolSharesOutGivenSingleAssetInBigDec(
+	tokenBalanceIn,
+	tokenWeightIn,
+	totalWeight,
+	poolShares,
+	tokenAmountIn osmomath.BigDec,
+	spreadFactor osmomath.Dec,
+) (osmomath.BigDec, error) {
+	feeRatioMin := feeRatioBigDecMin(tokenWeightIn, totalWeight, spreadFactor)
+	tokenAmountInAfterFee := tokenAmountIn.MulTruncate(feeRatioMin)
+	if tokenAmountInAfterFee.GTE(tokenBalanceIn) {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "single-asset join amount exceeds pool balance bound")
+	}
+	return solveConstantFunctionInvariantDirected(
+		tokenBalanceIn.Add(tokenAmountInAfterFee),
+		tokenBalanceIn,
+		tokenWeightIn,
+		poolShares,
+		totalWeight,
+		osmomath.RoundDown,
+	)
 }
 
 // balancer notation: pAo - pool shares amount out, given single asset in
@@ -108,27 +238,18 @@ func calcPoolSharesOutGivenSingleAssetIn(
 	tokenAmountIn,
 	spreadFactor osmomath.Dec,
 ) osmomath.Dec {
-	// deduct spread factor on the in asset.
-	// We don't charge spread factor on the token amount that we imagine as unswapped (the normalized weight).
-	// So effective_swapfee = spread factor * (1 - normalized_token_weight)
-	tokenAmountInAfterFee := tokenAmountIn.Mul(feeRatio(normalizedTokenWeightIn, spreadFactor))
-	// To figure out the number of shares we add, first notice that in balancer we can treat
-	// the number of shares as linearly related to the `k` value function. This is due to the normalization.
-	// e.g.
-	// if x^.5 y^.5 = k, then we `n` x the liquidity to `(nx)^.5 (ny)^.5 = nk = k'`
-	// We generalize this linear relation to do the liquidity add for the not-all-asset case.
-	// Suppose we increase the supply of x by x', so we want to solve for `k'/k`.
-	// This is `(x + x')^{weight} * old_terms / (x^{weight} * old_terms) = (x + x')^{weight} / (x^{weight})`
-	// The number of new shares we need to make is then `old_shares * ((k'/k) - 1)`
-	// What very cool, is that this turns out to be the exact same `solveConstantFunctionInvariant` code
-	// with the answer's sign reversed.
-	poolAmountOut := solveConstantFunctionInvariant(
-		tokenBalanceIn.Add(tokenAmountInAfterFee),
-		tokenBalanceIn,
-		normalizedTokenWeightIn,
-		poolShares,
-		osmomath.OneDec()).Neg()
-	return poolAmountOut
+	res, err := calcPoolSharesOutGivenSingleAssetInBigDec(
+		osmomath.BigDecFromDec(tokenBalanceIn),
+		osmomath.BigDecFromDec(normalizedTokenWeightIn),
+		oneBigDec,
+		osmomath.BigDecFromDec(poolShares),
+		osmomath.BigDecFromDec(tokenAmountIn),
+		spreadFactor,
+	)
+	if err != nil {
+		panic(err)
+	}
+	return res.Dec()
 }
 
 // getPoolAssetsByDenom return a mapping from pool asset
@@ -177,8 +298,36 @@ func feeRatio(normalizedWeight, spreadFactor osmomath.Dec) osmomath.Dec {
 	return osmomath.OneDec().Sub((osmomath.OneDec().Sub(normalizedWeight)).Mul(spreadFactor))
 }
 
+// calcSingleAssetInGivenPoolSharesOutBigDec computes token amount in with fee included
+// given desired shares out in 36-decimal BigDec precision, rounding strictly UP in favor of the pool.
+func calcSingleAssetInGivenPoolSharesOutBigDec(
+	tokenBalanceIn,
+	tokenWeightIn,
+	totalWeight,
+	totalPoolSharesSupply,
+	sharesAmountOut osmomath.BigDec,
+	spreadFactor osmomath.Dec,
+) (osmomath.BigDec, error) {
+	tokenAmountIn, err := solveConstantFunctionInvariantDirected(
+		totalPoolSharesSupply.Add(sharesAmountOut),
+		totalPoolSharesSupply,
+		totalWeight,
+		tokenBalanceIn,
+		tokenWeightIn,
+		osmomath.RoundUp,
+	)
+	if err != nil {
+		return osmomath.ZeroBigDec(), err
+	}
+	feeRatioMin := feeRatioBigDecMin(tokenWeightIn, totalWeight, spreadFactor)
+	if !feeRatioMin.IsPositive() {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "fee ratio must be positive")
+	}
+	return tokenAmountIn.QuoRoundUp(feeRatioMin), nil
+}
+
 // calcSingleAssetInGivenPoolSharesOut returns token amount in with fee included
-// given the swapped out shares amount, using solveConstantFunctionInvariant
+// given the swapped out shares amount, using directional 36-decimal BigDec math.
 func calcSingleAssetInGivenPoolSharesOut(
 	tokenBalanceIn,
 	normalizedTokenWeightIn,
@@ -186,12 +335,57 @@ func calcSingleAssetInGivenPoolSharesOut(
 	sharesAmountOut,
 	spreadFactor osmomath.Dec,
 ) osmomath.Dec {
-	// delta balanceIn is negative(tokens inside the pool increases)
-	// pool weight is always 1
-	tokenAmountIn := solveConstantFunctionInvariant(totalPoolSharesSupply.Add(sharesAmountOut), totalPoolSharesSupply, osmomath.OneDec(), tokenBalanceIn, normalizedTokenWeightIn).Neg()
-	// deduct spread factor on the in asset
-	tokenAmountInFeeIncluded := tokenAmountIn.Quo(feeRatio(normalizedTokenWeightIn, spreadFactor))
-	return tokenAmountInFeeIncluded
+	res, err := calcSingleAssetInGivenPoolSharesOutBigDec(
+		osmomath.BigDecFromDec(tokenBalanceIn),
+		osmomath.BigDecFromDec(normalizedTokenWeightIn),
+		oneBigDec,
+		osmomath.BigDecFromDec(totalPoolSharesSupply),
+		osmomath.BigDecFromDec(sharesAmountOut),
+		spreadFactor,
+	)
+	if err != nil {
+		panic(err)
+	}
+	return res.DecRoundUp()
+}
+
+// calcPoolSharesInGivenSingleAssetOutBigDec computes pool shares in with swap and exit fees
+// included in 36-decimal BigDec precision, rounding strictly UP in favor of the pool.
+func calcPoolSharesInGivenSingleAssetOutBigDec(
+	tokenBalanceOut,
+	tokenWeightOut,
+	totalWeight,
+	totalPoolSharesSupply,
+	tokenAmountOut osmomath.BigDec,
+	spreadFactor,
+	exitFee osmomath.Dec,
+) (osmomath.BigDec, error) {
+	feeRatioMin := feeRatioBigDecMin(tokenWeightOut, totalWeight, spreadFactor)
+	if !feeRatioMin.IsPositive() {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "fee ratio must be positive")
+	}
+	tokenAmountOutFeeIncluded := tokenAmountOut.QuoRoundUp(feeRatioMin)
+	if tokenAmountOutFeeIncluded.GTE(tokenBalanceOut) {
+		return osmomath.ZeroBigDec(), errorsmod.Wrapf(types.ErrTooManyTokensOut, "fee-included token out %s >= pool balance %s", tokenAmountOutFeeIncluded, tokenBalanceOut)
+	}
+
+	sharesIn, err := solveConstantFunctionInvariantDirected(
+		tokenBalanceOut.Sub(tokenAmountOutFeeIncluded),
+		tokenBalanceOut,
+		tokenWeightOut,
+		totalPoolSharesSupply,
+		totalWeight,
+		osmomath.RoundUp,
+	)
+	if err != nil {
+		return osmomath.ZeroBigDec(), err
+	}
+
+	oneSubExitFee := osmomath.BigDecFromDec(oneDec.Sub(exitFee))
+	if !oneSubExitFee.IsPositive() {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "exit fee must be less than 1")
+	}
+	return sharesIn.QuoRoundUp(oneSubExitFee), nil
 }
 
 // calcPoolSharesInGivenSingleAssetOut returns pool shares amount in, given single asset out.
@@ -205,16 +399,31 @@ func calcPoolSharesInGivenSingleAssetOut(
 	spreadFactor,
 	exitFee osmomath.Dec,
 ) osmomath.Dec {
-	tokenAmountOutFeeIncluded := tokenAmountOut.Quo(feeRatio(normalizedTokenWeightOut, spreadFactor))
+	res, err := calcPoolSharesInGivenSingleAssetOutBigDec(
+		osmomath.BigDecFromDec(tokenBalanceOut),
+		osmomath.BigDecFromDec(normalizedTokenWeightOut),
+		oneBigDec,
+		osmomath.BigDecFromDec(totalPoolSharesSupply),
+		osmomath.BigDecFromDec(tokenAmountOut),
+		spreadFactor,
+		exitFee,
+	)
+	if err != nil {
+		panic(err)
+	}
+	return res.DecRoundUp()
+}
 
-	// delta poolSupply is positive(total pool shares decreases)
-	// pool weight is always 1
-	sharesIn := solveConstantFunctionInvariant(tokenBalanceOut.Sub(tokenAmountOutFeeIncluded), tokenBalanceOut, normalizedTokenWeightOut, totalPoolSharesSupply, osmomath.OneDec())
-
-	// charge exit fee on the pool token side
-	// pAi = pAiAfterExitFee/(1-exitFee)
-	sharesInFeeIncluded := sharesIn.Quo(osmomath.OneDec().Sub(exitFee))
-	return sharesInFeeIncluded
+// bigIntToSDKIntChecked converts an osmomath.BigInt to an osmomath.Int (256-bit) without panicking.
+func bigIntToSDKIntChecked(v osmomath.BigInt) (osmomath.Int, error) {
+	if v.IsNil() {
+		return osmomath.ZeroInt(), errorsmod.Wrap(types.ErrInvalidMathApprox, "calculated amount is nil")
+	}
+	bi := v.BigInt()
+	if bi.BitLen() > 256 {
+		return osmomath.ZeroInt(), errorsmod.Wrap(types.ErrInvalidMathApprox, "calculated amount overflows 256-bit integer")
+	}
+	return osmomath.NewIntFromBigInt(bi), nil
 }
 
 // ensureDenomInPool check to make sure the input denoms exist in the provided pool asset map

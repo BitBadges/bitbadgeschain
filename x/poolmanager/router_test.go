@@ -1471,10 +1471,10 @@ func (s *KeeperTestSuite) TestSingleSwapExactAmountIn() {
 			poolCoins:         sdk.NewCoins(sdk.NewCoin(FOO, osmomath.NewInt(1000000000000)), sdk.NewCoin(BAR, osmomath.NewInt(1000000000000))),
 			poolFee:           osmomath.MustNewDecFromStr("0.99"),
 			takerFee:          osmomath.MustNewDecFromStr("0.99"),
-			tokenIn:           sdk.NewCoin(FOO, osmomath.NewInt(10000)),
+			tokenIn:           sdk.NewCoin(FOO, osmomath.NewInt(20000)),
 			tokenOutMinAmount: osmomath.NewInt(1),
 			tokenOutDenom:     BAR,
-			// 10000 * 0.01 * 0.01 = 1 swapped at a spot price of 1
+			// 20000 * 0.01 * 0.01 = 2 swapped at spot price 1; floor(1e12 * 2 / (1e12 + 2)) = 1.
 			expectedTokenOutAmount: osmomath.NewInt(1),
 		},
 		// Swap with no taker fee:
@@ -3844,6 +3844,16 @@ func (suite *KeeperTestSuite) TestListPoolsByDenom() {
 			poolCoins: []sdk.Coins{
 				sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)), // pool 1 bar-uosmo
 				sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(FOO, defaultInitPoolAmount)),   // pool 2. baz-foo
+			},
+			denom:            BAR,
+			expectedNumPools: 2,
+		},
+		"Three pools, subset filtered by denom": {
+			poolType: []types.PoolType{types.Balancer, types.Balancer, types.Balancer},
+			poolCoins: []sdk.Coins{
+				sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)),
+				sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(FOO, defaultInitPoolAmount)),
+				sdk.NewCoins(sdk.NewCoin(FOO, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)),
 			},
 			denom:            BAR,
 			expectedNumPools: 2,

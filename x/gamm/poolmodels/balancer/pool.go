@@ -141,7 +141,7 @@ func (p *Pool) SetInitialPoolAssets(PoolAssets []PoolAsset) error {
 
 	// TODO: Refactor this into PoolAsset.validate()
 	for _, asset := range PoolAssets {
-		if asset.Token.Amount.LTE(osmomath.ZeroInt()) {
+		if asset.Token.Amount.IsNil() || asset.Token.Amount.LTE(osmomath.ZeroInt()) {
 			return fmt.Errorf("can't add the zero or negative balance of token")
 		}
 
@@ -403,7 +403,7 @@ func (p Pool) GetType() poolmanagertypes.PoolType {
 }
 
 // CalcOutAmtGivenIn calculates tokens to be swapped out given the provided
-// amount and fee deducted, using solveConstantFunctionInvariant.
+// amount and fee deducted, using directional 36-decimal BigDec invariant math.
 func (p Pool) CalcOutAmtGivenIn(
 	ctx sdk.Context,
 	tokensIn sdk.Coins,
@@ -415,39 +415,57 @@ func (p Pool) CalcOutAmtGivenIn(
 		return sdk.Coin{}, err
 	}
 
-	if tokenIn.Amount.IsNil() || poolAssetIn.Token.Amount.IsNil() {
-		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token amount cannot be nil")
+	if tokenIn.Amount.IsNil() || poolAssetIn.Token.Amount.IsNil() || poolAssetOut.Token.Amount.IsNil() ||
+		poolAssetIn.Weight.IsNil() || poolAssetOut.Weight.IsNil() || spreadFactor.IsNil() {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "swap inputs cannot be nil")
 	}
-
-	tokenAmountInAfterFee := tokenIn.Amount.ToLegacyDec().MulMut(oneDec.Sub(spreadFactor))
-	poolTokenInBalance := poolAssetIn.Token.Amount.ToLegacyDec()
-	if !poolTokenInBalance.IsPositive() || new(big.Int).Add(tokenIn.Amount.BigInt(), poolAssetIn.Token.Amount.BigInt()).BitLen() > 256 {
+	if !tokenIn.Amount.IsPositive() || !poolAssetIn.Token.Amount.IsPositive() || !poolAssetOut.Token.Amount.IsPositive() ||
+		!poolAssetIn.Weight.IsPositive() || !poolAssetOut.Weight.IsPositive() {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "swap amounts and weights must be positive")
+	}
+	if spreadFactor.IsNegative() || spreadFactor.GTE(oneDec) {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "spread factor must be in [0, 1)")
+	}
+	if new(big.Int).Add(tokenIn.Amount.BigInt(), poolAssetIn.Token.Amount.BigInt()).BitLen() > 256 {
 		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token in amount exceeds pool precision")
 	}
-	poolPostSwapInBalance := tokenAmountInAfterFee.AddMut(poolTokenInBalance)
-	if !poolPostSwapInBalance.IsPositive() || !poolTokenInBalance.Quo(poolPostSwapInBalance).IsPositive() {
+
+	oneSubFee := oneDec.Sub(spreadFactor)
+	poolTokenInBalance := osmomath.BigDecFromSDKInt(poolAssetIn.Token.Amount)
+	tokenAmountInAfterFee := osmomath.BigDecFromSDKInt(tokenIn.Amount).MulTruncateDec(oneSubFee)
+	poolPostSwapInBalance := poolTokenInBalance.Add(tokenAmountInAfterFee)
+	if !poolPostSwapInBalance.IsPositive() {
 		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token in amount exceeds pool precision")
 	}
 
-	// Fixed gas consumption per swap before expensive constant-function math to prevent DoS
+	// Fixed gas consumption per swap before expensive constant-function math
 	if ctx.GasMeter() != nil {
 		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSwap, "balancer swap computation")
 	}
 
-	// deduct spread factor on the tokensIn
-	// delta balanceOut is positive(tokens inside the pool decreases)
-	tokenAmountOut := solveConstantFunctionInvariant(
+	// Deduct spread factor on tokensIn and round output strictly DOWN in favor of the pool.
+	tokenAmountOut, err := solveConstantFunctionInvariantDirected(
 		poolTokenInBalance,
 		poolPostSwapInBalance,
-		poolAssetIn.Weight.ToLegacyDec(),
-		poolAssetOut.Token.Amount.ToLegacyDec(),
-		poolAssetOut.Weight.ToLegacyDec(),
+		osmomath.BigDecFromSDKInt(poolAssetIn.Weight),
+		osmomath.BigDecFromSDKInt(poolAssetOut.Token.Amount),
+		osmomath.BigDecFromSDKInt(poolAssetOut.Weight),
+		osmomath.RoundDown,
 	)
+	if err != nil {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
+	}
 
-	// We ignore the decimal component, as we round down the token amount out.
-	tokenAmountOutInt := tokenAmountOut.TruncateInt()
+	// Truncate the fractional component to round down the token amount out.
+	tokenAmountOutInt, err := bigIntToSDKIntChecked(tokenAmountOut.TruncateInt())
+	if err != nil {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
+	}
 	if !tokenAmountOutInt.IsPositive() {
 		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "calculated token out amount must be positive")
+	}
+	if tokenAmountOutInt.GTE(poolAssetOut.Token.Amount) {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrTooManyTokensOut, "calculated token out amount exceeds pool balance")
 	}
 
 	return sdk.NewCoin(tokenOutDenom, tokenAmountOutInt), nil
@@ -475,7 +493,7 @@ func (p *Pool) SwapOutAmtGivenIn(
 }
 
 // CalcInAmtGivenOut calculates token to be provided, fee added,
-// given the swapped out amount, using solveConstantFunctionInvariant.
+// given the swapped out amount, using directional 36-decimal BigDec invariant math.
 func (p Pool) CalcInAmtGivenOut(
 	ctx sdk.Context, tokensOut sdk.Coins, tokenInDenom string, spreadFactor osmomath.Dec) (
 	tokenIn sdk.Coin, err error,
@@ -485,31 +503,61 @@ func (p Pool) CalcInAmtGivenOut(
 		return sdk.Coin{}, err
 	}
 
-	// delta balanceOut is positive(tokens inside the pool decreases)
-	poolTokenOutBalance := poolAssetOut.Token.Amount.ToLegacyDec()
-	poolPostSwapOutBalance := poolTokenOutBalance.Sub(tokenOut.Amount.ToLegacyDec())
-	// Fixed gas consumption per swap before expensive constant-function math to prevent DoS
+	if tokenOut.Amount.IsNil() || poolAssetOut.Token.Amount.IsNil() || poolAssetIn.Token.Amount.IsNil() ||
+		poolAssetOut.Weight.IsNil() || poolAssetIn.Weight.IsNil() || spreadFactor.IsNil() {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "swap inputs cannot be nil")
+	}
+	if !tokenOut.Amount.IsPositive() || !poolAssetOut.Token.Amount.IsPositive() || !poolAssetIn.Token.Amount.IsPositive() ||
+		!poolAssetOut.Weight.IsPositive() || !poolAssetIn.Weight.IsPositive() {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "swap amounts and weights must be positive")
+	}
+	if spreadFactor.IsNegative() || spreadFactor.GTE(oneDec) {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "spread factor must be in [0, 1)")
+	}
+	if tokenOut.Amount.GTE(poolAssetOut.Token.Amount) {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrTooManyTokensOut, "cannot swap out >= pool balance")
+	}
+
+	// delta balanceOut is positive (tokens inside the pool decrease)
+	poolTokenOutBalance := osmomath.BigDecFromSDKInt(poolAssetOut.Token.Amount)
+	poolPostSwapOutBalance := poolTokenOutBalance.Sub(osmomath.BigDecFromSDKInt(tokenOut.Amount))
+	if !poolPostSwapOutBalance.IsPositive() || poolTokenOutBalance.QuoRoundUp(poolPostSwapOutBalance).GTE(twoBigDec) {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "token out amount exceeds power domain bound")
+	}
+
+	// Fixed gas consumption per swap before expensive constant-function math
 	if ctx.GasMeter() != nil {
 		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSwap, "balancer swap computation")
 	}
 
-	// (x_0)(y_0) = (x_0 + in)(y_0 - out)
-	tokenAmountIn := solveConstantFunctionInvariant(
-		poolTokenOutBalance, poolPostSwapOutBalance, poolAssetOut.Weight.ToLegacyDec(),
-		poolAssetIn.Token.Amount.ToLegacyDec(), poolAssetIn.Weight.ToLegacyDec()).Neg()
+	// (x_0)(y_0) = (x_0 + in)(y_0 - out); round required input strictly UP in favor of the pool.
+	tokenAmountIn, err := solveConstantFunctionInvariantDirected(
+		poolTokenOutBalance,
+		poolPostSwapOutBalance,
+		osmomath.BigDecFromSDKInt(poolAssetOut.Weight),
+		osmomath.BigDecFromSDKInt(poolAssetIn.Token.Amount),
+		osmomath.BigDecFromSDKInt(poolAssetIn.Weight),
+		osmomath.RoundUp,
+	)
+	if err != nil {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
+	}
 
 	// We deduct a spread factor on the input asset. The swap happens by following the invariant curve on the input * (1 - spread factor)
 	// and then the spread factor is added to the pool.
-	// Thus in order to give X amount out, we solve the invariant for the invariant input. However invariant input = (1 - spread factor) * trade input.
-	// Therefore we divide by (1 - spread factor) here
-	tokenAmountInBeforeFee := tokenAmountIn.Quo(osmomath.OneDec().Sub(spreadFactor))
+	// Therefore we divide by (1 - spread factor) rounding UP here.
+	oneSubFee := osmomath.BigDecFromDec(oneDec.Sub(spreadFactor))
+	tokenAmountInBeforeFee := tokenAmountIn.QuoRoundUp(oneSubFee)
 
-	// We round up tokenInAmt, as this is what charged for the swap, for the precise amount out.
+	// We round up tokenInAmt, as this is what is charged for the swap, for the precise amount out.
 	// Otherwise, the pool would under-charge by this rounding error.
-	tokenInAmt := tokenAmountInBeforeFee.Ceil().TruncateInt()
+	tokenInAmt, err := bigIntToSDKIntChecked(tokenAmountInBeforeFee.Ceil().TruncateInt())
+	if err != nil {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
+	}
 
 	if !tokenInAmt.IsPositive() {
-		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "calculated token out amount must be positive")
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "calculated token in amount must be positive")
 	}
 	return sdk.NewCoin(tokenInDenom, tokenInAmt), nil
 }
@@ -589,16 +637,27 @@ func (p *Pool) calcSingleAssetJoin(ctx sdk.Context, tokenIn sdk.Coin, spreadFact
 	}
 
 	totalWeight := p.GetTotalWeight()
-	if totalWeight.IsZero() {
+	if totalWeight.IsNil() || !totalWeight.IsPositive() {
 		return osmomath.ZeroInt(), errors.New("pool misconfigured, total weight = 0")
 	}
-	if tokenIn.Amount.IsNil() || tokenInPoolAsset.Token.Amount.IsNil() {
-		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "token amount cannot be nil")
+	if tokenIn.Amount.IsNil() || tokenInPoolAsset.Token.Amount.IsNil() ||
+		tokenInPoolAsset.Weight.IsNil() || totalShares.IsNil() || spreadFactor.IsNil() {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "single-asset join inputs cannot be nil")
 	}
-	normalizedWeight := tokenInPoolAsset.Weight.ToLegacyDec().Quo(totalWeight.ToLegacyDec())
-	tokenBalanceIn := tokenInPoolAsset.Token.Amount.ToLegacyDec()
-	tokenAmountInAfterFee := tokenIn.Amount.ToLegacyDec().Mul(feeRatio(normalizedWeight, spreadFactor))
-	if !tokenBalanceIn.IsPositive() || tokenAmountInAfterFee.GTE(tokenBalanceIn) || tokenBalanceIn.Add(tokenAmountInAfterFee).Quo(tokenBalanceIn).GTE(osmomath.NewDec(2)) {
+	if !tokenIn.Amount.IsPositive() || !tokenInPoolAsset.Token.Amount.IsPositive() ||
+		!tokenInPoolAsset.Weight.IsPositive() || !totalShares.IsPositive() {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "single-asset join inputs must be positive")
+	}
+	if spreadFactor.IsNegative() || spreadFactor.GTE(oneDec) {
+		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "spread factor must be in [0, 1)")
+	}
+
+	tokenBalanceIn := osmomath.BigDecFromSDKInt(tokenInPoolAsset.Token.Amount)
+	tokenWeightIn := osmomath.BigDecFromSDKInt(tokenInPoolAsset.Weight)
+	totalWeightBig := osmomath.BigDecFromSDKInt(totalWeight)
+	tokenAmountIn := osmomath.BigDecFromSDKInt(tokenIn.Amount)
+	tokenAmountInAfterFee := tokenAmountIn.MulTruncate(feeRatioBigDecMin(tokenWeightIn, totalWeightBig, spreadFactor))
+	if tokenAmountInAfterFee.GTE(tokenBalanceIn) || tokenBalanceIn.Add(tokenAmountInAfterFee).QuoTruncate(tokenBalanceIn).GTE(twoBigDec) {
 		return osmomath.ZeroInt(), errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "single-asset join amount %s exceeds pool balance bound for %s", tokenIn.Amount, tokenIn.Denom)
 	}
 
@@ -606,13 +665,18 @@ func (p *Pool) calcSingleAssetJoin(ctx sdk.Context, tokenIn sdk.Coin, spreadFact
 		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
 	}
 
-	return calcPoolSharesOutGivenSingleAssetIn(
+	sharesOutBig, err := calcPoolSharesOutGivenSingleAssetInBigDec(
 		tokenBalanceIn,
-		normalizedWeight,
-		totalShares.ToLegacyDec(),
-		tokenIn.Amount.ToLegacyDec(),
+		tokenWeightIn,
+		totalWeightBig,
+		osmomath.BigDecFromSDKInt(totalShares),
+		tokenAmountIn,
 		spreadFactor,
-	).TruncateInt(), nil
+	)
+	if err != nil {
+		return osmomath.ZeroInt(), err
+	}
+	return bigIntToSDKIntChecked(sharesOutBig.TruncateInt())
 }
 
 // JoinPool calculates the number of shares needed given tokensIn with spreadFactor applied.
@@ -839,7 +903,32 @@ func (p *Pool) CalcTokenInShareAmountOut(
 		return osmomath.Int{}, err
 	}
 
-	normalizedWeight := poolAssetIn.Weight.ToLegacyDec().Quo(p.GetTotalWeight().ToLegacyDec())
+	totalWeight := p.GetTotalWeight()
+	totalShares := p.GetTotalShares()
+	if shareOutAmount.IsNil() || spreadFactor.IsNil() ||
+		poolAssetIn.Token.Amount.IsNil() || poolAssetIn.Weight.IsNil() ||
+		totalWeight.IsNil() || totalShares.IsNil() {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "single-asset LP inputs cannot be nil")
+	}
+	if !shareOutAmount.IsPositive() {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, types.ErrNotPositiveRequireAmount, nonPostiveSharesAmountErrFormat, shareOutAmount)
+	}
+	if !poolAssetIn.Token.Amount.IsPositive() || !poolAssetIn.Weight.IsPositive() ||
+		!totalWeight.IsPositive() || !totalShares.IsPositive() {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "pool balances, weights, and shares must be positive")
+	}
+	if spreadFactor.IsNegative() || spreadFactor.GTE(oneDec) {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "spread factor must be in [0, 1)")
+	}
+	if shareOutAmount.GTE(totalShares) {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "share out amount must be less than total shares")
+	}
+
+	totalSharesBig := osmomath.BigDecFromSDKInt(totalShares)
+	shareOutBig := osmomath.BigDecFromSDKInt(shareOutAmount)
+	if totalSharesBig.Add(shareOutBig).QuoRoundUp(totalSharesBig).GTE(twoBigDec) {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "share out amount exceeds power domain bound")
+	}
 
 	if ctx.GasMeter() != nil {
 		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
@@ -847,13 +936,22 @@ func (p *Pool) CalcTokenInShareAmountOut(
 
 	// We round up tokenInAmount, as this is what's charged for the swap, for the precise amount out.
 	// Otherwise, the pool would under-charge by this rounding error.
-	tokenInAmount = calcSingleAssetInGivenPoolSharesOut(
-		poolAssetIn.Token.Amount.ToLegacyDec(),
-		normalizedWeight,
-		p.GetTotalShares().ToLegacyDec(),
-		shareOutAmount.ToLegacyDec(),
+	tokenInBig, err := calcSingleAssetInGivenPoolSharesOutBigDec(
+		osmomath.BigDecFromSDKInt(poolAssetIn.Token.Amount),
+		osmomath.BigDecFromSDKInt(poolAssetIn.Weight),
+		osmomath.BigDecFromSDKInt(totalWeight),
+		totalSharesBig,
+		shareOutBig,
 		spreadFactor,
-	).Ceil().TruncateInt()
+	)
+	if err != nil {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
+	}
+
+	tokenInAmount, err = bigIntToSDKIntChecked(tokenInBig.Ceil().TruncateInt())
+	if err != nil {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
+	}
 
 	if !tokenInAmount.IsPositive() {
 		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, types.ErrNotPositiveRequireAmount, nonPostiveTokenAmountErrFormat, tokenInAmount)
@@ -867,27 +965,14 @@ func (p *Pool) JoinPoolTokenInMaxShareAmountOut(
 	tokenInDenom string,
 	shareOutAmount osmomath.Int,
 ) (tokenInAmount osmomath.Int, err error) {
-	_, poolAssetIn, err := p.getPoolAssetAndIndex(tokenInDenom)
+	tokenInAmount, err = p.CalcTokenInShareAmountOut(ctx, tokenInDenom, shareOutAmount, p.GetSpreadFactor(ctx))
 	if err != nil {
 		return osmomath.Int{}, err
 	}
 
-	normalizedWeight := poolAssetIn.Weight.ToLegacyDec().Quo(p.GetTotalWeight().ToLegacyDec())
-
-	if ctx.GasMeter() != nil {
-		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
-	}
-
-	tokenInAmount = calcSingleAssetInGivenPoolSharesOut(
-		poolAssetIn.Token.Amount.ToLegacyDec(),
-		normalizedWeight,
-		p.GetTotalShares().ToLegacyDec(),
-		shareOutAmount.ToLegacyDec(),
-		p.GetSpreadFactor(ctx),
-	).Ceil().TruncateInt()
-
-	if !tokenInAmount.IsPositive() {
-		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, types.ErrNotPositiveRequireAmount, nonPostiveTokenAmountErrFormat, tokenInAmount)
+	_, poolAssetIn, err := p.getPoolAssetAndIndex(tokenInDenom)
+	if err != nil {
+		return osmomath.Int{}, err
 	}
 
 	poolAssetIn.Token.Amount = poolAssetIn.Token.Amount.Add(tokenInAmount)
@@ -895,6 +980,7 @@ func (p *Pool) JoinPoolTokenInMaxShareAmountOut(
 	if err != nil {
 		return osmomath.Int{}, err
 	}
+	p.AddTotalShares(shareOutAmount)
 
 	return tokenInAmount, nil
 }
@@ -909,17 +995,39 @@ func (p *Pool) ExitSwapExactAmountOut(
 		return osmomath.Int{}, err
 	}
 
+	totalWeight := p.GetTotalWeight()
+	totalShares := p.GetTotalShares()
+	spreadFactor := p.GetSpreadFactor(ctx)
+	exitFee := p.GetExitFee(ctx)
+
+	if tokenOut.Amount.IsNil() || shareInMaxAmount.IsNil() ||
+		poolAssetOut.Token.Amount.IsNil() || poolAssetOut.Weight.IsNil() ||
+		totalWeight.IsNil() || totalShares.IsNil() ||
+		spreadFactor.IsNil() || exitFee.IsNil() {
+		return osmomath.Int{}, errorsmod.Wrap(types.ErrInvalidMathApprox, "exit swap inputs cannot be nil")
+	}
+
 	if !tokenOut.Amount.IsPositive() {
 		return osmomath.Int{}, errorsmod.Wrapf(types.ErrNotPositiveRequireAmount, nonPostiveTokenAmountErrFormat, tokenOut.Amount)
+	}
+	if !poolAssetOut.Token.Amount.IsPositive() || !poolAssetOut.Weight.IsPositive() ||
+		!totalWeight.IsPositive() || !totalShares.IsPositive() {
+		return osmomath.Int{}, errorsmod.Wrap(types.ErrInvalidMathApprox, "pool balances, weights, and shares must be positive")
+	}
+	if spreadFactor.IsNegative() || spreadFactor.GTE(oneDec) || exitFee.IsNegative() || exitFee.GTE(oneDec) {
+		return osmomath.Int{}, errorsmod.Wrap(types.ErrInvalidMathApprox, "pool fees must be in [0, 1)")
 	}
 
 	if tokenOut.Amount.GTE(poolAssetOut.Token.Amount) {
 		return osmomath.Int{}, errorsmod.Wrapf(types.ErrTooManyTokensOut, "cannot exit %s >= pool balance %s", tokenOut.Amount, poolAssetOut.Token.Amount)
 	}
 
-	normalizedWeight := poolAssetOut.Weight.ToLegacyDec().Quo(p.TotalWeight.ToLegacyDec())
-	tokenBalanceOut := poolAssetOut.Token.Amount.ToLegacyDec()
-	tokenAmountOutFeeIncluded := tokenOut.Amount.ToLegacyDec().Quo(feeRatio(normalizedWeight, p.GetSpreadFactor(ctx)))
+	tokenBalanceOut := osmomath.BigDecFromSDKInt(poolAssetOut.Token.Amount)
+	tokenWeightOut := osmomath.BigDecFromSDKInt(poolAssetOut.Weight)
+	totalWeightBig := osmomath.BigDecFromSDKInt(totalWeight)
+	tokenAmountOut := osmomath.BigDecFromSDKInt(tokenOut.Amount)
+	feeRatioMin := feeRatioBigDecMin(tokenWeightOut, totalWeightBig, spreadFactor)
+	tokenAmountOutFeeIncluded := tokenAmountOut.QuoRoundUp(feeRatioMin)
 	if tokenAmountOutFeeIncluded.GTE(tokenBalanceOut) {
 		return osmomath.Int{}, errorsmod.Wrapf(types.ErrTooManyTokensOut, "fee-included token out %s >= pool balance %s", tokenAmountOutFeeIncluded, tokenBalanceOut)
 	}
@@ -928,21 +1036,30 @@ func (p *Pool) ExitSwapExactAmountOut(
 		ctx.GasMeter().ConsumeGas(types.BalancerGasFeeForSingleAssetLP, "balancer single-asset LP computation")
 	}
 
-	sharesIn := calcPoolSharesInGivenSingleAssetOut(
+	sharesInBig, err := calcPoolSharesInGivenSingleAssetOutBigDec(
 		tokenBalanceOut,
-		normalizedWeight,
-		p.GetTotalShares().ToLegacyDec(),
-		tokenOut.Amount.ToLegacyDec(),
-		p.GetSpreadFactor(ctx),
-		p.GetExitFee(ctx),
-	).Ceil().TruncateInt()
+		tokenWeightOut,
+		totalWeightBig,
+		osmomath.BigDecFromSDKInt(totalShares),
+		tokenAmountOut,
+		spreadFactor,
+		exitFee,
+	)
+	if err != nil {
+		return osmomath.Int{}, err
+	}
+
+	sharesIn, err := bigIntToSDKIntChecked(sharesInBig.Ceil().TruncateInt())
+	if err != nil {
+		return osmomath.Int{}, err
+	}
 
 	if !sharesIn.IsPositive() {
 		return osmomath.Int{}, errorsmod.Wrapf(types.ErrNotPositiveRequireAmount, nonPostiveSharesAmountErrFormat, sharesIn)
 	}
 
-	if sharesIn.GTE(p.GetTotalShares()) {
-		return osmomath.Int{}, errorsmod.Wrapf(types.ErrLimitMaxAmount, "cannot exit all shares in a pool: required %s, total %s", sharesIn, p.GetTotalShares())
+	if sharesIn.GTE(totalShares) {
+		return osmomath.Int{}, errorsmod.Wrapf(types.ErrLimitMaxAmount, "cannot exit all shares in a pool: required %s, total %s", sharesIn, totalShares)
 	}
 
 	if sharesIn.GT(shareInMaxAmount) {
