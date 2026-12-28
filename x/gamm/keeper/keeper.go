@@ -249,6 +249,7 @@ func (k Keeper) PoolContainsTokenizationAsset(ctx sdk.Context, pool poolmanagert
 				return true
 			}
 		}
+		return false
 	}
 	for _, denom := range pool.GetPoolDenoms(ctx) {
 		if tokenizationkeeper.CheckStartsWithWrappedOrAliasDenom(denom) {
