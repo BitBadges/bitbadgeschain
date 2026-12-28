@@ -582,6 +582,22 @@ func TestEnforceMustPrioritizeForNonAutoScannable(t *testing.T) {
 			expected: true,
 		},
 		{
+			name: "non-auto-scannable (allowSpecialWrapping) + mustPrioritize false - forced true",
+			criteria: &ApprovalCriteria{
+				MustPrioritize:       false,
+				AllowSpecialWrapping: true,
+			},
+			expected: true,
+		},
+		{
+			name: "non-auto-scannable (allowBackedMinting) + mustPrioritize false - forced true",
+			criteria: &ApprovalCriteria{
+				MustPrioritize:     false,
+				AllowBackedMinting: true,
+			},
+			expected: true,
+		},
+		{
 			name: "non-auto-scannable + mustPrioritize true - stays true",
 			criteria: &ApprovalCriteria{
 				MustPrioritize: true,

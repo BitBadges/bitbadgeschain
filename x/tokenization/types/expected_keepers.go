@@ -49,6 +49,7 @@ type ParamSubspace interface {
 type GammKeeper interface {
 	GetPool(ctx sdk.Context, poolId uint64) (poolmanagertypes.PoolI, error)
 	HasPoolForDenom(ctx sdk.Context, denom string) (bool, error)
+	HasPoolForDenomPrefix(ctx sdk.Context, denomPrefix string) (bool, error)
 }
 
 // EVMKeeper defines the expected interface for checking EVM contracts.

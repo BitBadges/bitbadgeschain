@@ -549,6 +549,10 @@ func CollectionApprovalIsAutoScannable(approvalCriteria *ApprovalCriteria) bool 
 		return false
 	}
 
+	if approvalCriteria.AllowSpecialWrapping || approvalCriteria.AllowBackedMinting {
+		return false
+	}
+
 	// if approvalCriteria.MaxNumTransfers != nil && !MaxNumTransfersIsBasicallyNil(approvalCriteria.MaxNumTransfers) {
 	// 	return false
 	// }

@@ -83,7 +83,10 @@ func (k Keeper) validateCollectionBeforeStore(ctx sdk.Context, collection *types
 		for _, approval := range collection.CollectionApprovals {
 			// Check if FromListId includes Mint
 			fromIncludesMint, err := k.CheckAddresses(ctx, approval.FromListId, types.MintAddress)
-			if err == nil && fromIncludesMint {
+			if err != nil {
+				return sdkerrors.Wrapf(err, "failed to validate collection approval %s FromListId %q for backed collection", approval.ApprovalId, approval.FromListId)
+			}
+			if fromIncludesMint {
 				return sdkerrors.Wrapf(types.ErrInvalidRequest, "collection approval FromListId cannot include Mint address when cosmosCoinBackedPath is set")
 			}
 		}

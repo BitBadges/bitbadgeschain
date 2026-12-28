@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"strings"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -48,7 +49,14 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 		if k.gammKeeper != nil {
 			for _, prefix := range []string{WrappedDenomPrefix, AliasDenomPrefix} {
 				denom := prefix + collection.CollectionId.String() + ":" + path.Denom
-				used, err := k.gammKeeper.HasPoolForDenom(ctx, denom)
+				var used bool
+				var err error
+				if strings.Contains(path.Denom, "{id}") {
+					denomPrefix := prefix + collection.CollectionId.String() + ":" + strings.SplitN(path.Denom, "{id}", 2)[0]
+					used, err = k.gammKeeper.HasPoolForDenomPrefix(ctx, denomPrefix)
+				} else {
+					used, err = k.gammKeeper.HasPoolForDenom(ctx, denom)
+				}
 				if err != nil {
 					return nil, err
 				}

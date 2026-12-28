@@ -20,6 +20,26 @@ type UserApprovalsToCheck struct {
 	UserApprovalSettings *types.UserApprovalSettings
 }
 
+var (
+	getBalancesForIdsFn = types.GetBalancesForIds
+	deleteAllVotesFn    = func(
+		k Keeper,
+		ctx sdk.Context,
+		collectionId sdkmath.Uint,
+		approverAddress string,
+		approvalLevel string,
+		approvalId string,
+		proposalId string,
+		transferDigest string,
+		voters []*types.Voter,
+	) error {
+		if transferDigest != "" {
+			return k.DeleteAllVotesForProposalWithDigest(ctx, collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voters)
+		}
+		return k.DeleteAllVotesForProposal(ctx, collectionId, approverAddress, approvalLevel, approvalId, proposalId, voters)
+	}
+)
+
 // All in one approval deduction function. We also return the user approvals to check (only used when collection approvals)
 func (k Keeper) DeductAndGetUserApprovals(
 	ctx sdk.Context,
@@ -247,8 +267,9 @@ func (k Keeper) DeductAndGetUserApprovals(
 			}
 
 			// Get max balances allowed for this approvalCriteria element
-			transferBalancesToCheck, err := types.GetBalancesForIds(cachedCtx, approval.TokenIds, approval.OwnershipTimes, remainingBalances)
+			transferBalancesToCheck, err := getBalancesForIdsFn(cachedCtx, approval.TokenIds, approval.OwnershipTimes, remainingBalances)
 			if err != nil {
+				rollbackOnFailure()
 				return []*UserApprovalsToCheck{}, sdkerrors.Wrapf(err, "transfer disallowed: err fetching balances for transfer: %s", transferStr)
 			}
 
@@ -515,30 +536,31 @@ func (k Keeper) DeductAndGetUserApprovals(
 				continue
 			}
 
-			// If we get here, all operations succeeded on the cached context
-			// Write the cache back to the main context atomically
-			writeCache()
-
-			// Handle voting challenge reset-after-execution
+			// Handle voting challenge reset-after-execution on cachedCtx before committing
+			// so all per-approval mutations (trackers, coin transfers, and vote resets)
+			// commit or roll back atomically.
 			if approvalCriteria != nil && len(approvalCriteria.VotingChallenges) > 0 {
 				for _, challenge := range approvalCriteria.VotingChallenges {
 					if challenge != nil && challenge.ResetAfterExecution {
+						resetDigest := ""
 						if challenge.BindTransferPayload {
-							resetDigest, err := getTransferDigest(ctx)
+							resetDigest, err = getTransferDigest(cachedCtx)
 							if err != nil {
+								rollbackOnFailure()
 								return nil, sdkerrors.Wrapf(err, "failed to compute transfer digest for reset after execution on proposal %s", challenge.ProposalId)
 							}
-							if err := k.DeleteAllVotesForProposalWithDigest(ctx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, resetDigest, challenge.Voters); err != nil {
-								return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
-							}
-						} else {
-							if err := k.DeleteAllVotesForProposal(ctx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, challenge.Voters); err != nil {
-								return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
-							}
+						}
+						if err := deleteAllVotesFn(k, cachedCtx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, resetDigest, challenge.Voters); err != nil {
+							rollbackOnFailure()
+							return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
 						}
 					}
 				}
 			}
+
+			// If we get here, all operations succeeded on the cached context
+			// Write the cache back to the main context atomically
+			writeCache()
 
 			if !approvalCriteria.OverridesFromOutgoingApprovals {
 				addToUserApprovalsToCheck(fromAddress, transferBalancesToCheck, true, approvalUserSettings)

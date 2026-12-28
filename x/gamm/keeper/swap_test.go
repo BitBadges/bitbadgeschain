@@ -441,6 +441,68 @@ func (s *KeeperTestSuite) TestBalancerPoolSimpleSwapExactAmountOut() {
 	}
 }
 
+func (s *KeeperTestSuite) TestSwapExactAmountOutSpreadFactorFloor() {
+	tests := []struct {
+		name              string
+		poolSpreadFactor  osmomath.Dec
+		givenSpreadFactor osmomath.Dec
+		expectPass        bool
+	}{
+		{
+			name:              "boundary valid spread factor (= 0.5 pool spread factor)",
+			poolSpreadFactor:  osmomath.MustNewDecFromStr("0.1"),
+			givenSpreadFactor: osmomath.MustNewDecFromStr("0.05"),
+			expectPass:        true,
+		},
+		{
+			name:              "below floor spread factor (< 0.5 pool spread factor)",
+			poolSpreadFactor:  osmomath.MustNewDecFromStr("0.1"),
+			givenSpreadFactor: osmomath.MustNewDecFromStr("0.1").QuoInt64(3),
+			expectPass:        false,
+		},
+		{
+			name:              "zero spread factor on non-zero fee pool",
+			poolSpreadFactor:  osmomath.MustNewDecFromStr("0.1"),
+			givenSpreadFactor: osmomath.ZeroDec(),
+			expectPass:        false,
+		},
+		{
+			name:              "negative spread factor on zero fee pool",
+			poolSpreadFactor:  osmomath.ZeroDec(),
+			givenSpreadFactor: osmomath.MustNewDecFromStr("-0.01"),
+			expectPass:        false,
+		},
+	}
+
+	for _, tc := range tests {
+		s.Run(tc.name, func() {
+			s.SetupTest()
+			poolId := s.PrepareBalancerPoolWithPoolParams(balancer.PoolParams{
+				SwapFee: tc.poolSpreadFactor,
+				ExitFee: osmomath.ZeroDec(),
+			})
+			pool, err := s.App.GammKeeper.GetPool(s.Ctx, poolId)
+			s.Require().NoError(err)
+
+			_, err = s.App.GammKeeper.SwapExactAmountOut(
+				s.Ctx,
+				s.TestAccs[0],
+				pool,
+				"foo",
+				osmomath.NewInt(900000000),
+				sdk.NewCoin("bar", osmomath.NewInt(100000)),
+				tc.givenSpreadFactor,
+			)
+			if tc.expectPass {
+				s.Require().NoError(err)
+			} else {
+				s.Require().Error(err)
+				s.Require().ErrorContains(err, "given spread factor")
+			}
+		})
+	}
+}
+
 func (s *KeeperTestSuite) TestActiveBalancerPoolSwap() {
 	type testCase struct {
 		blockTime  time.Time
