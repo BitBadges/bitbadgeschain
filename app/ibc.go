@@ -1,6 +1,8 @@
 package app
 
 import (
+	"sort"
+
 	"cosmossdk.io/core/appmodule"
 	cdctypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/runtime"
@@ -376,8 +378,13 @@ func RegisterIBC(registry cdctypes.InterfaceRegistry) map[string]appmodule.AppMo
 		ibcratelimittypes.ModuleName:  ibcratelimitmodule.AppModule{},
 	}
 
-	for name, m := range modules {
-		module.CoreAppModuleBasicAdaptor(name, m).RegisterInterfaces(registry)
+	names := make([]string, 0, len(modules))
+	for name := range modules {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		module.CoreAppModuleBasicAdaptor(name, modules[name]).RegisterInterfaces(registry)
 	}
 
 	// Register legacy localhost v2 types for backward compatibility

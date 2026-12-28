@@ -620,7 +620,7 @@ func (suite *E2ETestSuite) TestPrecompile_ErrorCases() {
 				)
 				return input
 			},
-			expectError: false, // Validation moved to ValidateBasic, may be allowed
+			expectError: true, // Empty ToAddresses is rejected by ValidateTransfer
 			description: "Empty recipients array",
 		},
 		{
@@ -997,7 +997,7 @@ func (suite *E2ETestSuite) TestPrecompile_EdgeCases() {
 				)
 				return input, err != nil
 			},
-			expectError: false, // Validation moved to ValidateBasic, may be allowed
+			expectError: true, // Empty ToAddresses is rejected by ValidateTransfer
 			description: "Empty to addresses",
 		},
 	}

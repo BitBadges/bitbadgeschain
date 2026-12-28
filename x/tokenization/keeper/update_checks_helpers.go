@@ -368,6 +368,11 @@ func (k Keeper) ValidateCollectionApprovalsWithInvariants(ctx sdk.Context, colle
 				if err := types.ValidateNoCustomOwnershipTimesInvariant(collectionApproval.OwnershipTimes, true); err != nil {
 					return err
 				}
+				if collectionApproval.ApprovalCriteria != nil {
+					if err := types.ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(collectionApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+						return err
+					}
+				}
 			}
 		}
 
@@ -518,6 +523,16 @@ func (k Keeper) ValidateUserOutgoingApprovalsUpdate(ctx sdk.Context, collection 
 				return sdkerrors.Wrapf(err, "approval %s: %s", approval.ApprovalId, err.Error())
 			}
 		}
+		if collection != nil && collection.Invariants != nil && collection.Invariants.NoCustomOwnershipTimes && approval != nil {
+			if err := types.ValidateNoCustomOwnershipTimesInvariant(approval.OwnershipTimes, true); err != nil {
+				return err
+			}
+			if approval.ApprovalCriteria != nil {
+				if err := types.ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(approval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+					return err
+				}
+			}
+		}
 	}
 
 	old := types.CastOutgoingTransfersToCollectionTransfers(oldApprovals, fromAddress)
@@ -545,6 +560,16 @@ func (k Keeper) ValidateUserIncomingApprovalsUpdate(ctx sdk.Context, collection 
 		if approval != nil && approval.ApprovalCriteria != nil && len(approval.ApprovalCriteria.EvmQueryChallenges) > 0 {
 			if err := k.ValidateEVMQueryChallengesAreContracts(ctx, approval.ApprovalCriteria.EvmQueryChallenges); err != nil {
 				return sdkerrors.Wrapf(err, "approval %s: %s", approval.ApprovalId, err.Error())
+			}
+		}
+		if collection != nil && collection.Invariants != nil && collection.Invariants.NoCustomOwnershipTimes && approval != nil {
+			if err := types.ValidateNoCustomOwnershipTimesInvariant(approval.OwnershipTimes, true); err != nil {
+				return err
+			}
+			if approval.ApprovalCriteria != nil {
+				if err := types.ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(approval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+					return err
+				}
 			}
 		}
 	}

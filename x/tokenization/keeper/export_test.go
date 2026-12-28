@@ -55,3 +55,17 @@ func WithDeleteAllVotesHook(buildHook func(orig DeleteAllVotesHookFunc) DeleteAl
 		deleteAllVotesFn = orig
 	}
 }
+
+// CalculateMaxWrappableAmountForTest exposes calculateMaxWrappableAmount for unit and fuzz tests.
+func (k Keeper) CalculateMaxWrappableAmountForTest(ctx sdk.Context, userBalances []*types.Balance, path *types.AliasPath) (sdkmath.Uint, error) {
+	return k.calculateMaxWrappableAmount(ctx, userBalances, path)
+}
+
+// GenerateWrapperPathAddressForTest derives the deterministic module address for a wrapper path denom.
+func GenerateWrapperPathAddressForTest(denom string) (string, error) {
+	addr, err := generatePathAddress(denom, WrapperPathGenerationPrefix)
+	if err != nil {
+		return "", err
+	}
+	return addr.String(), nil
+}

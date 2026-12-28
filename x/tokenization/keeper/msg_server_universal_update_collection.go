@@ -317,6 +317,10 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 					return nil, err
 				}
 
+				if !k.IsAddressReservedProtocolInStore(ctx, backedAccountAddr.String()) {
+					return nil, errorsmod.Wrapf(ErrPathAddressNotReserved, "cosmos coin backed path address: %s", backedAccountAddr.String())
+				}
+
 				collection.Invariants.CosmosCoinBackedPath = backedPath
 			}
 		}
@@ -364,21 +368,30 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 	copy(existingCollectionApprovals, collection.CollectionApprovals)
 
 	if msg.UpdateCollectionApprovals {
-		// Create a temporary collection with a deep-copied invariants struct for validation
-		// so collection.Invariants is never aliased or mutated in place.
+		// Create a temporary collection with a deep-copied invariants struct and
+		// any newly added wrapper paths for validation so collection state is
+		// never aliased or mutated in place before validation succeeds.
 		tempCollection := *collection
 		tempCollection.Invariants = cloneCollectionInvariants(collection.Invariants)
-		if msg.Invariants != nil {
-			if tempCollection.Invariants == nil {
-				tempCollection.Invariants = &types.CollectionInvariants{}
+		if len(msg.CosmosCoinWrapperPathsToAdd) > 0 {
+			tempPaths := make([]*types.CosmosCoinWrapperPath, len(collection.CosmosCoinWrapperPaths), len(collection.CosmosCoinWrapperPaths)+len(msg.CosmosCoinWrapperPathsToAdd))
+			copy(tempPaths, collection.CosmosCoinWrapperPaths)
+			for _, path := range msg.CosmosCoinWrapperPathsToAdd {
+				accountAddr, err := generatePathAddress(path.Denom, WrapperPathGenerationPrefix)
+				if err != nil {
+					return nil, errorsmod.Wrapf(err, "failed to generate path address for denom: %s", path.Denom)
+				}
+				tempPaths = append(tempPaths, &types.CosmosCoinWrapperPath{
+					Address:                        accountAddr.String(),
+					Denom:                          path.Denom,
+					Conversion:                     path.Conversion,
+					Symbol:                         path.Symbol,
+					DenomUnits:                     path.DenomUnits,
+					AllowOverrideWithAnyValidToken: path.AllowOverrideWithAnyValidToken,
+					Metadata:                       path.Metadata,
+				})
 			}
-			tempCollection.Invariants.NoCustomOwnershipTimes = msg.Invariants.NoCustomOwnershipTimes
-			tempCollection.Invariants.MaxSupplyPerId = msg.Invariants.MaxSupplyPerId
-			tempCollection.Invariants.NoForcefulPostMintTransfers = msg.Invariants.NoForcefulPostMintTransfers
-			tempCollection.Invariants.DisablePoolCreation = msg.Invariants.DisablePoolCreation
-			tempCollection.Invariants.EvmQueryChallenges = msg.Invariants.EvmQueryChallenges
-			// Note: CosmosCoinBackedPath requires address generation, so we skip it here
-			// It will be validated separately in validateCollectionBeforeStore
+			tempCollection.CosmosCoinWrapperPaths = tempPaths
 		}
 
 		if err := k.ValidateCollectionApprovalsUpdate(ctx, &tempCollection, collection.CollectionApprovals, msg.CollectionApprovals, collection.CollectionPermissions.CanUpdateCollectionApprovals); err != nil {
@@ -544,60 +557,6 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 		}
 
 		collection.AliasPaths = append(collection.AliasPaths, pathsToAdd...)
-	}
-
-	// Handle invariants - convert InvariantsAddObject to CollectionInvariants
-	if msg.Invariants != nil {
-		// Invariants are set once at creation and cannot be modified afterward
-		if !msg.CollectionId.Equal(sdkmath.NewUint(NewCollectionId)) {
-			return nil, errorsmod.Wrap(ErrInvariantsImmutable, "invariants cannot be modified after collection creation")
-		}
-
-		if collection.Invariants == nil {
-			collection.Invariants = &types.CollectionInvariants{}
-		}
-
-		// Set invariant fields
-		collection.Invariants.NoCustomOwnershipTimes = msg.Invariants.NoCustomOwnershipTimes
-		collection.Invariants.MaxSupplyPerId = msg.Invariants.MaxSupplyPerId
-		collection.Invariants.NoForcefulPostMintTransfers = msg.Invariants.NoForcefulPostMintTransfers
-		collection.Invariants.DisablePoolCreation = msg.Invariants.DisablePoolCreation
-		collection.Invariants.EvmQueryChallenges = msg.Invariants.EvmQueryChallenges
-
-		// Handle cosmos coin backed path - generate address
-		if msg.Invariants.CosmosCoinBackedPath != nil {
-			pathAddObject := msg.Invariants.CosmosCoinBackedPath
-			if pathAddObject.Conversion == nil || pathAddObject.Conversion.SideA == nil {
-				return nil, errorsmod.Wrap(ErrCosmosCoinBackedPathConversionNil, "")
-			}
-
-			// Generate path address with validation
-			accountAddr, err := generatePathAddress(pathAddObject.Conversion.SideA.Denom, BackedPathGenerationPrefix)
-			if err != nil {
-				return nil, errorsmod.Wrapf(err, "failed to generate path address for cosmos coin backed path denom: %s", pathAddObject.Conversion.SideA.Denom)
-			}
-
-			addrString := accountAddr.String()
-
-			// Security: Ensure the generated address is marked as reserved protocol address
-			// This prevents conflicts with user addresses and ensures proper access control
-			if err := k.setReservedProtocolAddressForPath(ctx, addrString, "cosmoscoinbacked"); err != nil {
-				return nil, errorsmod.Wrap(err, "failed to set reserved protocol address for cosmos coin backed path")
-			}
-
-			// Verify the address was properly reserved (defense in depth)
-			if !k.IsAddressReservedProtocolInStore(ctx, addrString) {
-				return nil, errorsmod.Wrapf(ErrPathAddressNotReserved, "cosmos coin backed path address: %s", addrString)
-			}
-
-			backedPath := &types.CosmosCoinBackedPath{
-				Address:    addrString,
-				Conversion: pathAddObject.Conversion,
-			}
-
-			// Set the backed path in invariants
-			collection.Invariants.CosmosCoinBackedPath = backedPath
-		}
 	}
 
 	// Ensure no duplicate denom paths for wrapper paths

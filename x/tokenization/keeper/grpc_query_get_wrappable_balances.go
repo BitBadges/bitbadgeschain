@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"math/big"
 	"strconv"
 	"strings"
 
@@ -74,7 +75,7 @@ func (k Keeper) GetWrappableBalances(goCtx context.Context, req *types.QueryGetW
 // 3. Take the minimum across all path balances (since we need all of them to perform a conversion)
 // 4. Multiply by path.Conversion.SideA.Amount to get the total wrappable amount
 func (k Keeper) calculateMaxWrappableAmount(ctx sdk.Context, userBalances []*types.Balance, path *types.AliasPath) (sdkmath.Uint, error) {
-	if path.Conversion == nil || path.Conversion.SideA == nil {
+	if path == nil || path.Conversion == nil || path.Conversion.SideA == nil {
 		return sdkmath.NewUint(0), sdkerrors.Wrapf(types.ErrInvalidRequest, "conversion or sideA is nil")
 	}
 
@@ -82,7 +83,7 @@ func (k Keeper) calculateMaxWrappableAmount(ctx sdk.Context, userBalances []*typ
 		return sdkmath.NewUint(0), nil
 	}
 
-	if path.Conversion.SideA.Amount.IsZero() || path.Conversion.SideA.Amount.IsNil() {
+	if path.Conversion.SideA.Amount.IsNil() || path.Conversion.SideA.Amount.IsZero() {
 		return sdkmath.NewUint(0), sdkerrors.Wrapf(types.ErrInvalidRequest, "path amount is zero")
 	}
 
@@ -92,6 +93,9 @@ func (k Keeper) calculateMaxWrappableAmount(ctx sdk.Context, userBalances []*typ
 
 	// For each balance required by the path, find how many conversions are possible
 	for _, pathBalance := range path.Conversion.SideB {
+		if pathBalance == nil || pathBalance.Amount.IsNil() {
+			return sdkmath.NewUint(0), sdkerrors.Wrapf(types.ErrInvalidRequest, "path balance or amount is nil")
+		}
 		// Calculate how many times this path balance can fit into the user's total balance
 		// If pathBalance.Amount is zero, we can't perform any conversions
 		if pathBalance.Amount.IsZero() {
@@ -131,7 +135,11 @@ func (k Keeper) calculateMaxWrappableAmount(ctx sdk.Context, userBalances []*typ
 		return sdkmath.NewUint(0), nil
 	}
 
-	// Multiply by path.Conversion.SideA.Amount to get the total wrappable amount
-	// This represents how many wrapped units (denom with amount path.Conversion.SideA.Amount) can be created
-	return minConversions.Mul(path.Conversion.SideA.Amount), nil
+	// Multiply by path.Conversion.SideA.Amount to get the total wrappable amount.
+	// Guard against 256-bit sdkmath.Uint overflow before constructing the result.
+	prod := new(big.Int).Mul(minConversions.BigInt(), path.Conversion.SideA.Amount.BigInt())
+	if prod.BitLen() > sdkmath.MaxBitLen {
+		return sdkmath.NewUint(0), sdkerrors.Wrapf(types.ErrOverflow, "max wrappable amount exceeds 256-bit maximum")
+	}
+	return sdkmath.NewUintFromBigInt(prod), nil
 }

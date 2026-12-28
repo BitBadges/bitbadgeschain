@@ -1,6 +1,8 @@
 package app
 
 import (
+	"sort"
+
 	"cosmossdk.io/core/appmodule"
 	cdctypes "github.com/cosmos/cosmos-sdk/codec/types"
 	servertypes "github.com/cosmos/cosmos-sdk/server/types"
@@ -74,8 +76,13 @@ func RegisterGamm(registry cdctypes.InterfaceRegistry) map[string]appmodule.AppM
 		poolmanagertypes.ModuleName: poolmanagermodule.AppModule{},
 	}
 
-	for name, m := range modules {
-		module.CoreAppModuleBasicAdaptor(name, m).RegisterInterfaces(registry)
+	names := make([]string, 0, len(modules))
+	for name := range modules {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		module.CoreAppModuleBasicAdaptor(name, modules[name]).RegisterInterfaces(registry)
 	}
 
 	return modules

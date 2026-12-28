@@ -38,12 +38,34 @@ func (k Keeper) ExecuteCoinTransfers(
 		return "", nil
 	}
 
-	// Enforce UserApprovalSettings from collection-level for user-level coin transfers
+	// Enforce UserApprovalSettings disable flag before inspecting coin entries
 	if userApprovalSettings != nil && (approvalLevel == "incoming" || approvalLevel == "outgoing") {
 		if userApprovalSettings.DisableUserCoinTransfers {
 			detErrMsg := "user-level coin transfers are disabled by collection approval settings"
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 		}
+	}
+
+	// Validate coin transfer entries and nested coins before any dereference
+	for _, coinTransfer := range coinTransfers {
+		if coinTransfer == nil {
+			detErrMsg := "coin transfer is nil"
+			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+		if len(coinTransfer.Coins) == 0 {
+			detErrMsg := "coin transfer cannot have empty coins slice"
+			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+		for _, coin := range coinTransfer.Coins {
+			if coin == nil {
+				detErrMsg := "coin in coin transfer is nil"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+		}
+	}
+
+	// Enforce UserApprovalSettings allowed denoms from collection-level for user-level coin transfers
+	if userApprovalSettings != nil && (approvalLevel == "incoming" || approvalLevel == "outgoing") {
 		if len(userApprovalSettings.AllowedDenoms) > 0 {
 			for _, ct := range coinTransfers {
 				for _, coin := range ct.Coins {
@@ -80,6 +102,11 @@ func (k Keeper) ExecuteCoinTransfers(
 	royaltyPercentage := royalties.Percentage
 	royaltyPayoutAddress := royalties.PayoutAddress
 
+	if royaltyPercentage.IsNil() {
+		detErrMsg := "royalty percentage is uninitialized"
+		return detErrMsg, sdkerrors.Wrap(types.ErrUintUnititialized, detErrMsg)
+	}
+
 	// Validate royalty percentage doesn't exceed 100% (RoyaltyDivisor = 10000)
 	// This prevents panic when royaltyAmount > coin.Amount in the subtraction below
 	if royaltyPercentage.GT(sdkmath.NewUint(RoyaltyDivisor)) {
@@ -96,17 +123,6 @@ func (k Keeper) ExecuteCoinTransfers(
 		_, err := sdk.AccAddressFromBech32(royaltyPayoutAddress)
 		if err != nil {
 			return "", sdkerrors.Wrapf(err, "invalid payout address %s", royaltyPayoutAddress)
-		}
-	}
-
-	for _, coinTransfer := range coinTransfers {
-		if coinTransfer == nil {
-			detErrMsg := "coin transfer is nil"
-			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-		}
-		if len(coinTransfer.Coins) == 0 {
-			detErrMsg := "coin transfer cannot have empty coins slice"
-			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 		}
 	}
 

@@ -87,14 +87,11 @@ func (k Keeper) HandleSpecialAddressWrapping(
 			return sdkerrors.Wrapf(ErrInvalidConversion, "cannot determine token ID for {id} placeholder replacement")
 		}
 
-		maxTokenIdForCollection := sdkmath.NewUint(1)
-		for _, validRange := range collection.ValidTokenIds {
-			if validRange.End.GT(maxTokenIdForCollection) {
-				maxTokenIdForCollection = validRange.End
-			}
+		if firstTokenId.IsNil() || firstTokenId.LT(sdkmath.NewUint(1)) {
+			return sdkerrors.Wrapf(ErrInvalidConversion, "token ID not in valid range for overrideWithAnyValidToken")
 		}
-
-		if firstTokenId.GT(maxTokenIdForCollection) || firstTokenId.LT(sdkmath.NewUint(1)) {
+		isValidTokenId, err := types.SearchUintRangesForUint(firstTokenId, collection.ValidTokenIds)
+		if err != nil || !isValidTokenId {
 			return sdkerrors.Wrapf(ErrInvalidConversion, "token ID not in valid range for overrideWithAnyValidToken")
 		}
 

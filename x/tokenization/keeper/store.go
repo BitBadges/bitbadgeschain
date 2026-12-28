@@ -47,10 +47,20 @@ func (k Keeper) validateCollectionBeforeStore(ctx sdk.Context, collection *types
 					if err := types.ValidateNoCustomOwnershipTimesInvariant(incomingApproval.OwnershipTimes, true); err != nil {
 						return sdkerrors.Wrap(err, "default balances incoming approval ownership times validation failed")
 					}
+					if incomingApproval.ApprovalCriteria != nil {
+						if err := types.ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(incomingApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+							return sdkerrors.Wrap(err, "default balances incoming approval predetermined balances validation failed")
+						}
+					}
 				}
 				for _, outgoingApproval := range collection.DefaultBalances.OutgoingApprovals {
 					if err := types.ValidateNoCustomOwnershipTimesInvariant(outgoingApproval.OwnershipTimes, true); err != nil {
 						return sdkerrors.Wrap(err, "default balances outgoing approval ownership times validation failed")
+					}
+					if outgoingApproval.ApprovalCriteria != nil {
+						if err := types.ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(outgoingApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+							return sdkerrors.Wrap(err, "default balances outgoing approval predetermined balances validation failed")
+						}
 					}
 				}
 			}
@@ -213,12 +223,22 @@ func (k Keeper) validateUserBalanceBeforeStore(ctx sdk.Context, balanceKey strin
 				if err := types.ValidateNoCustomOwnershipTimesInvariant(incomingApproval.OwnershipTimes, true); err != nil {
 					return sdkerrors.Wrap(err, "incoming approval ownership times validation failed")
 				}
+				if incomingApproval.ApprovalCriteria != nil {
+					if err := types.ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(incomingApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+						return sdkerrors.Wrap(err, "incoming approval predetermined balances validation failed")
+					}
+				}
 			}
 
 			// Validate outgoing approvals
 			for _, outgoingApproval := range userBalance.OutgoingApprovals {
 				if err := types.ValidateNoCustomOwnershipTimesInvariant(outgoingApproval.OwnershipTimes, true); err != nil {
 					return sdkerrors.Wrap(err, "outgoing approval ownership times validation failed")
+				}
+				if outgoingApproval.ApprovalCriteria != nil {
+					if err := types.ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(outgoingApproval.ApprovalCriteria.PredeterminedBalances, true); err != nil {
+						return sdkerrors.Wrap(err, "outgoing approval predetermined balances validation failed")
+					}
 				}
 			}
 
