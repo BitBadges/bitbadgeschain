@@ -23,14 +23,30 @@ func (k Keeper) GetVote(goCtx context.Context, req *types.QueryGetVoteRequest) (
 	}
 
 	// Construct the vote key
-	voteKey := ConstructVotingTrackerKey(
-		collectionId,
-		req.ApproverAddress,
-		req.ApprovalLevel,
-		req.ApprovalId,
-		req.ProposalId,
-		req.VoterAddress,
-	)
+	var voteKey string
+	if req.TransferDigest != "" {
+		if err := types.ValidateTransferDigest(req.TransferDigest); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		voteKey = ConstructVotingTrackerKeyWithDigest(
+			collectionId,
+			req.ApproverAddress,
+			req.ApprovalLevel,
+			req.ApprovalId,
+			req.ProposalId,
+			req.TransferDigest,
+			req.VoterAddress,
+		)
+	} else {
+		voteKey = ConstructVotingTrackerKey(
+			collectionId,
+			req.ApproverAddress,
+			req.ApprovalLevel,
+			req.ApprovalId,
+			req.ProposalId,
+			req.VoterAddress,
+		)
+	}
 
 	vote, found := k.GetVoteFromStore(ctx, voteKey)
 	if !found {

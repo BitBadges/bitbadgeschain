@@ -29,6 +29,11 @@ func CmdGetVote() *cobra.Command {
 
 			queryClient := types.NewQueryClient(clientCtx)
 
+			transferDigest, err := cmd.Flags().GetString("transfer-digest")
+			if err != nil {
+				return err
+			}
+
 			params := &types.QueryGetVoteRequest{
 				CollectionId:    reqCollectionId,
 				ApprovalLevel:   reqApprovalLevel,
@@ -36,6 +41,7 @@ func CmdGetVote() *cobra.Command {
 				ApprovalId:      reqApprovalId,
 				ProposalId:      reqProposalId,
 				VoterAddress:    reqVoterAddress,
+				TransferDigest:  transferDigest,
 			}
 
 			res, err := queryClient.GetVote(cmd.Context(), params)
@@ -47,6 +53,7 @@ func CmdGetVote() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().String("transfer-digest", "", "Optional 64-char lowercase hex canonical transfer digest")
 	flags.AddQueryFlagsToCmd(cmd)
 
 	return cmd

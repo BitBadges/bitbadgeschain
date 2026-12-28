@@ -1575,6 +1575,12 @@ func (vp *VoteProof) ValidateBasic() error {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "yesWeight must be between 0 and 100")
 	}
 
+	if vp.TransferDigest != "" {
+		if err := ValidateTransferDigest(vp.TransferDigest); err != nil {
+			return sdkerrors.Wrapf(err, "invalid transferDigest")
+		}
+	}
+
 	return nil
 }
 

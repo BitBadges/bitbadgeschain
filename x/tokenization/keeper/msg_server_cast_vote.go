@@ -91,6 +91,20 @@ func (k msgServer) CastVote(goCtx context.Context, msg *types.MsgCastVote) (*typ
 		return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "Voting challenge not found")
 	}
 
+	// Enforce strict match between challenge.BindTransferPayload and msg.TransferDigest
+	if votingChallenge.BindTransferPayload {
+		if msg.TransferDigest == "" {
+			return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "transferDigest is required for payload-bound voting challenge")
+		}
+		if err := types.ValidateTransferDigest(msg.TransferDigest); err != nil {
+			return nil, sdkerrors.Wrap(err, "invalid transferDigest")
+		}
+	} else {
+		if msg.TransferDigest != "" {
+			return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "transferDigest must be empty for unbound voting challenge")
+		}
+	}
+
 	// Verify the voter is in the voters list
 	var voterAddresses []string
 	voterWeight := new(big.Int)
@@ -119,12 +133,18 @@ func (k msgServer) CastVote(goCtx context.Context, msg *types.MsgCastVote) (*typ
 
 	// Keep legacy voter slots separate so quorum retains its per-slot rounding.
 	for _, voterAddress := range voterAddresses {
-		voteKey := ConstructVotingTrackerKey(msg.CollectionId, msg.ApproverAddress, msg.ApprovalLevel, msg.ApprovalId, msg.ProposalId, voterAddress)
+		var voteKey string
+		if votingChallenge.BindTransferPayload {
+			voteKey = ConstructVotingTrackerKeyWithDigest(msg.CollectionId, msg.ApproverAddress, msg.ApprovalLevel, msg.ApprovalId, msg.ProposalId, msg.TransferDigest, voterAddress)
+		} else {
+			voteKey = ConstructVotingTrackerKey(msg.CollectionId, msg.ApproverAddress, msg.ApprovalLevel, msg.ApprovalId, msg.ProposalId, voterAddress)
+		}
 		vote := &types.VoteProof{
-			ProposalId: msg.ProposalId,
-			Voter:      voterAddress,
-			YesWeight:  msg.YesWeight,
-			VotedAt:    now,
+			ProposalId:     msg.ProposalId,
+			Voter:          voterAddress,
+			YesWeight:      msg.YesWeight,
+			VotedAt:        now,
+			TransferDigest: msg.TransferDigest,
 		}
 		if err := k.SetVoteInStore(ctx, voteKey, vote); err != nil {
 			return nil, sdkerrors.Wrap(err, "Failed to store vote")
@@ -133,16 +153,28 @@ func (k msgServer) CastVote(goCtx context.Context, msg *types.MsgCastVote) (*typ
 
 	// Update quorum tracking for challenges with delay or reset
 	if (!votingChallenge.DelayAfterQuorum.IsNil() && votingChallenge.DelayAfterQuorum.GT(sdkmath.NewUint(0))) || votingChallenge.ResetAfterExecution {
-		trackerKey := ConstructVotingChallengeTrackerKey(
-			msg.CollectionId,
-			msg.ApproverAddress,
-			msg.ApprovalLevel,
-			msg.ApprovalId,
-			msg.ProposalId,
-		)
+		var trackerKey string
+		if votingChallenge.BindTransferPayload {
+			trackerKey = ConstructVotingChallengeTrackerKeyWithDigest(
+				msg.CollectionId,
+				msg.ApproverAddress,
+				msg.ApprovalLevel,
+				msg.ApprovalId,
+				msg.ProposalId,
+				msg.TransferDigest,
+			)
+		} else {
+			trackerKey = ConstructVotingChallengeTrackerKey(
+				msg.CollectionId,
+				msg.ApproverAddress,
+				msg.ApprovalLevel,
+				msg.ApprovalId,
+				msg.ProposalId,
+			)
+		}
 
 		// Calculate current quorum to determine if threshold is met
-		quorumMet := k.calculateQuorumMet(ctx, votingChallenge, collection.CollectionId, msg.ApproverAddress, msg.ApprovalLevel, msg.ApprovalId)
+		quorumMet := k.calculateQuorumMet(ctx, votingChallenge, collection.CollectionId, msg.ApproverAddress, msg.ApprovalLevel, msg.ApprovalId, msg.TransferDigest)
 
 		tracker, found := k.GetVotingChallengeTrackerFromStore(ctx, trackerKey)
 		if !found {
@@ -182,6 +214,7 @@ func (k msgServer) CastVote(goCtx context.Context, msg *types.MsgCastVote) (*typ
 		sdk.NewAttribute("approver_address", msg.ApproverAddress),
 		sdk.NewAttribute("approval_id", msg.ApprovalId),
 		sdk.NewAttribute("proposal_id", msg.ProposalId),
+		sdk.NewAttribute("transfer_digest", msg.TransferDigest),
 		sdk.NewAttribute("voter", msg.Creator),
 		sdk.NewAttribute("yes_weight", msg.YesWeight.String()),
 		sdk.NewAttribute("voter_weight", voterWeight.String()),
@@ -191,7 +224,7 @@ func (k msgServer) CastVote(goCtx context.Context, msg *types.MsgCastVote) (*typ
 }
 
 // calculateQuorumMet checks if the current votes meet the quorum threshold
-func (k Keeper) calculateQuorumMet(ctx sdk.Context, challenge *types.VotingChallenge, collectionId sdkmath.Uint, approverAddress string, approvalLevel string, approvalId string) bool {
+func (k Keeper) calculateQuorumMet(ctx sdk.Context, challenge *types.VotingChallenge, collectionId sdkmath.Uint, approverAddress string, approvalLevel string, approvalId string, transferDigest string) bool {
 	totalPossibleWeight := new(big.Int)
 	weightedYesSum := new(big.Int)
 
@@ -201,7 +234,12 @@ func (k Keeper) calculateQuorumMet(ctx sdk.Context, challenge *types.VotingChall
 		}
 		totalPossibleWeight.Add(totalPossibleWeight, voter.Weight.BigInt())
 
-		voteKey := ConstructVotingTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, challenge.ProposalId, voter.Address)
+		var voteKey string
+		if challenge.BindTransferPayload {
+			voteKey = ConstructVotingTrackerKeyWithDigest(collectionId, approverAddress, approvalLevel, approvalId, challenge.ProposalId, transferDigest, voter.Address)
+		} else {
+			voteKey = ConstructVotingTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, challenge.ProposalId, voter.Address)
+		}
 		vote, found := k.GetVoteFromStore(ctx, voteKey)
 		if found && vote != nil && !vote.YesWeight.IsNil() && vote.YesWeight.GT(sdkmath.NewUint(0)) {
 			weightedYesSum.Add(weightedYesSum, new(big.Int).Mul(voter.Weight.BigInt(), vote.YesWeight.BigInt()))

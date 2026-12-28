@@ -132,6 +132,14 @@ func (m *mockVotingServiceFull) ConstructChallengeTrackerKey(collectionId sdkmat
 	return fmt.Sprintf("%s-%s-%s-%s-%s", collectionId.String(), approverAddress, approvalLevel, approvalId, proposalId)
 }
 
+func (m *mockVotingServiceFull) ConstructVoteKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress string) string {
+	return fmt.Sprintf("%s-%s-%s-%s-%s-%s-%s", collectionId.String(), approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress)
+}
+
+func (m *mockVotingServiceFull) ConstructChallengeTrackerKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest string) string {
+	return fmt.Sprintf("%s-%s-%s-%s-%s-%s", collectionId.String(), approverAddress, approvalLevel, approvalId, proposalId, transferDigest)
+}
+
 // ============================================================
 // Helpers
 // ============================================================
@@ -142,7 +150,7 @@ func ctxWithTime(t time.Time) sdk.Context {
 
 func baseApproval() *types.CollectionApproval {
 	return &types.CollectionApproval{
-		ApprovalId: "test",
+		ApprovalId:       "test",
 		ApprovalCriteria: &types.ApprovalCriteria{},
 	}
 }
@@ -175,9 +183,9 @@ func TestAddressChecksChecker_Name(t *testing.T) {
 
 func TestAddressChecksChecker_CheckTypeRouting(t *testing.T) {
 	tests := []struct {
-		checkType            string
-		to, from, init       string
-		expectedAddr         string
+		checkType      string
+		to, from, init string
+		expectedAddr   string
 	}{
 		{"sender", "toAddr", "fromAddr", "initAddr", "fromAddr"},
 		{"recipient", "toAddr", "fromAddr", "initAddr", "toAddr"},
@@ -756,7 +764,7 @@ func TestVotingChallenges_NoChallenges(t *testing.T) {
 	checker := NewVotingChallengesChecker(svc)
 	require.Equal(t, "VotingChallenges", checker.Name())
 
-	msg, err := checker.Check(mockContext(), baseApproval(), baseCollection(), "to", "from", "init", "", "", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), baseApproval(), baseCollection(), "to", "from", "init", "", "", nil)
 	require.NoError(t, err)
 	require.Empty(t, msg)
 }
@@ -785,7 +793,7 @@ func TestVotingChallenges_QuorumMet(t *testing.T) {
 	voteKey := svc.ConstructVoteKey(col.CollectionId, "approver", "collection", "test", "prop1", "voter1")
 	svc.votes[voteKey] = &types.VoteProof{ProposalId: "prop1", Voter: "voter1", YesWeight: sdkmath.NewUint(100)}
 
-	msg, err := checker.Check(mockContext(), approval, col, "to", "from", "init", "collection", "approver", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), approval, col, "to", "from", "init", "collection", "approver", nil)
 	require.NoError(t, err)
 	require.Empty(t, msg)
 }
@@ -812,7 +820,7 @@ func TestVotingChallenges_QuorumNotMet(t *testing.T) {
 	voteKey := svc.ConstructVoteKey(col.CollectionId, "approver", "collection", "test", "prop1", "voter1")
 	svc.votes[voteKey] = &types.VoteProof{ProposalId: "prop1", Voter: "voter1", YesWeight: sdkmath.NewUint(50)}
 
-	msg, err := checker.Check(mockContext(), approval, col, "to", "from", "init", "collection", "approver", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), approval, col, "to", "from", "init", "collection", "approver", nil)
 	require.Error(t, err)
 	require.Contains(t, msg, "threshold not met")
 }
@@ -831,7 +839,7 @@ func TestVotingChallenges_NilVoter(t *testing.T) {
 		},
 	}
 
-	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil)
 	require.Error(t, err)
 	require.Contains(t, msg, "voter is nil")
 }
@@ -850,7 +858,7 @@ func TestVotingChallenges_EmptyVoterAddress(t *testing.T) {
 		},
 	}
 
-	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil)
 	require.Error(t, err)
 	require.Contains(t, msg, "voter address is empty")
 }
@@ -869,7 +877,7 @@ func TestVotingChallenges_ZeroWeightVoter(t *testing.T) {
 		},
 	}
 
-	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil)
 	require.Error(t, err)
 	require.Contains(t, msg, "zero weight")
 }
@@ -881,7 +889,7 @@ func TestVotingChallenges_NilChallenge(t *testing.T) {
 	approval := baseApproval()
 	approval.ApprovalCriteria.VotingChallenges = []*types.VotingChallenge{nil}
 
-	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), approval, baseCollection(), "to", "from", "init", "collection", "approver", nil)
 	require.Error(t, err)
 	require.Contains(t, msg, "voting challenge is nil")
 }
@@ -904,7 +912,7 @@ func TestVotingChallenges_YesWeightExceeds100(t *testing.T) {
 	voteKey := svc.ConstructVoteKey(col.CollectionId, "approver", "collection", "test", "prop1", "voter1")
 	svc.votes[voteKey] = &types.VoteProof{ProposalId: "prop1", Voter: "voter1", YesWeight: sdkmath.NewUint(101)}
 
-	msg, err := checker.Check(mockContext(), approval, col, "to", "from", "init", "collection", "approver", nil, nil, "", false)
+	msg, err := checker.Check(mockContext(), approval, col, "to", "from", "init", "collection", "approver", nil)
 	require.Error(t, err)
 	require.Contains(t, msg, "yesWeight exceeds 100")
 }

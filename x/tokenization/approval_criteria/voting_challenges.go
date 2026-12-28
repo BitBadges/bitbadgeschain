@@ -16,9 +16,11 @@ type VotingService interface {
 	GetVotingChallengeTrackerFromStore(ctx sdk.Context, key string) (*types.VotingChallengeTracker, bool)
 	ConstructVoteKey(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, voterAddress string) string
 	ConstructChallengeTrackerKey(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId string) string
+	ConstructVoteKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voterAddress string) string
+	ConstructChallengeTrackerKeyWithDigest(collectionId sdkmath.Uint, approverAddress, approvalLevel, approvalId, proposalId, transferDigest string) string
 }
 
-// VotingChallengesChecker implements ApprovalCriteriaChecker for VotingChallenges
+// VotingChallengesChecker validates VotingChallenges against stored votes and quorum trackers.
 type VotingChallengesChecker struct {
 	votingService VotingService
 }
@@ -35,8 +37,9 @@ func (c *VotingChallengesChecker) Name() string {
 	return "VotingChallenges"
 }
 
-// Check validates voting challenges by looking up votes from the store
-func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.CollectionApproval, collection *types.TokenCollection, to string, from string, initiator string, approvalLevel string, approverAddress string, merkleProofs []*types.MerkleProof, ethSignatureProofs []*types.ETHSignatureProof, memo string, isPrioritized bool) (string, error) {
+// Check validates voting challenges, resolving the canonical transfer digest lazily via
+// getTransferDigest for any challenge with BindTransferPayload == true.
+func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.CollectionApproval, collection *types.TokenCollection, to string, from string, initiator string, approvalLevel string, approverAddress string, getTransferDigest func(sdk.Context) (string, error)) (string, error) {
 	if approval.ApprovalCriteria == nil || len(approval.ApprovalCriteria.VotingChallenges) == 0 {
 		return "", nil
 	}
@@ -46,6 +49,20 @@ func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.Collect
 		if challenge == nil {
 			detErrMsg := "voting challenge is nil"
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+
+		var transferDigest string
+		if challenge.BindTransferPayload {
+			if getTransferDigest == nil {
+				detErrMsg := "transfer digest provider is nil for payload-bound voting challenge"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			var err error
+			transferDigest, err = getTransferDigest(ctx)
+			if err != nil {
+				detErrMsg := fmt.Sprintf("failed to compute transfer digest: %s", err.Error())
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
 		}
 
 		// Construct the scoped proposal ID
@@ -80,7 +97,12 @@ func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.Collect
 		collectionId := collection.CollectionId
 		for _, voter := range challenge.Voters {
 			voterAddress := voter.Address
-			voteKey := c.votingService.ConstructVoteKey(collectionId, approverAddress, approvalLevel, approval.ApprovalId, proposalId, voterAddress)
+			var voteKey string
+			if challenge.BindTransferPayload {
+				voteKey = c.votingService.ConstructVoteKeyWithDigest(collectionId, approverAddress, approvalLevel, approval.ApprovalId, proposalId, transferDigest, voterAddress)
+			} else {
+				voteKey = c.votingService.ConstructVoteKey(collectionId, approverAddress, approvalLevel, approval.ApprovalId, proposalId, voterAddress)
+			}
 
 			vote, found := c.votingService.GetVoteFromStore(ctx, voteKey)
 			if found && vote != nil {
@@ -91,6 +113,10 @@ func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.Collect
 				}
 				if vote.Voter != voterAddress {
 					detErrMsg := fmt.Sprintf("vote voter mismatch: expected %s, got %s", voterAddress, vote.Voter)
+					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+				}
+				if challenge.BindTransferPayload && vote.TransferDigest != transferDigest {
+					detErrMsg := fmt.Sprintf("vote transferDigest mismatch: expected %s, got %s", transferDigest, vote.TransferDigest)
 					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 				}
 				if vote.YesWeight.IsNil() {
@@ -121,7 +147,12 @@ func (c *VotingChallengesChecker) Check(ctx sdk.Context, approval *types.Collect
 
 		// Check delay-after-quorum if configured
 		if !challenge.DelayAfterQuorum.IsNil() && challenge.DelayAfterQuorum.GT(sdkmath.NewUint(0)) {
-			trackerKey := c.votingService.ConstructChallengeTrackerKey(collectionId, approverAddress, approvalLevel, approval.ApprovalId, proposalId)
+			var trackerKey string
+			if challenge.BindTransferPayload {
+				trackerKey = c.votingService.ConstructChallengeTrackerKeyWithDigest(collectionId, approverAddress, approvalLevel, approval.ApprovalId, proposalId, transferDigest)
+			} else {
+				trackerKey = c.votingService.ConstructChallengeTrackerKey(collectionId, approverAddress, approvalLevel, approval.ApprovalId, proposalId)
+			}
 
 			tracker, found := c.votingService.GetVotingChallengeTrackerFromStore(ctx, trackerKey)
 			if !found || tracker == nil || tracker.QuorumReachedTimestamp.IsNil() || tracker.QuorumReachedTimestamp.IsZero() {

@@ -41,20 +41,71 @@ func (k Keeper) GetVotes(goCtx context.Context, req *types.QueryGetVotesRequest)
 	// Get all votes from store
 	allVotes, allKeys := k.GetVotesFromStore(ctx)
 
+	if req.TransferDigest != "" {
+		if err := types.ValidateTransferDigest(req.TransferDigest); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		v2ProposalDigestPrefix := constructV2TrackerKey(
+			collectionId,
+			req.ApproverAddress,
+			req.ApprovalLevel,
+			req.ApprovalId,
+			req.ProposalId,
+			req.TransferDigest,
+		)
+		var matchingVotes []*types.VoteProof
+		for i, key := range allKeys {
+			if !strings.HasPrefix(key, v2ProposalDigestPrefix) {
+				continue
+			}
+			_, fields, ok := decodeV2TrackerKey(key, 6)
+			if !ok || fields[0] != req.ApproverAddress || fields[1] != req.ApprovalLevel || fields[2] != req.ApprovalId || fields[3] != req.ProposalId || fields[4] != req.TransferDigest {
+				continue
+			}
+			voterAddress := fields[5]
+			if allVotes[i] != nil && allVotes[i].ProposalId == req.ProposalId && allVotes[i].Voter == voterAddress {
+				vote := *allVotes[i]
+				if vote.TransferDigest == "" {
+					vote.TransferDigest = req.TransferDigest
+				}
+				matchingVotes = append(matchingVotes, &vote)
+			}
+		}
+		return &types.QueryGetVotesResponse{
+			Votes: matchingVotes,
+		}, nil
+	}
+
 	var matchingVotes []*types.VoteProof
 	v2Voters := map[string]bool{}
 	for i, key := range allKeys {
 		if !strings.HasPrefix(key, v2ProposalPrefix) {
 			continue
 		}
-		_, fields, ok := decodeV2TrackerKey(key, 5)
-		if !ok || fields[0] != req.ApproverAddress || fields[1] != req.ApprovalLevel || fields[2] != req.ApprovalId || fields[3] != req.ProposalId {
+		if _, fields, ok := decodeV2TrackerKey(key, 5); ok {
+			if fields[0] != req.ApproverAddress || fields[1] != req.ApprovalLevel || fields[2] != req.ApprovalId || fields[3] != req.ProposalId {
+				continue
+			}
+			voterAddress := fields[4]
+			if allVotes[i] != nil && allVotes[i].ProposalId == req.ProposalId && allVotes[i].Voter == voterAddress {
+				matchingVotes = append(matchingVotes, allVotes[i])
+				v2Voters[voterAddress] = true
+			}
 			continue
 		}
-		voterAddress := fields[4]
-		if allVotes[i] != nil && allVotes[i].ProposalId == req.ProposalId && allVotes[i].Voter == voterAddress {
-			matchingVotes = append(matchingVotes, allVotes[i])
-			v2Voters[voterAddress] = true
+		if _, fields, ok := decodeV2TrackerKey(key, 6); ok {
+			if fields[0] != req.ApproverAddress || fields[1] != req.ApprovalLevel || fields[2] != req.ApprovalId || fields[3] != req.ProposalId {
+				continue
+			}
+			transferDigest := fields[4]
+			voterAddress := fields[5]
+			if allVotes[i] != nil && allVotes[i].ProposalId == req.ProposalId && allVotes[i].Voter == voterAddress {
+				vote := *allVotes[i]
+				if vote.TransferDigest == "" {
+					vote.TransferDigest = transferDigest
+				}
+				matchingVotes = append(matchingVotes, &vote)
+			}
 		}
 	}
 

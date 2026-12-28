@@ -229,6 +229,7 @@ message QueryGetVoteRequest {
   string approvalId = 4;
   string proposalId = 5;
   string voterAddress = 6;
+  string transferDigest = 7;
 }
 
 message QueryGetVoteResponse {
@@ -241,6 +242,7 @@ message QueryGetVotesRequest {
   string approverAddress = 3; // if approvalLevel is "collection", leave blank
   string approvalId = 4;
   string proposalId = 5;
+  string transferDigest = 6;
 }
 
 message QueryGetVotesResponse {

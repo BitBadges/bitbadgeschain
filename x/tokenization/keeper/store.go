@@ -1126,19 +1126,37 @@ func (k Keeper) GetAllVotingChallengeTrackersFromStore(ctx sdk.Context) ([]*type
 	return trackers, keys
 }
 
-// DeleteAllVotesForProposal deletes all votes for a given proposal (used for reset after execution).
+// DeleteAllVotesForProposal deletes all votes for a given unbound proposal (used for reset after execution).
 func (k Keeper) DeleteAllVotesForProposal(ctx sdk.Context, collectionId sdkmath.Uint, approverAddress string, approvalLevel string, approvalId string, proposalId string, voters []*types.Voter) error {
+	return k.DeleteAllVotesForProposalWithDigest(ctx, collectionId, approverAddress, approvalLevel, approvalId, proposalId, "", voters)
+}
+
+// DeleteAllVotesForProposalWithDigest deletes all votes and the challenge tracker for a given proposal
+// scoped to transferDigest (or unbound when transferDigest == "").
+// When transferDigest is non-empty, only that digest's 6-field vote keys and 5-field tracker key are deleted,
+// preserving concurrent pending votes and delay timers for other transfer digests under the same proposalId.
+func (k Keeper) DeleteAllVotesForProposalWithDigest(ctx sdk.Context, collectionId sdkmath.Uint, approverAddress string, approvalLevel string, approvalId string, proposalId string, transferDigest string, voters []*types.Voter) error {
 	for _, voter := range voters {
 		if voter == nil {
 			continue
 		}
-		voteKey := ConstructVotingTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId, voter.Address)
+		var voteKey string
+		if transferDigest != "" {
+			voteKey = ConstructVotingTrackerKeyWithDigest(collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest, voter.Address)
+		} else {
+			voteKey = ConstructVotingTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId, voter.Address)
+		}
 		if err := k.DeleteVoteFromStore(ctx, voteKey); err != nil {
 			return err
 		}
 	}
 	// Also clear the challenge tracker
-	trackerKey := ConstructVotingChallengeTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId)
+	var trackerKey string
+	if transferDigest != "" {
+		trackerKey = ConstructVotingChallengeTrackerKeyWithDigest(collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest)
+	} else {
+		trackerKey = ConstructVotingChallengeTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId)
+	}
 	k.DeleteVotingChallengeTrackerFromStore(ctx, trackerKey)
 	return nil
 }

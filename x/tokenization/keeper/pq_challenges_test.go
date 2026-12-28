@@ -241,6 +241,7 @@ func (suite *TestSuite) TestMLDSA65_ETHSignatureChallenge_RejectsInvalidAndCross
 		&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce-ok", Signature: wrongKeySig}}},
 		approval,
 		meta,
+		nil,
 	)
 	suite.Require().Error(err, "signature from wrong ML-DSA-65 key must be rejected")
 	suite.Require().GreaterOrEqual(ctxChain1.GasMeter().GasConsumed()-gasBefore, types.MLDSA65SignatureVerifyGas)
@@ -258,6 +259,7 @@ func (suite *TestSuite) TestMLDSA65_ETHSignatureChallenge_RejectsInvalidAndCross
 		&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce-ok", Signature: string(tampered)}}},
 		approval,
 		meta,
+		nil,
 	)
 	suite.Require().Error(err, "tampered ML-DSA-65 signature must be rejected")
 
@@ -268,6 +270,7 @@ func (suite *TestSuite) TestMLDSA65_ETHSignatureChallenge_RejectsInvalidAndCross
 		&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce-other", Signature: validSig}}},
 		approval,
 		meta,
+		nil,
 	)
 	suite.Require().Error(err, "signature with mismatched nonce must be rejected")
 
@@ -278,6 +281,7 @@ func (suite *TestSuite) TestMLDSA65_ETHSignatureChallenge_RejectsInvalidAndCross
 		&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce-ok", Signature: validSig}}},
 		approval,
 		meta,
+		nil,
 	)
 	suite.Require().Error(err, "cross-collection replay must be rejected")
 
@@ -289,6 +293,7 @@ func (suite *TestSuite) TestMLDSA65_ETHSignatureChallenge_RejectsInvalidAndCross
 		&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce-ok", Signature: validSig}}},
 		approval,
 		meta,
+		nil,
 	)
 	suite.Require().Error(err, "cross-chainID replay must be rejected")
 
@@ -313,6 +318,7 @@ func (suite *TestSuite) TestMLDSA65_ETHSignatureChallenge_RejectsInvalidAndCross
 		&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce-ok", Signature: validSig}}},
 		ethApproval,
 		meta,
+		nil,
 	)
 	suite.Require().Error(err, "ML-DSA-65 signature must be rejected against ETH secp256k1 challenge")
 
@@ -323,6 +329,7 @@ func (suite *TestSuite) TestMLDSA65_ETHSignatureChallenge_RejectsInvalidAndCross
 		&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "nonce-ok", Signature: validSig}}},
 		approval,
 		meta,
+		nil,
 	)
 	suite.Require().NoError(err, "valid ML-DSA-65 proof on matching context must succeed")
 }
@@ -343,11 +350,11 @@ func (suite *TestSuite) TestMLDSA65_ChallengeValidateBasic() {
 	badPubKeys := []string{
 		"",
 		"0x1234",
-		ethAddr,                                // 20 bytes, not 1952 bytes
-		"0x" + strings.Repeat("00", 1952),      // all zeros
-		"0x" + strings.Repeat("ab", 1951),      // too short
-		"0x" + strings.Repeat("ab", 1953),      // too long
-		"0x" + strings.Repeat("zz", 1952),      // non-hex
+		ethAddr,                                 // 20 bytes, not 1952 bytes
+		"0x" + strings.Repeat("00", 1952),       // all zeros
+		"0x" + strings.Repeat("ab", 1951),       // too short
+		"0x" + strings.Repeat("ab", 1953),       // too long
+		"0x" + strings.Repeat("zz", 1952),       // non-hex
 		"0x" + strings.Repeat("ab", 1951) + "a", // odd hex
 	}
 	for _, bad := range badPubKeys {
@@ -883,7 +890,7 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 	suite.Run("ZeroProofsNoUnpack", func() {
 		ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 		unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, ethApproval, meta)
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, ethApproval, meta, nil)
 			suite.Require().Error(err)
 			_, _, err = suite.app.TokenizationKeeper.HandleMerkleChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, merkleApproval, meta, true)
 			suite.Require().Error(err)
@@ -901,6 +908,7 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 				&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "n1", Signature: ethSizedSig}}},
 				ethApproval,
 				meta,
+				nil,
 			)
 			suite.Require().Error(err)
 			_, _, err = suite.app.TokenizationKeeper.HandleMerkleChallenges(
@@ -929,7 +937,7 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 			}
 			ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 			unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-				_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: proofs}, ethApproval, meta)
+				_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: proofs}, ethApproval, meta, nil)
 				suite.Require().Error(err)
 			})
 			return ctx.GasMeter().GasConsumed(), unpacks
@@ -984,7 +992,7 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 
 		ctxETH := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 		ethUnpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxETH, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs}, ethApproval, meta)
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxETH, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs}, ethApproval, meta, nil)
 			suite.Require().NoError(err)
 		})
 		suite.Require().Equal(int64(1), ethUnpacks, "5-proof ETHSignatureChallenge must unpack ML-DSA-65 pubkey exactly once")
@@ -994,12 +1002,12 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 		// Compare 5 failing proofs vs 1 failing proof to confirm unpack gas is charged once (not per proof).
 		ctxFail1 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 		uFail1 := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail1, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:1]}, ethApproval, meta)
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail1, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:1]}, ethApproval, meta, nil)
 			suite.Require().Error(err)
 		})
 		ctxFail4 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 		uFail4 := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail4, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:numWrong]}, ethApproval, meta)
+			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail4, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:numWrong]}, ethApproval, meta, nil)
 			suite.Require().Error(err)
 		})
 		suite.Require().Equal(int64(1), uFail1)

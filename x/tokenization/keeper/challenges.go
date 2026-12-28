@@ -324,6 +324,7 @@ func (k Keeper) HandleETHSignatureChallenges(
 	transfer *types.Transfer,
 	approval *types.CollectionApproval,
 	transferMetadata TransferMetadata,
+	getTransferDigest func(sdk.Context) (string, error),
 ) (string, error) {
 	initiatorAddress := transferMetadata.InitiatedBy
 	approverAddress := transferMetadata.ApproverAddress
@@ -343,6 +344,20 @@ func (k Keeper) HandleETHSignatureChallenges(
 		challengeId := challenge.ChallengeTrackerId
 		signerAddress := challenge.Signer
 		hasValidSolution := false
+
+		var transferDigest string
+		if challenge.BindTransferPayload {
+			if getTransferDigest == nil {
+				detErrMsg := "transfer digest provider is nil for payload-bound ETH signature challenge"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			var err error
+			transferDigest, err = getTransferDigest(ctx)
+			if err != nil {
+				detErrMsg := fmt.Sprintf("failed to compute transfer digest: %s", err.Error())
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+		}
 
 		var (
 			ethAddress        ethcommon.Address
@@ -366,12 +381,18 @@ func (k Keeper) HandleETHSignatureChallenges(
 				continue
 			}
 
+			var signatureString string
+			if challenge.BindTransferPayload {
+				signatureString = types.ETHSignatureChallengeMessageBound(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId, transferDigest)
+			} else {
+				signatureString = types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
+			}
+
 			switch challenge.Algorithm {
 			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
 				if len(proof.Signature) > types.MaxETHSecp256k1SignatureHexLength {
 					continue
 				}
-				signatureString := types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
 				ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
 				isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
 					ethAddress,
@@ -405,7 +426,6 @@ func (k Keeper) HandleETHSignatureChallenges(
 					mldsaPubKey = parsed
 					mldsaPubKeyParsed = true
 				}
-				signatureString := types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
 				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
 				if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
 					continue
@@ -413,7 +433,7 @@ func (k Keeper) HandleETHSignatureChallenges(
 			}
 
 			// Usage is tracked per nonce: the signed message binds the nonce to this exact
-			// (initiator, collection, approver, level, approval, challenge) context, so a valid
+			// (initiator, collection, approver, level, approval, challenge[, transferDigest]) context, so a valid
 			// signature for a nonce is one use regardless of how the signature bytes are encoded.
 			signatureKey := ConstructETHSignatureTrackerKey(collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, proof.Nonce)
 			numUsed, exists := k.GetETHSignatureTrackerFromStore(ctx, signatureKey)
@@ -438,19 +458,26 @@ func (k Keeper) HandleETHSignatureChallenges(
 				eventSig = fmt.Sprintf("%x", sha256.Sum256([]byte(proof.Signature)))
 			}
 
+			eventAttrs := []sdk.Attribute{
+				sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
+				sdk.NewAttribute("creator", initiatorAddress),
+				sdk.NewAttribute("initiator", initiatorAddress),
+				sdk.NewAttribute("collectionId", fmt.Sprint(collectionId)),
+				sdk.NewAttribute("challengeTrackerId", fmt.Sprint(challengeId)),
+				sdk.NewAttribute("approvalId", fmt.Sprint(approval.ApprovalId)),
+				sdk.NewAttribute("signature", eventSig),
+				sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
+				sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
+				sdk.NewAttribute("numUsed", fmt.Sprint(newNumUsed)),
+			}
+			if challenge.BindTransferPayload {
+				eventAttrs = append(eventAttrs, sdk.NewAttribute("transferDigest", transferDigest))
+			}
+
 			// Currently added for indexer, but note that it is planned to be deprecated
 			ctx.EventManager().EmitEvent(
 				sdk.NewEvent("ethSignatureChallenge"+fmt.Sprint(approval.ApprovalId)+fmt.Sprint(challengeId)+eventSig+fmt.Sprint(approverAddress)+fmt.Sprint(approvalLevel)+fmt.Sprint(newNumUsed),
-					sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
-					sdk.NewAttribute("creator", initiatorAddress),
-					sdk.NewAttribute("initiator", initiatorAddress),
-					sdk.NewAttribute("collectionId", fmt.Sprint(collectionId)),
-					sdk.NewAttribute("challengeTrackerId", fmt.Sprint(challengeId)),
-					sdk.NewAttribute("approvalId", fmt.Sprint(approval.ApprovalId)),
-					sdk.NewAttribute("signature", eventSig),
-					sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
-					sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
-					sdk.NewAttribute("numUsed", fmt.Sprint(newNumUsed)),
+					eventAttrs...,
 				),
 			)
 

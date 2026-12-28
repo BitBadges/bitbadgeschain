@@ -45,6 +45,26 @@ func (k Keeper) DeductAndGetUserApprovals(
 		return []*UserApprovalsToCheck{}, err
 	}
 
+	// Lazily compute and cache the canonical transfer digest at most once per
+	// (fromAddress, toAddress, originalTransferBalances) leg across all approvals,
+	// VotingChallenges, ETHSignatureChallenges, and resetAfterExecution.
+	var (
+		cachedTransferDigest string
+		hasTransferDigest    bool
+	)
+	getTransferDigest := func(evalCtx sdk.Context) (string, error) {
+		if hasTransferDigest {
+			return cachedTransferDigest, nil
+		}
+		digest, digestErr := types.ComputeTransferDigestWithCtx(evalCtx, fromAddress, toAddress, originalTransferBalances)
+		if digestErr != nil {
+			return "", digestErr
+		}
+		cachedTransferDigest = digest
+		hasTransferDigest = true
+		return cachedTransferDigest, nil
+	}
+
 	potentialErrors := []string{}
 	errorsWithIdx := []ErrorWithIdx{}
 
@@ -203,7 +223,9 @@ func (k Keeper) DeductAndGetUserApprovals(
 				}
 			}
 
-			// Run all applicable checkers dynamically (includes basic validation and approval criteria)
+			// Run all applicable checkers dynamically (includes basic validation and approval criteria).
+			// VotingChallenges are evaluated separately after predetermined-balance / allowAmountScaling
+			// validation so payload-bound challenges receive the validated post-scaling digest.
 			checkers := k.GetApprovalCriteriaCheckers(approval)
 			checkerFailed := false
 			for _, checker := range checkers {
@@ -295,6 +317,31 @@ func (k Keeper) DeductAndGetUserApprovals(
 				}
 			}
 
+			// Evaluate VotingChallenges after predetermined-balance / allowAmountScaling validation
+			// using the cached canonical transfer digest getter.
+			if len(approvalCriteria.VotingChallenges) > 0 {
+				detErrMsg, err := k.CheckVotingChallenges(
+					cachedCtx,
+					approval,
+					collection,
+					toAddress,
+					fromAddress,
+					initiatedBy,
+					approvalLevel,
+					approverAddress,
+					getTransferDigest,
+				)
+				if err != nil {
+					if detErrMsg != "" {
+						addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("VotingChallenges: %s", detErrMsg))
+					} else {
+						addPotentialError(isExplicitlyPrioritized, idx, "VotingChallenges: approval criteria check failed")
+					}
+					rollbackOnFailure()
+					continue
+				}
+			}
+
 			// Handle coin transfers on cached context (scaled if applicable)
 			detErrMsg, err := k.ExecuteCoinTransfers(cachedCtx, coinTransfersToExecute, transferMetadata, eventTracking.CoinTransfers, collection, userApprovalSettings)
 			if err != nil {
@@ -333,6 +380,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 				transfer,
 				approval,
 				transferMetadata,
+				getTransferDigest,
 			)
 			if err != nil {
 				if detErrMsg != "" {
@@ -475,8 +523,18 @@ func (k Keeper) DeductAndGetUserApprovals(
 			if approvalCriteria != nil && len(approvalCriteria.VotingChallenges) > 0 {
 				for _, challenge := range approvalCriteria.VotingChallenges {
 					if challenge != nil && challenge.ResetAfterExecution {
-						if err := k.DeleteAllVotesForProposal(ctx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, challenge.Voters); err != nil {
-							return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
+						if challenge.BindTransferPayload {
+							resetDigest, err := getTransferDigest(ctx)
+							if err != nil {
+								return nil, sdkerrors.Wrapf(err, "failed to compute transfer digest for reset after execution on proposal %s", challenge.ProposalId)
+							}
+							if err := k.DeleteAllVotesForProposalWithDigest(ctx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, resetDigest, challenge.Voters); err != nil {
+								return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
+							}
+						} else {
+							if err := k.DeleteAllVotesForProposal(ctx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, challenge.Voters); err != nil {
+								return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
+							}
 						}
 					}
 				}
