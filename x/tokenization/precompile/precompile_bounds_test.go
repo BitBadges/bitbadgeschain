@@ -161,3 +161,46 @@ func TestTokenizationPrecompileRejectsNonZeroValue(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "non-payable")
 }
+
+func TestTokenizationPrecompileRejectsDelegatedStateChange(t *testing.T) {
+	p := NewPrecompile(&tokenizationkeeper.Keeper{}, nil)
+	ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	caller := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	proxyAddr := common.HexToAddress("0x9999999999999999999999999999999999999999")
+
+	// State-changing single method with contract.Address() != p.Address() must be rejected.
+	transferInput, err := p.ABI.Pack(TransferTokensMethod, `{}`)
+	require.NoError(t, err)
+	delegatedTransfer := vm.NewContract(caller, proxyAddr, uint256.NewInt(0), 500_000, nil)
+	delegatedTransfer.Input = transferInput
+
+	_, err = p.Execute(ctx, delegatedTransfer, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "delegated or callcode")
+
+	// State-changing executeMultiple with contract.Address() != p.Address() must be rejected.
+	type batchEntry struct {
+		MessageType string `abi:"messageType"`
+		MsgJson     string `abi:"msgJson"`
+	}
+	batchInput, err := p.ABI.Pack(ExecuteMultipleMethod, []batchEntry{
+		{MessageType: "/tokenization.MsgTransferTokens", MsgJson: `{}`},
+	})
+	require.NoError(t, err)
+	delegatedBatch := vm.NewContract(caller, proxyAddr, uint256.NewInt(0), 500_000, nil)
+	delegatedBatch.Input = batchInput
+
+	_, err = p.Execute(ctx, delegatedBatch, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "delegated or callcode")
+
+	// Pure/read-only query method continues to execute.
+	queryInput, err := p.ABI.Pack(RangeContainsMethod, big.NewInt(1), big.NewInt(10), big.NewInt(5))
+	require.NoError(t, err)
+	delegatedQuery := vm.NewContract(caller, proxyAddr, uint256.NewInt(0), 500_000, nil)
+	delegatedQuery.Input = queryInput
+
+	out, err := p.Execute(ctx, delegatedQuery, true)
+	require.NoError(t, err)
+	require.NotEmpty(t, out)
+}

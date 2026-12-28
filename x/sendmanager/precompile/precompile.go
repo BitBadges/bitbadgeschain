@@ -197,6 +197,11 @@ func (p Precompile) Run(evm *vm.EVM, contract *vm.Contract, readonly bool) ([]by
 		return nil, fmt.Errorf("sendmanager precompile does not support read-only operations")
 	}
 
+	// Reject delegated or callcode execution: all sendmanager methods are state-changing
+	if contract.Address() != p.Address() {
+		return nil, fmt.Errorf("sendmanager precompile does not support delegated or callcode execution")
+	}
+
 	return evmcompat.RunNativeAction(p.Precompile, evm, contract, func(ctx sdk.Context) ([]byte, error) {
 		result, methodName, err := p.ExecuteWithMethodName(ctx, contract, readonly)
 
@@ -220,6 +225,9 @@ func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract
 	if contract != nil {
 		if v := contract.Value(); v != nil && v.Sign() > 0 {
 			return nil, "unknown", fmt.Errorf("sendmanager precompile is non-payable: cannot accept msg.value %s", v.String())
+		}
+		if contract.Address() != p.Address() {
+			return nil, "unknown", fmt.Errorf("sendmanager precompile does not support delegated or callcode execution")
 		}
 	}
 

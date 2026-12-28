@@ -53,3 +53,23 @@ func TestSendManagerPrecompileRejectsNonZeroValue(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "non-payable")
 }
+
+func TestSendManagerPrecompileRejectsDelegatedExecution(t *testing.T) {
+	p := NewPrecompile(sendmanagerkeeper.Keeper{}, nil)
+	ctx := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	caller := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	proxyAddr := common.HexToAddress("0x9999999999999999999999999999999999999999")
+	input, err := p.ABI.Pack(SendMethod, `{"to_address":"","amount":[]}`)
+	require.NoError(t, err)
+
+	contract := vm.NewContract(caller, proxyAddr, uint256.NewInt(0), 500_000, nil)
+	contract.Input = input
+
+	_, err = p.Run(nil, contract, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "delegated or callcode")
+
+	_, err = p.Execute(ctx, contract, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "delegated or callcode")
+}

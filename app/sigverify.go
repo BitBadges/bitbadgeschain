@@ -12,19 +12,34 @@ import (
 	authante "github.com/cosmos/cosmos-sdk/x/auth/ante"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	evmante "github.com/cosmos/evm/ante"
+
+	appparams "github.com/bitbadges/bitbadgeschain/app/params"
+)
+
+const (
+	// MinSigVerifyCostMlDsa65 is the calibrated minimum gas cost for ML-DSA-65
+	// signature verification during ante handling.
+	MinSigVerifyCostMlDsa65 = appparams.MinSigVerifyCostMlDsa65
+
+	// maxMultisigDepth bounds nested multisignature recursion depth during ante
+	// gas metering (depth 1 is a top-level multisig, up to 4 nested frames).
+	maxMultisigDepth = 4
+
+	// multisigFrameGas is consumed once per multisignature container frame
+	// entered during recursive ante gas metering.
+	multisigFrameGas uint64 = 100
 )
 
 var _ authante.SignatureVerificationGasConsumer = BitBadgesSigVerificationGasConsumer
 
-// sigVerifyCostMlDsa65 returns the configured x/auth ML-DSA-65 signature
-// verification gas cost, falling back to authtypes.DefaultSigVerifyCostMlDsa65
-// when stored params have SigVerifyCostMlDsa65 == 0 (for example on chains
-// upgraded from a Cosmos SDK release prior to ML-DSA-65 support).
+// sigVerifyCostMlDsa65 returns the effective x/auth ML-DSA-65 signature
+// verification gas cost, enforcing the calibrated MinSigVerifyCostMlDsa65 floor
+// when stored params are unset (0) or below the BitBadges calibration floor.
 func sigVerifyCostMlDsa65(params authtypes.Params) uint64 {
-	if params.SigVerifyCostMlDsa65 != 0 {
+	if params.SigVerifyCostMlDsa65 >= MinSigVerifyCostMlDsa65 {
 		return params.SigVerifyCostMlDsa65
 	}
-	return authtypes.DefaultSigVerifyCostMlDsa65
+	return MinSigVerifyCostMlDsa65
 }
 
 // BitBadgesSigVerificationGasConsumer consumes signature verification gas for
@@ -40,6 +55,12 @@ func sigVerifyCostMlDsa65(params authtypes.Params) uint64 {
 func BitBadgesSigVerificationGasConsumer(
 	meter storetypes.GasMeter, sig signing.SignatureV2, params authtypes.Params,
 ) error {
+	return bitBadgesSigVerificationGasConsumer(meter, sig, params, 0)
+}
+
+func bitBadgesSigVerificationGasConsumer(
+	meter storetypes.GasMeter, sig signing.SignatureV2, params authtypes.Params, depth int,
+) error {
 	switch pubkey := sig.PubKey.(type) {
 	case *mldsa65.PubKey:
 		meter.ConsumeGas(sigVerifyCostMlDsa65(params), "ante verify: ml_dsa_65")
@@ -50,7 +71,7 @@ func BitBadgesSigVerificationGasConsumer(
 		if !ok {
 			return fmt.Errorf("expected %T, got, %T", &signing.MultiSignatureData{}, sig.Data)
 		}
-		return consumeBitBadgesMultisigVerificationGas(meter, multisignature, pubkey, params, sig.Sequence)
+		return consumeBitBadgesMultisigVerificationGas(meter, multisignature, pubkey, params, sig.Sequence, depth)
 
 	default:
 		return evmante.SigVerificationGasConsumer(meter, sig, params)
@@ -59,19 +80,31 @@ func BitBadgesSigVerificationGasConsumer(
 
 // consumeBitBadgesMultisigVerificationGas mirrors Cosmos SDK's
 // ConsumeMultisignatureVerificationGas bounds checks while recursively
-// dispatching each sub-signature through BitBadgesSigVerificationGasConsumer.
+// dispatching each sub-signature through bitBadgesSigVerificationGasConsumer,
+// metering each multisig container frame, bounding recursion depth, and
+// rejecting trailing unconsumed signatures.
 func consumeBitBadgesMultisigVerificationGas(
 	meter storetypes.GasMeter, sig *signing.MultiSignatureData, pubkey multisig.PubKey,
-	params authtypes.Params, accSeq uint64,
+	params authtypes.Params, accSeq uint64, depth int,
 ) error {
+	nextDepth := depth + 1
+	meter.ConsumeGas(multisigFrameGas, "ante verify: multisig frame")
+	if nextDepth > maxMultisigDepth {
+		return errorsmod.Wrapf(
+			errortypes.ErrInvalidRequest,
+			"multisignature nesting depth %d exceeds maximum of %d",
+			nextDepth,
+			maxMultisigDepth,
+		)
+	}
+
 	if sig == nil || sig.BitArray == nil {
 		return errorsmod.Wrap(errortypes.ErrInvalidRequest, "multisignature bit array is required")
 	}
 
 	size := sig.BitArray.Count()
 	pubKeys := pubkey.GetPubKeys()
-	// The bit array is attacker-controlled and reaches this gas consumer before
-	// VerifyMultisignature runs its own checks, so bound it against the key set here.
+	// Bound the bit array against the key set before VerifyMultisignature runs.
 	if len(pubKeys) != size {
 		return fmt.Errorf("bit array size is incorrect, expecting: %d", len(pubKeys))
 	}
@@ -89,10 +122,19 @@ func consumeBitBadgesMultisigVerificationGas(
 			Data:     sig.Signatures[sigIndex],
 			Sequence: accSeq,
 		}
-		if err := BitBadgesSigVerificationGasConsumer(meter, sigV2, params); err != nil {
+		if err := bitBadgesSigVerificationGasConsumer(meter, sigV2, params, nextDepth); err != nil {
 			return err
 		}
 		sigIndex++
+	}
+
+	if sigIndex != len(sig.Signatures) {
+		return errorsmod.Wrapf(
+			errortypes.ErrInvalidRequest,
+			"signature size is incorrect: expected %d, got %d",
+			sigIndex,
+			len(sig.Signatures),
+		)
 	}
 
 	return nil

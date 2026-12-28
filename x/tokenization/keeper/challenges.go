@@ -20,8 +20,14 @@ const (
 	MaxMerkleProofLength = types.MaxMerkleProofLength
 )
 
-// parseMLDSA65PubKey wraps cmtmldsa65.NewPubKeyFromBytes for deterministic test instrumentation.
-var parseMLDSA65PubKey = cmtmldsa65.NewPubKeyFromBytes
+// parseMLDSA65PubKey unpacks an ML-DSA-65 public key, delegating to an
+// optional instance-scoped parser when configured on a test keeper copy.
+func (k Keeper) parseMLDSA65PubKey(pubBytes []byte) (cmtmldsa65.PubKey, error) {
+	if k.mldsa65PubKeyParser != nil {
+		return k.mldsa65PubKeyParser(pubBytes)
+	}
+	return cmtmldsa65.NewPubKeyFromBytes(pubBytes)
+}
 
 // HandleMerkleChallenges processes merkle challenges for approval validation
 // Returns (deterministicErrorMsg, numIncrements, error) where deterministicErrorMsg is a deterministic error string
@@ -204,7 +210,7 @@ func (k Keeper) HandleMerkleChallenges(
 								detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
 								return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
 							}
-							parsed, err := parseMLDSA65PubKey(pubBytes)
+							parsed, err := k.parseMLDSA65PubKey(pubBytes)
 							if err != nil {
 								detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
 								return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
@@ -418,7 +424,7 @@ func (k Keeper) HandleETHSignatureChallenges(
 						detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
 						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
 					}
-					parsed, err := parseMLDSA65PubKey(pubBytes)
+					parsed, err := k.parseMLDSA65PubKey(pubBytes)
 					if err != nil {
 						detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
 						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)

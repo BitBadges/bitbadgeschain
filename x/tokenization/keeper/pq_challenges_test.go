@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
@@ -889,39 +890,37 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 	// (a) 0 proofs on ML-DSA-65 challenges must perform 0 pubkey unpacks and consume 0 gas.
 	suite.Run("ZeroProofsNoUnpack", func() {
 		ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
-		unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, ethApproval, meta, nil)
-			suite.Require().Error(err)
-			_, _, err = suite.app.TokenizationKeeper.HandleMerkleChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, merkleApproval, meta, true)
-			suite.Require().Error(err)
-		})
-		suite.Require().Equal(int64(0), unpacks, "0 proofs must not unpack ML-DSA-65 public keys")
+		instrumented, unpacks := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+		_, err := instrumented.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, ethApproval, meta, nil)
+		suite.Require().Error(err)
+		_, _, err = instrumented.HandleMerkleChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{}, merkleApproval, meta, true)
+		suite.Require().Error(err)
+		suite.Require().Equal(int64(0), unpacks.Load(), "0 proofs must not unpack ML-DSA-65 public keys")
 		suite.Require().Equal(uint64(0), ctx.GasMeter().GasConsumed(), "0 proofs must not consume pubkey unpack or verify gas")
 
 		// Non-ML-DSA-65-length proofs (e.g. ETH-sized signatures) must also skip unpacking.
 		ctx2 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 		ethSizedSig := "0x" + strings.Repeat("ab", 65)
-		unpacks2 := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(
-				ctx2,
-				sdkmath.NewUint(1),
-				&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "n1", Signature: ethSizedSig}}},
-				ethApproval,
-				meta,
-				nil,
-			)
-			suite.Require().Error(err)
-			_, _, err = suite.app.TokenizationKeeper.HandleMerkleChallenges(
-				ctx2,
-				sdkmath.NewUint(1),
-				&types.Transfer{MerkleProofs: []*types.MerkleProof{{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: ethSizedSig}}},
-				merkleApproval,
-				meta,
-				true,
-			)
-			suite.Require().Error(err)
-		})
-		suite.Require().Equal(int64(0), unpacks2, "non-ML-DSA-65-length proofs must not unpack ML-DSA-65 public keys")
+		instrumented2, unpacks2 := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+		_, err = instrumented2.HandleETHSignatureChallenges(
+			ctx2,
+			sdkmath.NewUint(1),
+			&types.Transfer{EthSignatureProofs: []*types.ETHSignatureProof{{Nonce: "n1", Signature: ethSizedSig}}},
+			ethApproval,
+			meta,
+			nil,
+		)
+		suite.Require().Error(err)
+		_, _, err = instrumented2.HandleMerkleChallenges(
+			ctx2,
+			sdkmath.NewUint(1),
+			&types.Transfer{MerkleProofs: []*types.MerkleProof{{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: ethSizedSig}}},
+			merkleApproval,
+			meta,
+			true,
+		)
+		suite.Require().Error(err)
+		suite.Require().Equal(int64(0), unpacks2.Load(), "non-ML-DSA-65-length proofs must not unpack ML-DSA-65 public keys")
 		suite.Require().Equal(uint64(0), ctx2.GasMeter().GasConsumed())
 	})
 
@@ -936,11 +935,10 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 				proofs[i] = &types.ETHSignatureProof{Nonce: fmt.Sprintf("n-%d", i), Signature: malformedTailSig}
 			}
 			ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
-			unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-				_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: proofs}, ethApproval, meta, nil)
-				suite.Require().Error(err)
-			})
-			return ctx.GasMeter().GasConsumed(), unpacks
+			instrumented, unpacks := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+			_, err := instrumented.HandleETHSignatureChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: proofs}, ethApproval, meta, nil)
+			suite.Require().Error(err)
+			return ctx.GasMeter().GasConsumed(), unpacks.Load()
 		}
 
 		gas1, unpacks1 := runETHMalformed(1)
@@ -956,11 +954,10 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 				proofs[i] = &types.MerkleProof{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: malformedTailSig}
 			}
 			ctx := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
-			unpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-				_, _, err := suite.app.TokenizationKeeper.HandleMerkleChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{MerkleProofs: proofs}, merkleApproval, meta, true)
-				suite.Require().Error(err)
-			})
-			return ctx.GasMeter().GasConsumed(), unpacks
+			instrumented, unpacks := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+			_, _, err := instrumented.HandleMerkleChallenges(ctx, sdkmath.NewUint(1), &types.Transfer{MerkleProofs: proofs}, merkleApproval, meta, true)
+			suite.Require().Error(err)
+			return ctx.GasMeter().GasConsumed(), unpacks.Load()
 		}
 
 		mGas1, mUnpacks1 := runMerkleMalformed(1)
@@ -991,27 +988,26 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 		})
 
 		ctxETH := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
-		ethUnpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxETH, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs}, ethApproval, meta, nil)
-			suite.Require().NoError(err)
-		})
-		suite.Require().Equal(int64(1), ethUnpacks, "5-proof ETHSignatureChallenge must unpack ML-DSA-65 pubkey exactly once")
+		instrumentedETH, ethUnpacks := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+		_, err := instrumentedETH.HandleETHSignatureChallenges(ctxETH, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs}, ethApproval, meta, nil)
+		suite.Require().NoError(err)
+		suite.Require().Equal(int64(1), ethUnpacks.Load(), "5-proof ETHSignatureChallenge must unpack ML-DSA-65 pubkey exactly once")
 		expectedMinETHGas := types.MLDSA65PubKeyUnpackGas + uint64(len(ethProofs))*(types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas)
 		suite.Require().GreaterOrEqual(ctxETH.GasMeter().GasConsumed(), expectedMinETHGas)
 
 		// Compare 5 failing proofs vs 1 failing proof to confirm unpack gas is charged once (not per proof).
 		ctxFail1 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
-		uFail1 := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail1, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:1]}, ethApproval, meta, nil)
-			suite.Require().Error(err)
-		})
+		instrumentedFail1, uFail1 := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+		_, err = instrumentedFail1.HandleETHSignatureChallenges(ctxFail1, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:1]}, ethApproval, meta, nil)
+		suite.Require().Error(err)
+
 		ctxFail4 := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
-		uFail4 := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, err := suite.app.TokenizationKeeper.HandleETHSignatureChallenges(ctxFail4, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:numWrong]}, ethApproval, meta, nil)
-			suite.Require().Error(err)
-		})
-		suite.Require().Equal(int64(1), uFail1)
-		suite.Require().Equal(int64(1), uFail4)
+		instrumentedFail4, uFail4 := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+		_, err = instrumentedFail4.HandleETHSignatureChallenges(ctxFail4, sdkmath.NewUint(1), &types.Transfer{EthSignatureProofs: ethProofs[:numWrong]}, ethApproval, meta, nil)
+		suite.Require().Error(err)
+
+		suite.Require().Equal(int64(1), uFail1.Load())
+		suite.Require().Equal(int64(1), uFail4.Load())
 		suite.Require().Equal(types.MLDSA65PubKeyUnpackGas+types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas, ctxFail1.GasMeter().GasConsumed())
 		suite.Require().Equal(types.MLDSA65PubKeyUnpackGas+numWrong*(types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas), ctxFail4.GasMeter().GasConsumed())
 
@@ -1027,15 +1023,35 @@ func (suite *TestSuite) TestMLDSA65ChallengeGasMetering() {
 		merkleProofs = append(merkleProofs, &types.MerkleProof{Leaf: aliceLeaf, Aunts: aliceAunts, LeafSignature: validLeafSig})
 
 		ctxMerkle := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
-		merkleUnpacks := keeper.CountMLDSA65PubKeyUnpacks(func() {
-			_, _, err := suite.app.TokenizationKeeper.HandleMerkleChallenges(ctxMerkle, sdkmath.NewUint(1), &types.Transfer{MerkleProofs: merkleProofs}, merkleApproval, meta, true)
-			suite.Require().NoError(err)
-		})
-		suite.Require().Equal(int64(1), merkleUnpacks, "5-proof MerkleChallenge must unpack ML-DSA-65 leaf signer pubkey exactly once")
+		instrumentedMerkle, merkleUnpacks := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+		_, _, err = instrumentedMerkle.HandleMerkleChallenges(ctxMerkle, sdkmath.NewUint(1), &types.Transfer{MerkleProofs: merkleProofs}, merkleApproval, meta, true)
+		suite.Require().NoError(err)
+		suite.Require().Equal(int64(1), merkleUnpacks.Load(), "5-proof MerkleChallenge must unpack ML-DSA-65 leaf signer pubkey exactly once")
 		expectedMinMerkleGas := types.MLDSA65PubKeyUnpackGas +
 			uint64(len(merkleProofs))*(types.MLDSA65SignatureDecodeGas+types.MLDSA65SignatureVerifyGas) +
 			types.MerklePathBaseGas + uint64(len(aliceAunts))*types.MerklePathStepGas
 		suite.Require().GreaterOrEqual(ctxMerkle.GasMeter().GasConsumed(), expectedMinMerkleGas)
+
+		// Concurrent instance-scoped instrumentation has no shared mutable package state.
+		var wg sync.WaitGroup
+		const workers = 4
+		counts := make([]int64, workers)
+		errs := make([]error, workers)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				c := suite.ctx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+				kCopy, cnt := keeper.WithMLDSA65PubKeyUnpackCounter(*suite.app.TokenizationKeeper)
+				_, _, errs[idx] = kCopy.HandleMerkleChallenges(c, sdkmath.NewUint(1), &types.Transfer{MerkleProofs: merkleProofs}, merkleApproval, meta, true)
+				counts[idx] = cnt.Load()
+			}(w)
+		}
+		wg.Wait()
+		for w := 0; w < workers; w++ {
+			suite.Require().NoError(errs[w])
+			suite.Require().Equal(int64(1), counts[w])
+		}
 	})
 
 	// (d) Native validators enforce challenge count caps and reject duplicate ChallengeTrackerIds.
