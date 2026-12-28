@@ -213,3 +213,101 @@ func TestIsCollectionApprovalsFullyFrozen_FirstMatchEdgeCases(t *testing.T) {
 	}
 	require.True(t, isCollectionApprovalsFullyFrozen(colShadowed))
 }
+
+func TestHasEqualPairedStartBalances(t *testing.T) {
+	full := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}}
+	one := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+	two := []*UintRange{{Start: sdkmath.NewUint(2), End: sdkmath.NewUint(2)}}
+	both := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(2)}}
+
+	// Combined {1, 2} range with positive amount passes.
+	require.True(t, hasEqualPairedStartBalances([]*Balance{
+		{Amount: sdkmath.NewUint(1), TokenIds: both, OwnershipTimes: full},
+	}))
+
+	// Separate entries for token ID 1 and 2 with equal amounts and matching ownership times pass.
+	require.True(t, hasEqualPairedStartBalances([]*Balance{
+		{Amount: sdkmath.NewUint(5), TokenIds: one, OwnershipTimes: full},
+		{Amount: sdkmath.NewUint(5), TokenIds: two, OwnershipTimes: full},
+	}))
+
+	// Unequal amounts fail.
+	require.False(t, hasEqualPairedStartBalances([]*Balance{
+		{Amount: sdkmath.NewUint(5), TokenIds: one, OwnershipTimes: full},
+		{Amount: sdkmath.NewUint(4), TokenIds: two, OwnershipTimes: full},
+	}))
+
+	// Mismatched ownership times between token 1 and 2 fail.
+	require.False(t, hasEqualPairedStartBalances([]*Balance{
+		{Amount: sdkmath.NewUint(1), TokenIds: one, OwnershipTimes: []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(100)}}},
+		{Amount: sdkmath.NewUint(1), TokenIds: two, OwnershipTimes: full},
+	}))
+
+	// Token ID outside {1, 2} fails.
+	require.False(t, hasEqualPairedStartBalances([]*Balance{
+		{Amount: sdkmath.NewUint(1), TokenIds: []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(3)}}, OwnershipTimes: full},
+	}))
+
+	// Zero amount or empty slice fails.
+	require.False(t, hasEqualPairedStartBalances(nil))
+	require.False(t, hasEqualPairedStartBalances([]*Balance{
+		{Amount: sdkmath.NewUint(0), TokenIds: both, OwnershipTimes: full},
+	}))
+}
+
+func TestIsSingleUnitMintApproval(t *testing.T) {
+	full := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}}
+	one := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+
+	colNoCustom := &TokenCollection{
+		Invariants: &CollectionInvariants{NoCustomOwnershipTimes: true},
+	}
+
+	// ManualBalances fixing 1 unit of token 1 passes; amount 2 fails.
+	manualOne := &CollectionApproval{
+		ApprovalCriteria: &ApprovalCriteria{
+			PredeterminedBalances: &PredeterminedBalances{
+				ManualBalances: []*ManualBalances{{
+					Balances: []*Balance{{Amount: sdkmath.NewUint(1), TokenIds: one, OwnershipTimes: full}},
+				}},
+			},
+		},
+	}
+	require.True(t, isSingleUnitMintApproval(colNoCustom, manualOne))
+
+	manualTwo := &CollectionApproval{
+		ApprovalCriteria: &ApprovalCriteria{
+			PredeterminedBalances: &PredeterminedBalances{
+				ManualBalances: []*ManualBalances{{
+					Balances: []*Balance{{Amount: sdkmath.NewUint(2), TokenIds: one, OwnershipTimes: full}},
+				}},
+			},
+		},
+	}
+	require.False(t, isSingleUnitMintApproval(colNoCustom, manualTwo))
+
+	// IncrementedBalances with AllowOverrideWithAnyValidToken or IncrementTokenIdsBy > 0 fails.
+	incOverride := &CollectionApproval{
+		ApprovalCriteria: &ApprovalCriteria{
+			PredeterminedBalances: &PredeterminedBalances{
+				IncrementedBalances: &IncrementedBalances{
+					AllowOverrideWithAnyValidToken: true,
+					StartBalances:                  []*Balance{{Amount: sdkmath.NewUint(1), TokenIds: one, OwnershipTimes: full}},
+				},
+			},
+		},
+	}
+	require.False(t, isSingleUnitMintApproval(colNoCustom, incOverride))
+
+	incShift := &CollectionApproval{
+		ApprovalCriteria: &ApprovalCriteria{
+			PredeterminedBalances: &PredeterminedBalances{
+				IncrementedBalances: &IncrementedBalances{
+					IncrementTokenIdsBy: sdkmath.NewUint(1),
+					StartBalances:       []*Balance{{Amount: sdkmath.NewUint(1), TokenIds: one, OwnershipTimes: full}},
+				},
+			},
+		},
+	}
+	require.False(t, isSingleUnitMintApproval(colNoCustom, incShift))
+}
