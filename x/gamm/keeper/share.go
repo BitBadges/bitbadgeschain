@@ -78,7 +78,7 @@ func (k Keeper) MintPoolShareToAccount(ctx sdk.Context, pool poolmanagertypes.Po
 		return err
 	}
 
-	err = k.bankKeeper.SendCoinsFromModuleToAccount(ctx, types.ModuleName, addr, amt)
+	err = k.bankKeeper.SendCoinsFromModuleToAccount(withAllowedGammShareOp(ctx), types.ModuleName, addr, amt)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func (k Keeper) BurnPoolShareFromAccount(ctx sdk.Context, pool poolmanagertypes.
 		sdk.NewCoin(types.GetPoolShareDenom(pool.GetId()), amount),
 	}
 
-	err := k.bankKeeper.SendCoinsFromAccountToModule(ctx, addr, types.ModuleName, amt)
+	err := k.bankKeeper.SendCoinsFromAccountToModule(withAllowedGammShareOp(ctx), addr, types.ModuleName, amt)
 	if err != nil {
 		return err
 	}

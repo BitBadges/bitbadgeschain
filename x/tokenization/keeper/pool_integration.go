@@ -373,7 +373,10 @@ func (k *Keeper) SendCoinsToPoolWithAliasRouting(ctx sdk.Context, from sdk.AccAd
 		if coin.Amount.IsNil() || coin.Amount.IsNegative() {
 			return sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "invalid coin amount for %s", coin.Denom)
 		}
-		if k.CheckIsAliasDenom(ctx, coin.Denom) {
+		if CheckStartsWithAliasDenom(coin.Denom) {
+			if !k.CheckIsAliasDenom(ctx, coin.Denom) {
+				return sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed to pool", coin.Denom)
+			}
 			err := k.sendNativeTokensToAddressWithPoolApprovals(ctx, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
 			if err != nil {
 				return err
@@ -405,7 +408,10 @@ func (k *Keeper) SendCoinsFromPoolWithAliasRouting(ctx sdk.Context, from sdk.Acc
 		if err := k.bankKeeper.IsSendEnabledCoins(ctx, coin); err != nil {
 			return err
 		}
-		if k.CheckIsAliasDenom(ctx, coin.Denom) {
+		if CheckStartsWithAliasDenom(coin.Denom) {
+			if !k.CheckIsAliasDenom(ctx, coin.Denom) {
+				return sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed from pool", coin.Denom)
+			}
 			err := k.SendNativeTokensFromAddressWithPoolApprovals(ctx, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
 			if err != nil {
 				return err

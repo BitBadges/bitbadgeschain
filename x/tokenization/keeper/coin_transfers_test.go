@@ -274,32 +274,10 @@ func (suite *TestSuite) TestCoinTransfersWithWrappedDenoms() {
 	})
 	suite.Require().Nil(err, "Error minting additional tokens to bob")
 
-	// For badgeslp: denoms, we can't wrap by transferring to wrapper path (AllowCosmosWrapping=false)
-	// badgeslp: denoms are just bank tokens, but the wrapped approach uses token balances
-	// Verify bob has tokens (needed for the wrapped approach to work)
+	// Verify bob has tokens (badgeslp: denoms route through x/tokenization using native token balances, never x/bank)
 	bobBalanceBefore, err := GetUserBalance(suite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().Nil(err, "Error getting bob's token balance")
 	suite.Require().True(len(bobBalanceBefore.Balances) > 0, "Bob should have badges")
-
-	bobAccAddr, err := sdk.AccAddressFromBech32(bob)
-	suite.Require().Nil(err, "Error getting bob's address")
-
-	// For badgeslp: denoms, mint the wrapped coins to bob's bank account
-	// These are just bank tokens, but transfers will check token balances
-	wrappedCoins := sdk.NewCoins(sdk.NewCoin(wrapperDenom, sdkmath.NewInt(4)))
-	err = suite.app.BankKeeper.MintCoins(suite.ctx, "mint", wrappedCoins)
-	suite.Require().Nil(err, "Error minting wrapped coins")
-	err = suite.app.BankKeeper.SendCoinsFromModuleToAccount(suite.ctx, "mint", bobAccAddr, wrappedCoins)
-	suite.Require().Nil(err, "Error sending wrapped coins to bob")
-
-	// Verify bob has 4 wrapped coins in bank
-	bobWrappedBalance := suite.app.BankKeeper.GetBalance(suite.ctx, bobAccAddr, wrapperDenom)
-	suite.Require().Equal(sdkmath.NewInt(4), bobWrappedBalance.Amount, "Bob should have 4 wrapped coins in bank")
-
-	// Verify bob has badges (needed for the wrapped approach)
-	bobBalanceAfterMint, err := GetUserBalance(suite, wctx, sdkmath.NewUint(1), bob)
-	suite.Require().Nil(err, "Error getting bob's token balance")
-	suite.Require().True(len(bobBalanceAfterMint.Balances) > 0, "Bob should have tokens for wrapped approach")
 
 	// Add wrapped denom to allowed denoms
 	params := suite.app.TokenizationKeeper.GetParams(suite.ctx)
@@ -529,24 +507,10 @@ func (suite *TestSuite) TestCoinTransfersWithWrappedDenomsInsufficientBalance() 
 	})
 	suite.Require().Nil(err, "Error minting additional tokens to bob")
 
-	// Verify bob has 2 badges now
+	// Verify bob has 2 badges now (badgeslp: transfers use native token balances, not x/bank)
 	bobBalanceAfter, err := GetUserBalance(suite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().Nil(err, "Error getting bob's badge balance after minting")
 	suite.Require().True(len(bobBalanceAfter.Balances) > 0, "Bob should have badges")
-
-	// For badgeslp: denoms, mint some wrapped coins to bob's bank account
-	// The wrapped approach will check token balances when transferring
-	bobAccAddr, err := sdk.AccAddressFromBech32(bob)
-	suite.Require().Nil(err, "Error getting bob's address")
-	wrappedCoins := sdk.NewCoins(sdk.NewCoin(wrapperDenom, sdkmath.NewInt(2)))
-	err = suite.app.BankKeeper.MintCoins(suite.ctx, "mint", wrappedCoins)
-	suite.Require().Nil(err, "Error minting wrapped coins")
-	err = suite.app.BankKeeper.SendCoinsFromModuleToAccount(suite.ctx, "mint", bobAccAddr, wrappedCoins)
-	suite.Require().Nil(err, "Error sending wrapped coins to bob")
-
-	// Verify bob has 2 wrapped coins in bank
-	bobWrappedBalance := suite.app.BankKeeper.GetBalance(suite.ctx, bobAccAddr, wrapperDenom)
-	suite.Require().Equal(sdkmath.NewInt(2), bobWrappedBalance.Amount, "Bob should have 2 wrapped coins in bank")
 
 	// Add wrapped denom to allowed denoms
 	params := suite.app.TokenizationKeeper.GetParams(suite.ctx)
@@ -697,24 +661,13 @@ func (suite *TestSuite) TestCoinTransfersWithMixedDenoms() {
 	})
 	suite.Require().Nil(err, "Error minting additional tokens to bob")
 
-	// Verify bob has badges (needed for the wrapped approach)
+	// Verify bob has badges (badgeslp: transfers use native token balances, not x/bank)
 	bobBalance, err := GetUserBalance(suite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().Nil(err, "Error getting bob's token balance")
 	suite.Require().True(len(bobBalance.Balances) > 0, "Bob should have badges")
 
-	// For badgeslp: denoms, mint wrapped coins to bob's bank account
-	// These are just bank tokens, but transfers will check token balances
 	bobAccAddr, err := sdk.AccAddressFromBech32(bob)
 	suite.Require().Nil(err, "Error getting bob's address")
-	wrappedCoins := sdk.NewCoins(sdk.NewCoin(wrapperDenom, sdkmath.NewInt(2)))
-	err = suite.app.BankKeeper.MintCoins(suite.ctx, "mint", wrappedCoins)
-	suite.Require().Nil(err, "Error minting wrapped coins")
-	err = suite.app.BankKeeper.SendCoinsFromModuleToAccount(suite.ctx, "mint", bobAccAddr, wrappedCoins)
-	suite.Require().Nil(err, "Error sending wrapped coins to bob")
-
-	// Verify bob has 2 wrapped coins in bank
-	bobWrappedBalance := suite.app.BankKeeper.GetBalance(suite.ctx, bobAccAddr, wrapperDenom)
-	suite.Require().Equal(sdkmath.NewInt(2), bobWrappedBalance.Amount, "Bob should have 2 wrapped coins in bank")
 
 	// Add wrapped denom to allowed denoms
 	params := suite.app.TokenizationKeeper.GetParams(suite.ctx)
