@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"strconv"
+	"strings"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -1032,7 +1033,10 @@ func (k Keeper) GetVoteFromStore(ctx sdk.Context, key string) (*types.VoteProof,
 	return &vote, true
 }
 
-// GetVotesFromStore gets all votes from the store.
+// MaxVotesQueryScan bounds the maximum number of store entries scanned by a single GetVotes query.
+const MaxVotesQueryScan = 1000
+
+// GetVotesFromStore gets all votes from the store (used for genesis export).
 func (k Keeper) GetVotesFromStore(ctx sdk.Context) (votes []*types.VoteProof, ids []string) {
 	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	store := prefix.NewStore(storeAdapter, []byte{})
@@ -1049,6 +1053,145 @@ func (k Keeper) GetVotesFromStore(ctx sdk.Context) (votes []*types.VoteProof, id
 		ids = append(ids, string(iterator.Key()[len(VotingTrackerKey):]))
 	}
 	return
+}
+
+// GetVotesForProposalPrefix retrieves votes for a specific proposal using prefix-scoped KVStore
+// iteration rather than scanning the entire VotingTrackerKey namespace.
+//   - When transferDigest != "": iterates strictly over the 6-field v2 digest-scoped prefix.
+//   - When transferDigest == "": iterates strictly over the v2 proposal prefix (matching both
+//     5-field unbound and 6-field bound entries) and the legacy proposal prefix (deduplicating
+//     legacy entries superseded by v2 unbound entries).
+func (k Keeper) GetVotesForProposalPrefix(
+	ctx sdk.Context,
+	collectionId sdkmath.Uint,
+	approverAddress string,
+	approvalLevel string,
+	approvalId string,
+	proposalId string,
+	transferDigest string,
+) []*types.VoteProof {
+	storeAdapter := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
+	store := prefix.NewStore(storeAdapter, []byte{})
+
+	if transferDigest != "" {
+		v2DigestPrefix := constructV2TrackerKey(
+			collectionId,
+			approverAddress,
+			approvalLevel,
+			approvalId,
+			proposalId,
+			transferDigest,
+		)
+		iter := storetypes.KVStorePrefixIterator(store, votingTrackerStoreKey(v2DigestPrefix))
+		defer func() {
+			if err := iter.Close(); err != nil {
+				k.Logger().Error("failed to close scoped voting tracker iterator", "error", err)
+			}
+		}()
+
+		var matchingVotes []*types.VoteProof
+		scanned := 0
+		for ; iter.Valid() && scanned < MaxVotesQueryScan; iter.Next() {
+			scanned++
+			key := string(iter.Key()[len(VotingTrackerKey):])
+			_, fields, ok := decodeV2TrackerKey(key, 6)
+			if !ok || fields[0] != approverAddress || fields[1] != approvalLevel || fields[2] != approvalId || fields[3] != proposalId || fields[4] != transferDigest {
+				continue
+			}
+			voterAddress := fields[5]
+			var vote types.VoteProof
+			k.cdc.MustUnmarshal(iter.Value(), &vote)
+			if vote.ProposalId == proposalId && vote.Voter == voterAddress {
+				if vote.TransferDigest == "" {
+					vote.TransferDigest = transferDigest
+				}
+				matchingVotes = append(matchingVotes, &vote)
+			}
+		}
+		return matchingVotes
+	}
+
+	v2ProposalPrefix := constructV2TrackerKey(
+		collectionId,
+		approverAddress,
+		approvalLevel,
+		approvalId,
+		proposalId,
+	)
+
+	var matchingVotes []*types.VoteProof
+	v2Voters := map[string]bool{}
+	scanned := 0
+
+	v2Iter := storetypes.KVStorePrefixIterator(store, votingTrackerStoreKey(v2ProposalPrefix))
+	defer func() {
+		if err := v2Iter.Close(); err != nil {
+			k.Logger().Error("failed to close v2 voting tracker iterator", "error", err)
+		}
+	}()
+	for ; v2Iter.Valid() && scanned < MaxVotesQueryScan; v2Iter.Next() {
+		scanned++
+		key := string(v2Iter.Key()[len(VotingTrackerKey):])
+		if _, fields, ok := decodeV2TrackerKey(key, 5); ok {
+			if fields[0] != approverAddress || fields[1] != approvalLevel || fields[2] != approvalId || fields[3] != proposalId {
+				continue
+			}
+			voterAddress := fields[4]
+			var vote types.VoteProof
+			k.cdc.MustUnmarshal(v2Iter.Value(), &vote)
+			if vote.ProposalId == proposalId && vote.Voter == voterAddress {
+				matchingVotes = append(matchingVotes, &vote)
+				v2Voters[voterAddress] = true
+			}
+			continue
+		}
+		if _, fields, ok := decodeV2TrackerKey(key, 6); ok {
+			if fields[0] != approverAddress || fields[1] != approvalLevel || fields[2] != approvalId || fields[3] != proposalId {
+				continue
+			}
+			digest := fields[4]
+			voterAddress := fields[5]
+			var vote types.VoteProof
+			k.cdc.MustUnmarshal(v2Iter.Value(), &vote)
+			if vote.ProposalId == proposalId && vote.Voter == voterAddress {
+				if vote.TransferDigest == "" {
+					vote.TransferDigest = digest
+				}
+				matchingVotes = append(matchingVotes, &vote)
+			}
+		}
+	}
+
+	// Legacy entries remain readable until a voter next writes this proposal.
+	legacyProposalPrefix := strings.Join([]string{
+		collectionId.String(),
+		approverAddress,
+		approvalLevel,
+		approvalId,
+		proposalId,
+	}, BalanceKeyDelimiter) + BalanceKeyDelimiter
+
+	legacyIter := storetypes.KVStorePrefixIterator(store, votingTrackerStoreKey(legacyProposalPrefix))
+	defer func() {
+		if err := legacyIter.Close(); err != nil {
+			k.Logger().Error("failed to close legacy voting tracker iterator", "error", err)
+		}
+	}()
+	for ; legacyIter.Valid() && scanned < MaxVotesQueryScan; legacyIter.Next() {
+		scanned++
+		key := string(legacyIter.Key()[len(VotingTrackerKey):])
+		voterAddress := strings.TrimPrefix(key, legacyProposalPrefix)
+		if v2Voters[voterAddress] {
+			continue
+		}
+		var vote types.VoteProof
+		k.cdc.MustUnmarshal(legacyIter.Value(), &vote)
+		if vote.ProposalId == proposalId && vote.Voter == voterAddress {
+			matchingVotes = append(matchingVotes, &vote)
+		}
+	}
+
+	return matchingVotes
 }
 
 // DeleteVoteFromStore deletes a vote from the store.
