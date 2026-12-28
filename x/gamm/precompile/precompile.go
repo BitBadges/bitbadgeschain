@@ -326,6 +326,10 @@ func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract
 		return nil, "unknown", err
 	}
 
+	if p.IsTransaction(method) && contract.Address() != p.Address() {
+		return nil, method.Name, fmt.Errorf("gamm precompile state-changing method %s does not support delegated or callcode execution", method.Name)
+	}
+
 	// Extract JSON string from args
 	if len(args) != 1 {
 		return nil, method.Name, ErrInvalidInput(fmt.Sprintf("expected 1 argument (JSON string), got %d", len(args)))

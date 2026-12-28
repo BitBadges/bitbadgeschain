@@ -55,36 +55,46 @@ func TestBitBadgesSigVerificationGasConsumer_MlDsa65(t *testing.T) {
 		},
 	}
 
-	t.Run("configured_default_cost", func(t *testing.T) {
+	t.Run("configured_default_cost_enforces_floor", func(t *testing.T) {
 		meter := storetypes.NewInfiniteGasMeter()
 		params := authtypes.DefaultParams()
 
 		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
 		require.NoError(t, err)
-		require.Equal(t, authtypes.DefaultSigVerifyCostMlDsa65, meter.GasConsumed())
+		require.Equal(t, MinSigVerifyCostMlDsa65, meter.GasConsumed())
 	})
 
-	t.Run("custom_nonzero_param_cost", func(t *testing.T) {
+	t.Run("below_floor_param_clamped_to_floor", func(t *testing.T) {
 		meter := storetypes.NewInfiniteGasMeter()
 		params := authtypes.DefaultParams()
 		params.SigVerifyCostMlDsa65 = 1234
 
 		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
 		require.NoError(t, err)
-		require.Equal(t, uint64(1234), meter.GasConsumed())
+		require.Equal(t, MinSigVerifyCostMlDsa65, meter.GasConsumed())
 	})
 
-	t.Run("zero_param_falls_back_to_default_cost", func(t *testing.T) {
+	t.Run("above_floor_param_cost_respected", func(t *testing.T) {
+		meter := storetypes.NewInfiniteGasMeter()
+		params := authtypes.DefaultParams()
+		params.SigVerifyCostMlDsa65 = 25_000
+
+		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
+		require.NoError(t, err)
+		require.Equal(t, uint64(25_000), meter.GasConsumed())
+	})
+
+	t.Run("zero_param_enforces_calibrated_floor", func(t *testing.T) {
 		// Pre-upgrade chains whose x/auth params predate SigVerifyCostMlDsa65
-		// have SigVerifyCostMlDsa65 == 0 in store; we must never charge 0 gas.
+		// have SigVerifyCostMlDsa65 == 0 in store; we must enforce the calibrated floor.
 		meter := storetypes.NewInfiniteGasMeter()
 		params := authtypes.DefaultParams()
 		params.SigVerifyCostMlDsa65 = 0
 
 		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
 		require.NoError(t, err)
-		require.Equal(t, authtypes.DefaultSigVerifyCostMlDsa65, meter.GasConsumed())
-		require.NotZero(t, meter.GasConsumed())
+		require.Equal(t, MinSigVerifyCostMlDsa65, meter.GasConsumed())
+		require.GreaterOrEqual(t, meter.GasConsumed(), uint64(16_000))
 	})
 }
 
@@ -103,10 +113,10 @@ func TestBitBadgesSigVerificationGasConsumer_Multisig(t *testing.T) {
 
 	t.Run("mldsa65_plus_ethsecp256k1_exact_sum", func(t *testing.T) {
 		params := authtypes.DefaultParams()
-		params.SigVerifyCostMlDsa65 = 900
+		params.SigVerifyCostMlDsa65 = 20_000
 
 		bitArray := cryptotypes.NewCompactBitArray(3)
-		bitArray.SetIndex(0, true)  // mldsa65 -> 900
+		bitArray.SetIndex(0, true)  // mldsa65 -> 20000
 		bitArray.SetIndex(1, true)  // eth_secp256k1 -> 21000
 		bitArray.SetIndex(2, false) // secp256k1 -> not signed
 
@@ -124,7 +134,7 @@ func TestBitBadgesSigVerificationGasConsumer_Multisig(t *testing.T) {
 		meter := storetypes.NewInfiniteGasMeter()
 		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
 		require.NoError(t, err)
-		require.Equal(t, uint64(900)+evmante.Secp256k1VerifyCost, meter.GasConsumed())
+		require.Equal(t, multisigFrameGas+uint64(20_000)+evmante.Secp256k1VerifyCost, meter.GasConsumed())
 	})
 
 	t.Run("all_three_subkeys_with_zero_mldsa65_param_fallback", func(t *testing.T) {
@@ -132,7 +142,7 @@ func TestBitBadgesSigVerificationGasConsumer_Multisig(t *testing.T) {
 		params.SigVerifyCostMlDsa65 = 0
 
 		bitArray := cryptotypes.NewCompactBitArray(3)
-		bitArray.SetIndex(0, true) // mldsa65 -> DefaultSigVerifyCostMlDsa65 (750)
+		bitArray.SetIndex(0, true) // mldsa65 -> MinSigVerifyCostMlDsa65 (16000)
 		bitArray.SetIndex(1, true) // eth_secp256k1 -> 21000
 		bitArray.SetIndex(2, true) // secp256k1 -> 1000
 
@@ -151,8 +161,104 @@ func TestBitBadgesSigVerificationGasConsumer_Multisig(t *testing.T) {
 		meter := storetypes.NewInfiniteGasMeter()
 		err := BitBadgesSigVerificationGasConsumer(meter, sig, params)
 		require.NoError(t, err)
-		expected := authtypes.DefaultSigVerifyCostMlDsa65 + evmante.Secp256k1VerifyCost + params.SigVerifyCostSecp256k1
+		expected := multisigFrameGas + MinSigVerifyCostMlDsa65 + evmante.Secp256k1VerifyCost + params.SigVerifyCostSecp256k1
 		require.Equal(t, expected, meter.GasConsumed())
+	})
+
+	t.Run("rejects_trailing_unused_signatures", func(t *testing.T) {
+		params := authtypes.DefaultParams()
+
+		// 1 bit set, 2 signatures supplied -> trailing unconsumed entry rejected
+		oneBit := cryptotypes.NewCompactBitArray(3)
+		oneBit.SetIndex(0, true)
+		err := BitBadgesSigVerificationGasConsumer(storetypes.NewInfiniteGasMeter(), signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data: &signingtypes.MultiSignatureData{
+				BitArray: oneBit,
+				Signatures: []signingtypes.SignatureData{
+					&signingtypes.SingleSignatureData{},
+					&signingtypes.SingleSignatureData{},
+				},
+			},
+		}, params)
+		require.ErrorContains(t, err, "signature size is incorrect")
+
+		// 0 bits set, 1 signature supplied -> trailing unconsumed entry rejected
+		zeroBits := cryptotypes.NewCompactBitArray(3)
+		err = BitBadgesSigVerificationGasConsumer(storetypes.NewInfiniteGasMeter(), signingtypes.SignatureV2{
+			PubKey: multiPK,
+			Data: &signingtypes.MultiSignatureData{
+				BitArray: zeroBits,
+				Signatures: []signingtypes.SignatureData{
+					&signingtypes.SingleSignatureData{},
+				},
+			},
+		}, params)
+		require.ErrorContains(t, err, "signature size is incorrect")
+	})
+
+	t.Run("nested_multisig_depth_limit_and_per_frame_gas", func(t *testing.T) {
+		params := authtypes.DefaultParams()
+		buildNested := func(depth int) (cryptotypes.PubKey, signingtypes.SignatureData) {
+			var pk cryptotypes.PubKey = secpPriv.PubKey()
+			var data signingtypes.SignatureData = &signingtypes.SingleSignatureData{}
+			for i := 0; i < depth; i++ {
+				pk = kmultisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{pk})
+				bits := cryptotypes.NewCompactBitArray(1)
+				bits.SetIndex(0, true)
+				data = &signingtypes.MultiSignatureData{
+					BitArray:   bits,
+					Signatures: []signingtypes.SignatureData{data},
+				}
+			}
+			return pk, data
+		}
+
+		// Depths 1..maxMultisigDepth succeed and charge multisigFrameGas per frame.
+		for d := 1; d <= maxMultisigDepth; d++ {
+			pk, data := buildNested(d)
+			meter := storetypes.NewInfiniteGasMeter()
+			err := BitBadgesSigVerificationGasConsumer(meter, signingtypes.SignatureV2{
+				PubKey: pk,
+				Data:   data,
+			}, params)
+			require.NoError(t, err, "nesting depth %d must be permitted", d)
+			require.Equal(t, uint64(d)*multisigFrameGas+params.SigVerifyCostSecp256k1, meter.GasConsumed())
+		}
+
+		// Depth maxMultisigDepth+1 is rejected after metering entered frames.
+		pkTooDeep, dataTooDeep := buildNested(maxMultisigDepth + 1)
+		meter := storetypes.NewInfiniteGasMeter()
+		err := BitBadgesSigVerificationGasConsumer(meter, signingtypes.SignatureV2{
+			PubKey: pkTooDeep,
+			Data:   dataTooDeep,
+		}, params)
+		require.ErrorContains(t, err, "nesting depth")
+		require.Equal(t, uint64(maxMultisigDepth+1)*multisigFrameGas, meter.GasConsumed())
+
+		// Trailing unused signature inside a nested inner frame is rejected.
+		innerPK := kmultisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{secpPriv.PubKey()})
+		outerPK := kmultisig.NewLegacyAminoPubKey(1, []cryptotypes.PubKey{innerPK})
+		innerBits := cryptotypes.NewCompactBitArray(1)
+		innerBits.SetIndex(0, true)
+		outerBits := cryptotypes.NewCompactBitArray(1)
+		outerBits.SetIndex(0, true)
+		err = BitBadgesSigVerificationGasConsumer(storetypes.NewInfiniteGasMeter(), signingtypes.SignatureV2{
+			PubKey: outerPK,
+			Data: &signingtypes.MultiSignatureData{
+				BitArray: outerBits,
+				Signatures: []signingtypes.SignatureData{
+					&signingtypes.MultiSignatureData{
+						BitArray: innerBits,
+						Signatures: []signingtypes.SignatureData{
+							&signingtypes.SingleSignatureData{},
+							&signingtypes.SingleSignatureData{},
+						},
+					},
+				},
+			},
+		}, params)
+		require.ErrorContains(t, err, "signature size is incorrect")
 	})
 
 	t.Run("rejects_malformed_multisig_inputs_without_panic", func(t *testing.T) {
@@ -676,21 +782,22 @@ func TestMLDSA65SignatureRejection(t *testing.T) {
 		}
 
 		gasAtZero := runAnteWithMlDsaCost(0)
-		gasAtDefault := runAnteWithMlDsaCost(authtypes.DefaultSigVerifyCostMlDsa65)
-		// 750 and 1750 both encode as 2-byte protobuf varints, so their KVStore
+		gasAtFloor := runAnteWithMlDsaCost(MinSigVerifyCostMlDsa65)
+		// 20000 and 21000 both encode as 3-byte protobuf varints, so their KVStore
 		// Params read cost is identical and the delta is purely the sig-verify cost.
-		gasAtPlus1000 := runAnteWithMlDsaCost(authtypes.DefaultSigVerifyCostMlDsa65 + 1000)
+		gasAt20k := runAnteWithMlDsaCost(20_000)
+		gasAt21k := runAnteWithMlDsaCost(21_000)
 
-		require.Equal(t, uint64(1000), gasAtPlus1000-gasAtDefault,
-			"raising SigVerifyCostMlDsa65 by 1000 must raise ante gas by exactly 1000")
+		require.Equal(t, uint64(1000), gasAt21k-gasAt20k,
+			"raising SigVerifyCostMlDsa65 above floor by 1000 must raise ante gas by exactly 1000")
 
 		// Proto3 omits SigVerifyCostMlDsa65==0 (3 bytes shorter per Params read,
-		// i.e. ~27 gas across ante reads). Without the fallback to
-		// DefaultSigVerifyCostMlDsa65 (750), gasAtDefault - gasAtZero would be >= 750.
-		require.GreaterOrEqual(t, gasAtDefault, gasAtZero)
-		require.Less(t, gasAtDefault-gasAtZero, authtypes.DefaultSigVerifyCostMlDsa65,
-			"zero stored SigVerifyCostMlDsa65 must still charge DefaultSigVerifyCostMlDsa65 (%d), not 0 (delta was %d)",
-			authtypes.DefaultSigVerifyCostMlDsa65, gasAtDefault-gasAtZero)
+		// i.e. ~27 gas across ante reads). Without the floor to
+		// MinSigVerifyCostMlDsa65 (16000), gasAtFloor - gasAtZero would be >= 16000.
+		require.GreaterOrEqual(t, gasAtFloor, gasAtZero)
+		require.Less(t, gasAtFloor-gasAtZero, MinSigVerifyCostMlDsa65,
+			"zero stored SigVerifyCostMlDsa65 must still charge MinSigVerifyCostMlDsa65 (%d), not 0 (delta was %d)",
+			MinSigVerifyCostMlDsa65, gasAtFloor-gasAtZero)
 	})
 
 	t.Run("tampered_tx_in_finalize_block_leaves_state_unchanged", func(t *testing.T) {
@@ -856,4 +963,49 @@ func TestExistingEthSecp256k1AndSecp256k1AccountsUnchanged(t *testing.T) {
 			require.Equal(t, sdkmath.NewInt(sendAmount), bbApp.BankKeeper.GetBalance(postCtx, recipientAddr, appparams.BaseCoinUnit).Amount)
 		})
 	}
+}
+
+func BenchmarkMLDSA65SignatureVerification(b *testing.B) {
+	msg := []byte("bitbadges-ante-signature-verification-benchmark-payload")
+
+	b.Run("mldsa65", func(b *testing.B) {
+		priv, err := mldsa65.GenPrivKey()
+		require.NoError(b, err)
+		pub := priv.PubKey()
+		sig, err := priv.Sign(msg)
+		require.NoError(b, err)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if !pub.VerifySignature(msg, sig) {
+				b.Fatal("mldsa65 verification failed")
+			}
+		}
+	})
+
+	b.Run("secp256k1", func(b *testing.B) {
+		priv := secp256k1.GenPrivKey()
+		pub := priv.PubKey()
+		sig, err := priv.Sign(msg)
+		require.NoError(b, err)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if !pub.VerifySignature(msg, sig) {
+				b.Fatal("secp256k1 verification failed")
+			}
+		}
+	})
+
+	b.Run("eth_secp256k1", func(b *testing.B) {
+		priv, err := ethsecp256k1.GenerateKey()
+		require.NoError(b, err)
+		pub := priv.PubKey()
+		sig, err := priv.Sign(msg)
+		require.NoError(b, err)
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if !pub.VerifySignature(msg, sig) {
+				b.Fatal("eth_secp256k1 verification failed")
+			}
+		}
+	})
 }

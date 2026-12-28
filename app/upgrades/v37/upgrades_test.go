@@ -11,6 +11,7 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
 	"github.com/bitbadges/bitbadgeschain/app"
+	appparams "github.com/bitbadges/bitbadgeschain/app/params"
 	"github.com/bitbadges/bitbadgeschain/app/upgrades"
 	v37 "github.com/bitbadges/bitbadgeschain/app/upgrades/v37"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
@@ -34,12 +35,19 @@ func TestEnsureMLDSA65AuthParams(t *testing.T) {
 	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
 
 	updated := testApp.AccountKeeper.GetParams(ctx)
-	require.Equal(t, authtypes.DefaultSigVerifyCostMlDsa65, updated.SigVerifyCostMlDsa65)
+	require.Equal(t, appparams.MinSigVerifyCostMlDsa65, updated.SigVerifyCostMlDsa65)
 
-	// Idempotent: custom non-zero governance value must be preserved.
-	const customCost uint64 = 1234
-	updated.SigVerifyCostMlDsa65 = customCost
+	// Below-floor SDK default (750) is also raised to the calibrated floor.
+	updated.SigVerifyCostMlDsa65 = authtypes.DefaultSigVerifyCostMlDsa65
 	require.NoError(t, testApp.AccountKeeper.Params.Set(ctx, updated))
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+	raised := testApp.AccountKeeper.GetParams(ctx)
+	require.Equal(t, appparams.MinSigVerifyCostMlDsa65, raised.SigVerifyCostMlDsa65)
+
+	// Idempotent: custom governance value at or above the floor must be preserved.
+	const customCost uint64 = 25_000
+	raised.SigVerifyCostMlDsa65 = customCost
+	require.NoError(t, testApp.AccountKeeper.Params.Set(ctx, raised))
 
 	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
 	preserved := testApp.AccountKeeper.GetParams(ctx)

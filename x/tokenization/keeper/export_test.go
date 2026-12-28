@@ -6,18 +6,14 @@ import (
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 )
 
-// CountMLDSA65PubKeyUnpacks executes fn while counting invocations of
-// cmtmldsa65.NewPubKeyFromBytes (lattice key unpacking) in the keeper package.
-func CountMLDSA65PubKeyUnpacks(fn func()) int64 {
-	var count atomic.Int64
-	orig := parseMLDSA65PubKey
-	parseMLDSA65PubKey = func(bz []byte) (cmtmldsa65.PubKey, error) {
+// WithMLDSA65PubKeyUnpackCounter returns a shallow copy of k configured to
+// count invocations of cmtmldsa65.NewPubKeyFromBytes without mutating any
+// package-level state or the caller's Keeper instance.
+func WithMLDSA65PubKeyUnpackCounter(k Keeper) (Keeper, *atomic.Int64) {
+	count := &atomic.Int64{}
+	k.mldsa65PubKeyParser = func(bz []byte) (cmtmldsa65.PubKey, error) {
 		count.Add(1)
-		return orig(bz)
+		return cmtmldsa65.NewPubKeyFromBytes(bz)
 	}
-	defer func() {
-		parseMLDSA65PubKey = orig
-	}()
-	fn()
-	return count.Load()
+	return k, count
 }

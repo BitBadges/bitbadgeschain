@@ -221,6 +221,114 @@ func (suite *TestSuite) TestPurgeApprovalsNoOpAndBoundaryTime() {
 	suite.Require().Equal(sdkmath.OneUint(), purgeResp.NumPurged)
 }
 
+// TestPurgeApprovalsDoesNotMaterializeDefaultBalance verifies that purging
+// expired default approvals for a user with no existing stored UserBalanceStore
+// entry is a no-op and does not materialize a default balance record in state.
+func (suite *TestSuite) TestPurgeApprovalsDoesNotMaterializeDefaultBalance() {
+	k := suite.app.TokenizationKeeper
+	wctx := sdk.WrapSDKContext(suite.ctx)
+	server := keeper.NewMsgServerImpl(k)
+
+	now := uint64(suite.ctx.BlockTime().UnixMilli())
+	expiredEnd := sdkmath.NewUint(now - 10_000)
+	expiredStart := sdkmath.NewUint(now - 20_000)
+
+	resp, err := server.UniversalUpdateCollection(wctx, &types.MsgUniversalUpdateCollection{
+		Creator:               alice,
+		CollectionId:          sdkmath.ZeroUint(),
+		UpdateValidTokenIds:   true,
+		ValidTokenIds:         GetFullUintRanges(),
+		CollectionPermissions: &types.CollectionPermissions{},
+		DefaultBalances: &types.UserBalanceStore{
+			OutgoingApprovals: []*types.UserOutgoingApproval{{
+				ApprovalId:        "default-expired-out",
+				ToListId:          "All",
+				InitiatedByListId: "All",
+				TransferTimes:     []*types.UintRange{{Start: expiredStart, End: expiredEnd}},
+				TokenIds:          GetFullUintRanges(),
+				OwnershipTimes:    GetFullUintRanges(),
+				Version:           sdkmath.ZeroUint(),
+				ApprovalCriteria: &types.OutgoingApprovalCriteria{
+					AutoDeletionOptions: &types.AutoDeletionOptions{AllowPurgeIfExpired: true},
+				},
+			}},
+			IncomingApprovals: []*types.UserIncomingApproval{{
+				ApprovalId:        "default-expired-in",
+				FromListId:        "All",
+				InitiatedByListId: "All",
+				TransferTimes:     []*types.UintRange{{Start: expiredStart, End: expiredEnd}},
+				TokenIds:          GetFullUintRanges(),
+				OwnershipTimes:    GetFullUintRanges(),
+				Version:           sdkmath.ZeroUint(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					AutoDeletionOptions: &types.AutoDeletionOptions{AllowPurgeIfExpired: true},
+				},
+			}},
+		},
+	})
+	suite.Require().NoError(err)
+
+	charlieKey := keeper.ConstructBalanceKey(charlie, resp.CollectionId)
+	_, foundBefore := k.GetUserBalanceFromStore(suite.ctx, charlieKey)
+	suite.Require().False(foundBefore, "charlie should have no stored balance initially")
+
+	// Counterparty purge targeting charlie (who has no stored balance entry) must not materialize state.
+	emCtx1 := suite.ctx.WithEventManager(sdk.NewEventManager())
+	purgeResp, err := server.PurgeApprovals(sdk.WrapSDKContext(emCtx1), &types.MsgPurgeApprovals{
+		Creator:                    bob,
+		CollectionId:               resp.CollectionId,
+		ApproverAddress:            charlie,
+		PurgeCounterpartyApprovals: true,
+		PurgeExpired:               true,
+		ApprovalsToPurge: []*types.ApprovalIdentifierDetails{
+			{
+				ApprovalLevel:   "outgoing",
+				ApproverAddress: charlie,
+				ApprovalId:      "default-expired-out",
+				Version:         sdkmath.ZeroUint(),
+			},
+			{
+				ApprovalLevel:   "incoming",
+				ApproverAddress: charlie,
+				ApprovalId:      "default-expired-in",
+				Version:         sdkmath.ZeroUint(),
+			},
+		},
+	})
+	suite.Require().NoError(err)
+	suite.Require().True(purgeResp.NumPurged.IsZero())
+	suite.Require().Empty(purgeResp.PurgedApprovalIds)
+	suite.Require().Empty(emCtx1.EventManager().Events(), "purge against non-stored balance must not emit events")
+
+	_, foundAfterCounterparty := k.GetUserBalanceFromStore(suite.ctx, charlieKey)
+	suite.Require().False(foundAfterCounterparty, "counterparty purge must not materialize UserBalanceStore")
+
+	// Self-purge by charlie with no stored balance entry must also not materialize state.
+	emCtx2 := suite.ctx.WithEventManager(sdk.NewEventManager())
+	purgeResp, err = server.PurgeApprovals(sdk.WrapSDKContext(emCtx2), &types.MsgPurgeApprovals{
+		Creator:         charlie,
+		CollectionId:    resp.CollectionId,
+		ApproverAddress: charlie,
+		PurgeExpired:    true,
+		ApprovalsToPurge: []*types.ApprovalIdentifierDetails{{
+			ApprovalLevel:   "outgoing",
+			ApproverAddress: charlie,
+			ApprovalId:      "default-expired-out",
+			Version:         sdkmath.ZeroUint(),
+		}},
+	})
+	suite.Require().NoError(err)
+	suite.Require().True(purgeResp.NumPurged.IsZero())
+	suite.Require().Empty(emCtx2.EventManager().Events())
+
+	_, foundAfterSelf := k.GetUserBalanceFromStore(suite.ctx, charlieKey)
+	suite.Require().False(foundAfterSelf, "self purge must not materialize UserBalanceStore")
+
+	vKeyOut := keeper.ConstructApprovalVersionKey(resp.CollectionId, "outgoing", charlie, "default-expired-out")
+	vOut, _ := k.GetApprovalTrackerVersionFromStore(suite.ctx, vKeyOut)
+	suite.Require().True(vOut.IsZero(), "approval version tracker must remain untouched")
+}
+
 // TestPoolWithdrawalWorksWithLockedDefaultUserPermissions verifies that pool
 // withdrawals succeed even when DefaultBalances.UserPermissions forbids users
 // from modifying their own outgoing approvals.

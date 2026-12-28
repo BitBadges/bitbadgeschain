@@ -49,14 +49,8 @@ const EVMParallelExecutionFlag = "evm.parallel-execution"
 //     devnet, not so operators can tune it.
 //   - Adopting block-STM permanently forecloses re-enabling the block gas
 //     meter: baseapp's SetBlockSTMTxRunner panics when handed an *STMRunner
-//     while the meter is on. cosmos-sdk v0.54 defaults disableBlockGasMeter to
-//     true, so this chain would not trip it today — but it relies on that
-//     default rather than setting it explicitly the way evmd does.
-//
-// Before this is considered for a default, BB-8 wants determinism verified
-// across repeated runs of a block containing conflicting transactions. That
-// test does not exist yet, and nothing here should be read as evidence the
-// parallel path is safe.
+//     while the meter is on. configureTxRunner sets disableBlockGasMeter
+//     explicitly rather than relying on the implicit SDK default.
 func (app *App) configureTxRunner(appOpts servertypes.AppOptions) error {
 	txDecoder := app.txConfig.TxDecoder()
 
@@ -65,6 +59,10 @@ func (app *App) configureTxRunner(appOpts servertypes.AppOptions) error {
 		return fmt.Errorf("block-STM store key sanity check failed: %w", err)
 	}
 	app.stmStoreKeys = stmKeys
+
+	// Explicitly disable the block gas meter instead of relying on the implicit
+	// SDK default so BaseApp's runner invariants are self-contained and clear.
+	app.BaseApp.SetDisableBlockGasMeter(true)
 
 	if !parallelExecutionEnabled(appOpts) {
 		vmrunner.SetRunner(app.BaseApp, txnrunner.NewDefaultRunner(txDecoder))
@@ -83,9 +81,11 @@ func (app *App) configureTxRunner(appOpts servertypes.AppOptions) error {
 		workers = 1
 	}
 
-	app.Logger().Info(
-		"EVM parallel block execution (block-STM) is ENABLED — experimental; "+
-			"execution order is consensus-critical and every validator must agree on this setting",
+	app.Logger().Warn(
+		"EXPERIMENTAL: EVM parallel block execution (block-STM) is ENABLED — "+
+			"block gas meter is explicitly disabled; execution order is consensus-critical "+
+			"and every validator must agree on this setting",
+		"flag", EVMParallelExecutionFlag,
 		"workers", workers,
 		"stores", len(app.stmStoreKeys),
 	)

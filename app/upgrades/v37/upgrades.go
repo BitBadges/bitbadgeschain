@@ -7,9 +7,9 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
-	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
+	appparams "github.com/bitbadges/bitbadgeschain/app/params"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 )
 
@@ -44,15 +44,16 @@ func BackfillVerifiedStandards(ctx sdk.Context, k *tokenizationkeeper.Keeper) (i
 	return k.BackfillVerifiedStandards(ctx)
 }
 
-// EnsureMLDSA65AuthParams backfills x/auth Params.SigVerifyCostMlDsa65 on chains
-// upgrading from pre-ML-DSA-65 state where the field was stored as 0.
-// Idempotent: leaves any non-zero governance-configured value untouched.
+// EnsureMLDSA65AuthParams ensures x/auth Params.SigVerifyCostMlDsa65 meets the
+// calibrated BitBadges minimum gas floor (appparams.MinSigVerifyCostMlDsa65) on
+// chains upgrading from pre-ML-DSA-65 state or carrying the lower SDK default.
+// Idempotent: leaves any governance-configured value at or above the floor untouched.
 func EnsureMLDSA65AuthParams(ctx sdk.Context, ak authkeeper.AccountKeeper) error {
 	params := ak.GetParams(ctx)
-	if params.SigVerifyCostMlDsa65 != 0 {
+	if params.SigVerifyCostMlDsa65 >= appparams.MinSigVerifyCostMlDsa65 {
 		return nil
 	}
-	params.SigVerifyCostMlDsa65 = authtypes.DefaultSigVerifyCostMlDsa65
+	params.SigVerifyCostMlDsa65 = appparams.MinSigVerifyCostMlDsa65
 	return ak.Params.Set(ctx, params)
 }
 

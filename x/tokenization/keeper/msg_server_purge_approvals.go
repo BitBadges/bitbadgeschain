@@ -25,7 +25,7 @@ func (k msgServer) PurgeApprovals(goCtx context.Context, msg *types.MsgPurgeAppr
 		return nil, err
 	}
 
-	collection, found := k.GetCollectionFromStore(ctx, collectionId)
+	_, found := k.GetCollectionFromStore(ctx, collectionId)
 	if !found {
 		return nil, ErrCollectionNotExists
 	}
@@ -44,10 +44,17 @@ func (k msgServer) PurgeApprovals(goCtx context.Context, msg *types.MsgPurgeAppr
 	numPurged := sdkmath.NewUint(0)
 	currentTime := sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli()))
 
-	// Get current user balance to filter out approvals to purge (read-only before any mutation)
-	userBalance, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, targetAddress)
-	if err != nil {
-		return nil, err
+	// Only existing stored UserBalanceStore entries hold per-user approvals to
+	// purge. Avoid materializing collection default balances when targetAddress
+	// has no stored balance entry yet.
+	balanceKey := ConstructBalanceKey(targetAddress, collectionId)
+	userBalance, found := k.GetUserBalanceFromStore(ctx, balanceKey)
+	if !found {
+		return &types.MsgPurgeApprovalsResponse{
+			NumPurged:         numPurged,
+			PurgedApprovalIds: []string{},
+			ReviewItems:       []string{},
+		}, nil
 	}
 	if userBalance.UserPermissions == nil {
 		userBalance.UserPermissions = &types.UserPermissions{}

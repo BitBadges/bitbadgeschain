@@ -8,6 +8,7 @@ import (
 
 	"cosmossdk.io/core/store"
 	"cosmossdk.io/log/v2"
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/runtime"
@@ -55,6 +56,10 @@ type (
 		// Custom collection verifiers
 		// These verifiers run before SetCollectionInStore and can validate collections
 		customCollectionVerifiers []CollectionVerifier
+
+		// Optional instance-scoped ML-DSA-65 public key parser used by tests for
+		// concurrency-safe instrumentation without mutating package-level state.
+		mldsa65PubKeyParser func([]byte) (cmtmldsa65.PubKey, error)
 	}
 )
 

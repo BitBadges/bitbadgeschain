@@ -42,6 +42,11 @@ const (
 
 	// CosmosChainIDTestnet is the Cosmos chain ID for BitBadges testnet
 	CosmosChainIDTestnet = "bitbadges-2"
+
+	// MinSigVerifyCostMlDsa65 is the calibrated minimum gas cost for ML-DSA-65
+	// (FIPS 204) signature verification during ante handling, aligned with the
+	// x/tokenization ML-DSA-65 verification gas schedule (16,000 gas).
+	MinSigVerifyCostMlDsa65 uint64 = 16_000
 )
 
 // Build-time EVM Chain ID set via ldflags

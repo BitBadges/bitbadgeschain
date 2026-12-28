@@ -430,6 +430,10 @@ func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract
 		return nil, "unknown", fmt.Errorf("SetupABI failed: %w", err)
 	}
 
+	if p.IsTransaction(method) && contract.Address() != p.Address() {
+		return nil, method.Name, fmt.Errorf("tokenization precompile state-changing method %s does not support delegated or callcode execution", method.Name)
+	}
+
 	// Handle executeMultiple specially as it has different argument structure
 	if method.Name == ExecuteMultipleMethod {
 		if len(args) != 1 {
