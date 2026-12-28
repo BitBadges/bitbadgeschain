@@ -9,9 +9,9 @@ import (
 // Metrics tracks usage statistics for the precompile
 type Metrics struct {
 	// Transaction counts
-	JoinPoolCount                      uint64
-	ExitPoolCount                      uint64
-	SwapExactAmountInCount            uint64
+	JoinPoolCount                         uint64
+	ExitPoolCount                         uint64
+	SwapExactAmountInCount                uint64
 	SwapExactAmountInWithIBCTransferCount uint64
 
 	// Query counts
@@ -29,26 +29,6 @@ func NewMetrics() *Metrics {
 	return &Metrics{
 		ErrorCounts: make(map[ErrorCode]uint64),
 	}
-}
-
-// IncrementJoinPool increments the join pool counter
-func (m *Metrics) IncrementJoinPool() {
-	m.JoinPoolCount++
-}
-
-// IncrementExitPool increments the exit pool counter
-func (m *Metrics) IncrementExitPool() {
-	m.ExitPoolCount++
-}
-
-// IncrementSwap increments the swap counter
-func (m *Metrics) IncrementSwap() {
-	m.SwapExactAmountInCount++
-}
-
-// IncrementSwapWithIBC increments the swap with IBC transfer counter
-func (m *Metrics) IncrementSwapWithIBC() {
-	m.SwapExactAmountInWithIBCTransferCount++
 }
 
 // IncrementQuery increments the query counter
@@ -86,4 +66,3 @@ func EmitMetricsEvent(ctx sdk.Context, method string, success bool, gasUsed uint
 		),
 	)
 }
-

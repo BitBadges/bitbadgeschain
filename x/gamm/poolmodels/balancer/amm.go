@@ -55,19 +55,6 @@ func addPoolAssetWeights(base []PoolAsset, other []PoolAsset) []PoolAsset {
 	return weightSum
 }
 
-// assumes 0 < d < 1
-func poolAssetsMulDec(base []PoolAsset, d osmomath.Dec) []PoolAsset {
-	newWeights := make([]PoolAsset, len(base))
-	for i, asset := range base {
-		// TODO: This can adversarially panic at the moment! (as can Pool.TotalWeight)
-		// Ensure this won't be able to panic in the future PR where we bound
-		// each assets weight, and add precision
-		newWeight := d.MulInt(asset.Weight).RoundInt()
-		newWeights[i] = PoolAsset{Token: asset.Token, Weight: newWeight}
-	}
-	return newWeights
-}
-
 // ValidateUserSpecifiedWeight ensures that a weight that is provided from user-input anywhere
 // for creating a pool obeys the expected guarantees.
 // Namely, that the weight is in the range [1, MaxUserSpecifiedWeight)

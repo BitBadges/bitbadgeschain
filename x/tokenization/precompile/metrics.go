@@ -30,21 +30,6 @@ func NewMetrics() *Metrics {
 	}
 }
 
-// IncrementTransfer increments the transfer counter
-func (m *Metrics) IncrementTransfer() {
-	m.TransferCount++
-}
-
-// IncrementIncomingApproval increments the incoming approval counter
-func (m *Metrics) IncrementIncomingApproval() {
-	m.IncomingApprovalCount++
-}
-
-// IncrementOutgoingApproval increments the outgoing approval counter
-func (m *Metrics) IncrementOutgoingApproval() {
-	m.OutgoingApprovalCount++
-}
-
 // IncrementQuery increments the query counter
 func (m *Metrics) IncrementQuery() {
 	m.QueryCount++

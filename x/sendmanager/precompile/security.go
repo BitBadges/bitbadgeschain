@@ -42,8 +42,8 @@ import (
 // represented in Solidity and must be rejected to prevent silent truncation.
 var MaxUint256 = func() *big.Int {
 	max := new(big.Int)
-	max.Lsh(big.NewInt(1), 256)        // 2^256
-	max.Sub(max, big.NewInt(1))        // 2^256 - 1
+	max.Lsh(big.NewInt(1), 256) // 2^256
+	max.Sub(max, big.NewInt(1)) // 2^256 - 1
 	return max
 }()
 
@@ -51,8 +51,8 @@ var MaxUint256 = func() *big.Int {
 // Used for signed integer values in Cosmos SDK (sdkmath.Int).
 var MaxInt256 = func() *big.Int {
 	max := new(big.Int)
-	max.Lsh(big.NewInt(1), 255)        // 2^255
-	max.Sub(max, big.NewInt(1))        // 2^255 - 1
+	max.Lsh(big.NewInt(1), 255) // 2^255
+	max.Sub(max, big.NewInt(1)) // 2^255 - 1
 	return max
 }()
 
@@ -73,27 +73,6 @@ func CheckUint256Overflow(value *big.Int, fieldName string) error {
 	}
 	if value.Cmp(MaxUint256) > 0 {
 		return ErrInvalidInput(fmt.Sprintf("%s overflow: value exceeds maximum uint256 (2^256-1)", fieldName))
-	}
-	return nil
-}
-
-// CheckInt256Overflow checks if a big.Int value would overflow Solidity int256.
-// Used for signed values from sdkmath.Int.
-//
-// Returns error if:
-// - value is nil
-// - value exceeds 2^255-1 (MaxInt256) or is less than -(2^255)
-func CheckInt256Overflow(value *big.Int, fieldName string) error {
-	if value == nil {
-		return ErrInvalidInput(fmt.Sprintf("%s cannot be nil", fieldName))
-	}
-	// For signed int256, check both positive and negative bounds
-	minInt256 := new(big.Int).Neg(new(big.Int).Add(MaxInt256, big.NewInt(1)))
-	if value.Cmp(MaxInt256) > 0 {
-		return ErrInvalidInput(fmt.Sprintf("%s overflow: value exceeds maximum int256 (2^255-1)", fieldName))
-	}
-	if value.Cmp(minInt256) < 0 {
-		return ErrInvalidInput(fmt.Sprintf("%s underflow: value is less than minimum int256 (-(2^255))", fieldName))
 	}
 	return nil
 }

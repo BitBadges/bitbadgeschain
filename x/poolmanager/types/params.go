@@ -100,19 +100,6 @@ func (p Params) Validate() error {
 	return nil
 }
 
-func validatePoolCreationFee(i interface{}) error {
-	v, ok := i.(sdk.Coins)
-	if !ok {
-		return fmt.Errorf("invalid parameter type: %T", i)
-	}
-
-	if v.Validate() != nil {
-		return fmt.Errorf("invalid pool creation fee: %+v", i)
-	}
-
-	return nil
-}
-
 func validateDefaultTakerFee(i interface{}) error {
 	// Convert the given parameter to osmomath.Dec.
 	defaultTakerFee, ok := i.(osmomath.Dec)

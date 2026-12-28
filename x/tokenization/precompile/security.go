@@ -46,7 +46,7 @@ import (
 //      * MaxTokenIdRanges = 100
 //      * MaxOwnershipTimeRanges = 100
 //      * MaxApprovalRanges = 100
-//    - These limits are enforced via ValidateArraySize() and ValidateTransferInputs()
+//    - These limits are enforced via ValidateArraySize()
 //
 // 6. Error Handling:
 //    - Structured error types prevent information leakage
@@ -131,16 +131,16 @@ const (
 	MaxOwnershipTimeRanges = 100
 	MaxApprovalRanges      = 100
 	// Additional DoS limits for nested structures
-	MaxDenomUnits          = 50  // Maximum denom units per path
-	MaxMerkleChallenges    = 20  // Maximum merkle challenges per approval
-	MaxCoinTransfers       = 50  // Maximum coin transfers per approval
-	MaxDynamicStoreChallenges = 20 // Maximum dynamic store challenges
-	MaxETHSignatureChallenges = 20 // Maximum ETH signature challenges
-	MaxVotingChallenges    = 20  // Maximum voting challenges
-	MaxEVMQueryChallenges  = 10  // Maximum EVM query challenges
-	MaxMustOwnTokens       = 50  // Maximum must own token rules
-	MaxAddressListEntries  = 1000 // Maximum addresses per address list
-	MaxMetadataLength      = 10000 // Maximum length for metadata strings (URI, customData)
+	MaxDenomUnits             = 50    // Maximum denom units per path
+	MaxMerkleChallenges       = 20    // Maximum merkle challenges per approval
+	MaxCoinTransfers          = 50    // Maximum coin transfers per approval
+	MaxDynamicStoreChallenges = 20    // Maximum dynamic store challenges
+	MaxETHSignatureChallenges = 20    // Maximum ETH signature challenges
+	MaxVotingChallenges       = 20    // Maximum voting challenges
+	MaxEVMQueryChallenges     = 10    // Maximum EVM query challenges
+	MaxMustOwnTokens          = 50    // Maximum must own token rules
+	MaxAddressListEntries     = 1000  // Maximum addresses per address list
+	MaxMetadataLength         = 10000 // Maximum length for metadata strings (URI, customData)
 )
 
 // MaxUint256 is the maximum value for Solidity uint256 (2^256 - 1)
@@ -149,18 +149,10 @@ const (
 // represented in Solidity and must be rejected to prevent silent truncation.
 var MaxUint256 = func() *big.Int {
 	max := new(big.Int)
-	max.Lsh(big.NewInt(1), 256)        // 2^256
-	max.Sub(max, big.NewInt(1))        // 2^256 - 1
+	max.Lsh(big.NewInt(1), 256) // 2^256
+	max.Sub(max, big.NewInt(1)) // 2^256 - 1
 	return max
 }()
-
-// ValidateDenomUnitsSize validates that denomUnits array size is within limits
-func ValidateDenomUnitsSize(size int) error {
-	if size > MaxDenomUnits {
-		return ErrInvalidInput(fmt.Sprintf("denomUnits size (%d) exceeds maximum allowed size (%d)", size, MaxDenomUnits))
-	}
-	return nil
-}
 
 // ValidateMerkleChallengesSize validates that merkle challenges array size is within limits
 func ValidateMerkleChallengesSize(size int) error {
@@ -185,55 +177,3 @@ func ValidateMetadataLength(s string, fieldName string) error {
 	}
 	return nil
 }
-
-// ValidateTransferInputs performs comprehensive security validation for transfer inputs
-func ValidateTransferInputs(
-	toAddresses []common.Address,
-	tokenIdsRanges []struct {
-		Start *big.Int `json:"start"`
-		End   *big.Int `json:"end"`
-	},
-	ownershipTimesRanges []struct {
-		Start *big.Int `json:"start"`
-		End   *big.Int `json:"end"`
-	},
-) error {
-	if err := ValidateArraySize(len(toAddresses), MaxRecipients, "toAddresses"); err != nil {
-		return err
-	}
-	if err := ValidateArraySize(len(tokenIdsRanges), MaxTokenIdRanges, "tokenIds"); err != nil {
-		return err
-	}
-	if err := ValidateArraySize(len(ownershipTimesRanges), MaxOwnershipTimeRanges, "ownershipTimes"); err != nil {
-		return err
-	}
-	return nil
-}
-
-// ValidateApprovalInputs performs comprehensive security validation for approval inputs
-func ValidateApprovalInputs(
-	transferTimes []struct {
-		Start *big.Int `json:"start"`
-		End   *big.Int `json:"end"`
-	},
-	tokenIds []struct {
-		Start *big.Int `json:"start"`
-		End   *big.Int `json:"end"`
-	},
-	ownershipTimes []struct {
-		Start *big.Int `json:"start"`
-		End   *big.Int `json:"end"`
-	},
-) error {
-	if err := ValidateArraySize(len(transferTimes), MaxApprovalRanges, "transferTimes"); err != nil {
-		return err
-	}
-	if err := ValidateArraySize(len(tokenIds), MaxTokenIdRanges, "tokenIds"); err != nil {
-		return err
-	}
-	if err := ValidateArraySize(len(ownershipTimes), MaxOwnershipTimeRanges, "ownershipTimes"); err != nil {
-		return err
-	}
-	return nil
-}
-
