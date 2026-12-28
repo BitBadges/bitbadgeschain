@@ -399,7 +399,6 @@ func (suite *EVMKeeperIntegrationTestSuite) TestEVMKeeper_TransferTokens_Through
 
 ## Resources
 
-- [Full Test Expansion Plan](TEST_EXPANSION_PLAN.md) - Detailed implementation plan
 - [Cosmos EVM Documentation](https://docs.cosmos.network/evm/v0.5.0/documentation/overview)
 - [Ethereum Go Client](https://geth.ethereum.org/docs/)
 

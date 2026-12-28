@@ -5,10 +5,6 @@ import (
 	"math/big"
 
 	"github.com/ethereum/go-ethereum/common"
-
-	sdkmath "cosmossdk.io/math"
-
-	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
 // ValidateAddress validates that an address is not zero
@@ -30,30 +26,6 @@ func ValidateAddresses(addrs []common.Address, fieldName string) error {
 	for i, addr := range addrs {
 		if addr == (common.Address{}) {
 			return ErrInvalidInput(fmt.Sprintf("%s[%d] cannot be zero address", fieldName, i))
-		}
-	}
-	return nil
-}
-
-// ValidateUintRange validates that a UintRange is valid (start <= end)
-func ValidateUintRange(r *tokenizationtypes.UintRange, fieldName string) error {
-	if r == nil {
-		return ErrInvalidInput(fmt.Sprintf("%s cannot be nil", fieldName))
-	}
-	if r.Start.GT(r.End) {
-		return ErrInvalidInput(fmt.Sprintf("%s: start (%s) cannot be greater than end (%s)", fieldName, r.Start.String(), r.End.String()))
-	}
-	return nil
-}
-
-// ValidateUintRanges validates that all UintRanges in a slice are valid
-func ValidateUintRanges(ranges []*tokenizationtypes.UintRange, fieldName string) error {
-	if len(ranges) == 0 {
-		return ErrInvalidInput(fmt.Sprintf("%s cannot be empty", fieldName))
-	}
-	for i, r := range ranges {
-		if err := ValidateUintRange(r, fmt.Sprintf("%s[%d]", fieldName, i)); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -147,26 +119,6 @@ func ValidateNonOverlappingRanges(ranges []struct {
 	return nil
 }
 
-// ValidateRangesWithOverlapCheck validates ranges and optionally checks for overlaps
-func ValidateRangesWithOverlapCheck(ranges []struct {
-	Start *big.Int `json:"start"`
-	End   *big.Int `json:"end"`
-}, fieldName string, allowOverlap bool) error {
-	// First validate the basic range constraints
-	if err := ValidateBigIntRanges(ranges, fieldName); err != nil {
-		return err
-	}
-
-	// Check for overlaps if not allowed
-	if !allowOverlap {
-		if err := ValidateNonOverlappingRanges(ranges, fieldName); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
 // ValidateCollectionId validates that a collection ID is valid:
 // - Non-nil
 // - Non-negative
@@ -192,67 +144,4 @@ func ValidateString(s, fieldName string) error {
 		return ErrInvalidInput(fmt.Sprintf("%s cannot be empty", fieldName))
 	}
 	return nil
-}
-
-// ValidateStringOptional validates that a string is either empty or non-empty (no validation if empty)
-func ValidateStringOptional(s, fieldName string) error {
-	// Optional strings are allowed to be empty
-	return nil
-}
-
-// ConvertAndValidateBigIntRanges converts big.Int ranges to UintRange and validates them.
-// Validates that all values are within uint256 bounds before conversion to ensure EVM compatibility.
-// Requires non-empty array - use ConvertAndValidateBigIntRangesAllowEmpty for optional arrays.
-func ConvertAndValidateBigIntRanges(ranges []struct {
-	Start *big.Int `json:"start"`
-	End   *big.Int `json:"end"`
-}, fieldName string,
-) ([]*tokenizationtypes.UintRange, error) {
-	// ValidateBigIntRanges calls ValidateBigIntRange which includes CheckOverflow
-	if err := ValidateBigIntRanges(ranges, fieldName); err != nil {
-		return nil, err
-	}
-
-	// Safe to convert - overflow has been checked
-	uintRanges := make([]*tokenizationtypes.UintRange, len(ranges))
-	for i, r := range ranges {
-		uintRanges[i] = &tokenizationtypes.UintRange{
-			Start: sdkmath.NewUintFromBigInt(r.Start),
-			End:   sdkmath.NewUintFromBigInt(r.End),
-		}
-		// Validate the converted range (start <= end check on sdkmath.Uint)
-		if err := ValidateUintRange(uintRanges[i], fmt.Sprintf("%s[%d]", fieldName, i)); err != nil {
-			return nil, err
-		}
-	}
-
-	return uintRanges, nil
-}
-
-// ConvertAndValidateBigIntRangesAllowEmpty converts big.Int ranges to UintRange and validates them.
-// Validates that all values are within uint256 bounds before conversion to ensure EVM compatibility.
-// Allows empty arrays (returns empty slice), validates individual entries if present.
-func ConvertAndValidateBigIntRangesAllowEmpty(ranges []struct {
-	Start *big.Int `json:"start"`
-	End   *big.Int `json:"end"`
-}, fieldName string,
-) ([]*tokenizationtypes.UintRange, error) {
-	if len(ranges) == 0 {
-		return []*tokenizationtypes.UintRange{}, nil
-	}
-
-	uintRanges := make([]*tokenizationtypes.UintRange, len(ranges))
-	for i, r := range ranges {
-		// ValidateBigIntRange includes CheckOverflow for uint256 bounds
-		if err := ValidateBigIntRange(r.Start, r.End, fmt.Sprintf("%s[%d]", fieldName, i)); err != nil {
-			return nil, err
-		}
-		// Safe to convert - overflow has been checked
-		uintRanges[i] = &tokenizationtypes.UintRange{
-			Start: sdkmath.NewUintFromBigInt(r.Start),
-			End:   sdkmath.NewUintFromBigInt(r.End),
-		}
-	}
-
-	return uintRanges, nil
 }

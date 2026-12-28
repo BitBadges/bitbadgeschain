@@ -110,36 +110,6 @@ func sanitizeErrorDetails(details string) string {
 	return sanitized
 }
 
-// contains checks if a string contains a substring
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && findSubstring(s, substr) >= 0
-}
-
-// findSubstring returns the index of the first occurrence of substr in s, or -1 if not found
-func findSubstring(s, substr string) int {
-	if len(substr) == 0 {
-		return 0
-	}
-	if len(s) < len(substr) {
-		return -1
-	}
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return i
-		}
-	}
-	return -1
-}
-
-// replaceFirst replaces the first occurrence of old with new in s
-func replaceFirst(s, old, new string) string {
-	idx := findSubstring(s, old)
-	if idx == -1 {
-		return s
-	}
-	return s[:idx] + new + s[idx+len(old):]
-}
-
 // MapCosmosErrorToPrecompileError maps Cosmos SDK errors to appropriate precompile error codes
 // Returns the mapped error code and a boolean indicating if a mapping was found
 func MapCosmosErrorToPrecompileError(err error) (ErrorCode, bool) {
@@ -205,59 +175,6 @@ func MapCosmosErrorToPrecompileError(err error) (ErrorCode, bool) {
 	return 0, false
 }
 
-// FieldPathBuilder helps build field paths for nested structures
-// Example: Field("defaultBalances").Field("balances").Index(0).Field("amount") -> "defaultBalances.balances[0].amount"
-type FieldPathBuilder struct {
-	path []string
-}
-
-// NewFieldPathBuilder creates a new FieldPathBuilder
-func NewFieldPathBuilder() *FieldPathBuilder {
-	return &FieldPathBuilder{path: make([]string, 0)}
-}
-
-// Field adds a field name to the path
-func (b *FieldPathBuilder) Field(name string) *FieldPathBuilder {
-	b.path = append(b.path, name)
-	return b
-}
-
-// Index adds an array index to the path
-func (b *FieldPathBuilder) Index(i int) *FieldPathBuilder {
-	b.path = append(b.path, fmt.Sprintf("[%d]", i))
-	return b
-}
-
-// Key adds a map key to the path
-func (b *FieldPathBuilder) Key(key string) *FieldPathBuilder {
-	b.path = append(b.path, fmt.Sprintf("[%q]", key))
-	return b
-}
-
-// String returns the complete field path as a string
-func (b *FieldPathBuilder) String() string {
-	if len(b.path) == 0 {
-		return ""
-	}
-	result := b.path[0]
-	for i := 1; i < len(b.path); i++ {
-		// If the current segment starts with '[', it's an index/key, so don't add a dot
-		if len(b.path[i]) > 0 && b.path[i][0] == '[' {
-			result += b.path[i]
-		} else {
-			result += "." + b.path[i]
-		}
-	}
-	return result
-}
-
-// Clone creates a copy of the FieldPathBuilder
-func (b *FieldPathBuilder) Clone() *FieldPathBuilder {
-	newPath := make([]string, len(b.path))
-	copy(newPath, b.path)
-	return &FieldPathBuilder{path: newPath}
-}
-
 // WrapError wraps a standard error into a PrecompileError with appropriate code
 // It first attempts to map Cosmos SDK errors to specific error codes
 // If no mapping is found, it uses the provided default code
@@ -304,18 +221,6 @@ func ErrCollectionNotFound(collectionId string) *PrecompileError {
 	return NewPrecompileError(ErrorCodeCollectionNotFound, "collection not found", fmt.Sprintf("collectionId: %s", collectionId))
 }
 
-func ErrBalanceNotFound(details string) *PrecompileError {
-	return NewPrecompileError(ErrorCodeBalanceNotFound, "balance not found", details)
-}
-
-func ErrTransferFailed(details string) *PrecompileError {
-	return NewPrecompileError(ErrorCodeTransferFailed, "transfer failed", details)
-}
-
-func ErrApprovalFailed(details string) *PrecompileError {
-	return NewPrecompileError(ErrorCodeApprovalFailed, "approval operation failed", details)
-}
-
 func ErrQueryFailed(details string) *PrecompileError {
 	return NewPrecompileError(ErrorCodeQueryFailed, "query failed", details)
 }
@@ -326,41 +231,4 @@ func ErrInternalError(details string) *PrecompileError {
 
 func ErrUnauthorized(details string) *PrecompileError {
 	return NewPrecompileError(ErrorCodeUnauthorized, "unauthorized operation", details)
-}
-
-func ErrCollectionArchived(collectionId string) *PrecompileError {
-	return NewPrecompileError(ErrorCodeCollectionArchived, "collection is archived (read-only)", fmt.Sprintf("collectionId: %s", collectionId))
-}
-
-// Enhanced error helpers with field path support
-
-// ErrInvalidField creates an error with field path
-func ErrInvalidField(fieldPath string, reason string, expected string) *PrecompileError {
-	details := fmt.Sprintf("field '%s': %s", fieldPath, reason)
-	if expected != "" {
-		details += fmt.Sprintf(" (expected: %s)", expected)
-	}
-	return NewPrecompileError(ErrorCodeInvalidInput, "invalid input parameters", details)
-}
-
-// ErrInvalidFieldValue creates an error for invalid field values
-func ErrInvalidFieldValue(fieldPath string, value interface{}, reason string) *PrecompileError {
-	details := fmt.Sprintf("field '%s': invalid value '%v' - %s", fieldPath, value, reason)
-	return NewPrecompileError(ErrorCodeInvalidInput, "invalid input parameters", details)
-}
-
-// ErrMissingRequiredField creates an error for missing required fields
-func ErrMissingRequiredField(fieldPath string) *PrecompileError {
-	details := fmt.Sprintf("field '%s': required field is missing or empty", fieldPath)
-	return NewPrecompileError(ErrorCodeInvalidInput, "invalid input parameters", details)
-}
-
-// ErrFieldTypeMismatch creates an error for type mismatches
-func ErrFieldTypeMismatch(fieldPath string, got interface{}, expected string) *PrecompileError {
-	gotType := "unknown"
-	if got != nil {
-		gotType = fmt.Sprintf("%T", got)
-	}
-	details := fmt.Sprintf("field '%s': type mismatch - got %s, expected %s", fieldPath, gotType, expected)
-	return NewPrecompileError(ErrorCodeInvalidInput, "invalid input parameters", details)
 }

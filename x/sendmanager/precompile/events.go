@@ -4,29 +4,7 @@ import (
 	"fmt"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
-
-	"github.com/ethereum/go-ethereum/common"
 )
-
-// EmitSendEvent emits an event for a send operation via precompile
-func EmitSendEvent(
-	ctx sdk.Context,
-	from common.Address,
-	toAddress string,
-	amount sdk.Coins,
-) {
-	fromStr := sdk.AccAddress(from.Bytes()).String()
-
-	ctx.EventManager().EmitEvent(
-		sdk.NewEvent(
-			"precompile_send",
-			sdk.NewAttribute(sdk.AttributeKeyModule, "evm_precompile"),
-			sdk.NewAttribute("from", fromStr),
-			sdk.NewAttribute("to_address", toAddress),
-			sdk.NewAttribute("amount", amount.String()),
-		),
-	)
-}
 
 // LogPrecompileUsage logs precompile method usage for monitoring
 func LogPrecompileUsage(ctx sdk.Context, methodName string, success bool, gasUsed uint64, err error) {
