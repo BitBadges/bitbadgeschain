@@ -16,10 +16,15 @@ import (
 	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 )
 
-// swapExactAmountIn is an internal method for swapping an exact amount of tokens
+// SwapExactAmountIn is an internal method for swapping an exact amount of tokens
 // as input to a pool, using the provided spreadFactor. This is intended to allow
 // different spread factors as determined by multi-hops, or when recovering from
 // chain liveness failures.
+//
+// When affiliates are specified, affiliate fees are computed as a basis-points
+// share of tokenOutMinAmount (the caller-specified minimum output floor) rather
+// than the realized swap output, and deducted before enforcing that the net
+// output received by the sender is at least tokenOutMinAmount.
 // TODO: investigate if spreadFactor can be unexported
 // https://github.com/osmosis-labs/osmosis/issues/3130
 func (k Keeper) SwapExactAmountIn(
@@ -128,6 +133,10 @@ func (k Keeper) SwapExactAmountOut(
 ) (tokenInAmount osmomath.Int, err error) {
 	if tokenInDenom == tokenOut.Denom {
 		return osmomath.Int{}, errors.New("cannot trade same denomination in and out")
+	}
+	poolSpreadFactor := pool.GetSpreadFactor(ctx)
+	if spreadFactor.LT(poolSpreadFactor.QuoInt64(2)) {
+		return osmomath.Int{}, customhookstypes.Err(&ctx, "given spread factor (%s) must be greater than or equal to half of the pool's spread factor (%s)", spreadFactor, poolSpreadFactor)
 	}
 	defer func() {
 		if r := recover(); r != nil {

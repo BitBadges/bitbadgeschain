@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"fmt"
+	"strings"
 
 	errorsmod "cosmossdk.io/errors"
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
@@ -54,6 +55,23 @@ func (k Keeper) HasPoolForDenom(ctx sdk.Context, denom string) (bool, error) {
 		}
 		for _, asset := range pool.GetTotalPoolLiquidity(ctx) {
 			if asset.Denom == denom {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (k Keeper) HasPoolForDenomPrefix(ctx sdk.Context, denomPrefix string) (bool, error) {
+	iterator := k.iterator(ctx, types.KeyPrefixPools)
+	defer iterator.Close()
+	for ; iterator.Valid(); iterator.Next() {
+		pool, err := k.UnmarshalPool(iterator.Value())
+		if err != nil {
+			return false, err
+		}
+		for _, asset := range pool.GetTotalPoolLiquidity(ctx) {
+			if strings.HasPrefix(asset.Denom, denomPrefix) {
 				return true, nil
 			}
 		}

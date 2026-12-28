@@ -244,12 +244,18 @@ func TestApprovalValidationChecksWithoutMutation(t *testing.T) {
 		require.Error(t, types.ValidateCollectionApprovals(sdk.Context{}, approvals, false))
 	}
 
-	// Approvals with EvmQueryChallenges or VotingChallenges are not auto-scannable
+	// Approvals with EvmQueryChallenges, VotingChallenges, AllowSpecialWrapping, or AllowBackedMinting are not auto-scannable
 	require.False(t, types.CollectionApprovalIsAutoScannable(&types.ApprovalCriteria{
 		EvmQueryChallenges: []*types.EVMQueryChallenge{{ContractAddress: "0x1111111111111111111111111111111111111111"}},
 	}))
 	require.False(t, types.CollectionApprovalIsAutoScannable(&types.ApprovalCriteria{
 		VotingChallenges: []*types.VotingChallenge{{ProposalId: "p1"}},
+	}))
+	require.False(t, types.CollectionApprovalIsAutoScannable(&types.ApprovalCriteria{
+		AllowSpecialWrapping: true,
+	}))
+	require.False(t, types.CollectionApprovalIsAutoScannable(&types.ApprovalCriteria{
+		AllowBackedMinting: true,
 	}))
 
 	// MerkleChallenges rejects nil element or empty root
