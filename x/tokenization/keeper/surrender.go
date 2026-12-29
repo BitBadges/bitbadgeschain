@@ -11,6 +11,16 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
+// safeBlockTimeMs returns ctx.BlockTime().UnixMilli() as a uint64, clamping negative timestamps to 0
+// to prevent uint64 wraparound to MaxUint64 on malformed or genesis-zero block times.
+func safeBlockTimeMs(ctx sdk.Context) sdkmath.Uint {
+	ms := ctx.BlockTime().UnixMilli()
+	if ms < 0 {
+		return sdkmath.ZeroUint()
+	}
+	return sdkmath.NewUint(uint64(ms))
+}
+
 // resolveSurrenderParty returns the address whose tokens are surrendered.
 // "" or "initiator" -> initiatedBy (self-authorized); "recipient" -> toAddress.
 func resolveSurrenderParty(fromParty string, initiatedBy string, toAddress string) (string, error) {
@@ -59,7 +69,7 @@ func (k Keeper) precalculateBalancesFromSurrender(
 		return nil, err
 	}
 
-	now := sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli()))
+	now := safeBlockTimeMs(ctx)
 	futureWindow := []*types.UintRange{{Start: now, End: sdkmath.NewUint(math.MaxUint64)}}
 	remaining, err := types.GetBalancesForIds(ctx, req.TokenIds, futureWindow, fromStore.Balances)
 	if err != nil {
@@ -78,14 +88,25 @@ func (k Keeper) precalculateBalancesFromSurrender(
 	}
 
 	var rawRanges []*types.UintRange
+	hasPartialRemainder := false
 	for _, bal := range remaining {
-		if bal != nil && bal.Amount.GTE(minAmt) {
+		if bal == nil {
+			continue
+		}
+		if bal.Amount.GTE(minAmt) {
 			rawRanges = append(rawRanges, bal.OwnershipTimes...)
+		} else if bal.Amount.GT(sdkmath.ZeroUint()) {
+			hasPartialRemainder = true
 		}
 	}
 	mergedRanges := types.MergeUintRanges(rawRanges)
 	if len(mergedRanges) == 0 {
 		return nil, sdkerrors.Wrapf(ErrDisallowedTransfer, "no active remaining balance available to surrender for approval %s", approval.ApprovalId)
+	}
+	if req.MustExhaustFutureOwnership && hasPartialRemainder {
+		return nil, sdkerrors.Wrapf(types.ErrSurrenderNotExhausted,
+			"sender holds heterogeneous future balances below surrender amount %s on approval %s; cannot exhaust future ownership uniformly",
+			minAmt.String(), approval.ApprovalId)
 	}
 
 	// Enforce optional CAS guard: expectedMaxEndTime
@@ -125,7 +146,7 @@ func (k Keeper) executeRequiredTokenSurrenders(
 		return "", nil
 	}
 
-	now := sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli()))
+	now := safeBlockTimeMs(ctx)
 	fullRange := []*types.UintRange{{Start: sdkmath.OneUint(), End: sdkmath.NewUint(math.MaxUint64)}}
 	futureRange := []*types.UintRange{{Start: now, End: sdkmath.NewUint(math.MaxUint64)}}
 

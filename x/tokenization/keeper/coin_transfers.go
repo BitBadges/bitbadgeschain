@@ -406,11 +406,28 @@ func prorateAndScaleCoinTransfers(
 
 // checkMaxCoinPayment enforces PrecalculationOptions.MaxCoinPayment slippage caps per denom
 // against the computed initiator-paid coinTransfers.
+// Any initiator-paid denom omitted from maxCoinPayment is treated as a 0-cap and rejected
+// with ErrSlippageExceeded (preventing unexpected multi-denom fee/charge bypasses).
 func checkMaxCoinPayment(coinTransfers []*types.CoinTransfer, maxCoinPayment []*sdk.Coin) error {
 	if len(maxCoinPayment) == 0 || len(coinTransfers) == 0 {
 		return nil
 	}
+	caps := make(map[string]*big.Int, len(maxCoinPayment))
+	for _, capCoin := range maxCoinPayment {
+		if capCoin == nil || capCoin.Amount.IsNil() || capCoin.Denom == "" {
+			return sdkerrors.Wrap(types.ErrInvalidRequest, "maxCoinPayment entry must specify valid denom and non-nil amount")
+		}
+		if capCoin.Amount.IsNegative() {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "maxCoinPayment amount for %s cannot be negative", capCoin.Denom)
+		}
+		if _, dup := caps[capCoin.Denom]; dup {
+			return sdkerrors.Wrapf(types.ErrInvalidRequest, "duplicate denom %s in maxCoinPayment", capCoin.Denom)
+		}
+		caps[capCoin.Denom] = capCoin.Amount.BigInt()
+	}
+
 	totals := make(map[string]*big.Int)
+	denomOrder := make([]string, 0, len(coinTransfers))
 	for _, ct := range coinTransfers {
 		if ct == nil || ct.OverrideFromWithApproverAddress {
 			continue
@@ -421,20 +438,26 @@ func checkMaxCoinPayment(coinTransfers []*types.CoinTransfer, maxCoinPayment []*
 			}
 			if totals[c.Denom] == nil {
 				totals[c.Denom] = new(big.Int)
+				denomOrder = append(denomOrder, c.Denom)
 			}
 			totals[c.Denom].Add(totals[c.Denom], c.Amount.BigInt())
 		}
 	}
-	for _, capCoin := range maxCoinPayment {
-		if capCoin == nil || capCoin.Amount.IsNil() {
+	for _, denom := range denomOrder {
+		spent := totals[denom]
+		if spent == nil || spent.Sign() <= 0 {
 			continue
 		}
-		if spent, ok := totals[capCoin.Denom]; ok {
-			if spent.Cmp(capCoin.Amount.BigInt()) > 0 {
-				return sdkerrors.Wrapf(types.ErrSlippageExceeded,
-					"computed payment %s%s exceeds maxCoinPayment cap %s%s",
-					spent.String(), capCoin.Denom, capCoin.Amount.String(), capCoin.Denom)
-			}
+		capAmt, allowed := caps[denom]
+		if !allowed {
+			return sdkerrors.Wrapf(types.ErrSlippageExceeded,
+				"computed payment %s%s uses denom %s not authorized in maxCoinPayment",
+				spent.String(), denom, denom)
+		}
+		if spent.Cmp(capAmt) > 0 {
+			return sdkerrors.Wrapf(types.ErrSlippageExceeded,
+				"computed payment %s%s exceeds maxCoinPayment cap %s%s",
+				spent.String(), denom, capAmt.String(), denom)
 		}
 	}
 	return nil

@@ -84,15 +84,20 @@ func (k msgServer) GrantCoinPullAllowance(goCtx context.Context, msg *types.MsgG
 	validUntil := uintOrZero(msg.ValidUntilMs)
 	maxExecutorFee := uintOrZero(msg.MaxExecutorFee)
 
-	// Fast-fail if maxAmountPerPeriod cannot even cover unitPrice * quantity
+	// Fast-fail if maxAmountPerPeriod cannot even cover unitPrice * quantity + 1x protocol fee (0.1%)
 	unitTotalBig := new(big.Int).Mul(terms.TotalPricePerUnit.BigInt(), quantity.BigInt())
 	if unitTotalBig.BitLen() > sdkmath.MaxBitLen {
 		return nil, sdkerrors.Wrap(types.ErrOverflow, "pull allowance unitTotal exceeds 256-bit max")
 	}
-	if msg.MaxAmountPerPeriod.BigInt().Cmp(unitTotalBig) < 0 {
+	minProtocolFeeBig := new(big.Int).Quo(unitTotalBig, big.NewInt(ProtocolFeeDenominator))
+	minRequiredCapBig := new(big.Int).Add(unitTotalBig, minProtocolFeeBig)
+	if minRequiredCapBig.BitLen() > sdkmath.MaxBitLen {
+		return nil, sdkerrors.Wrap(types.ErrOverflow, "pull allowance minimum cap exceeds 256-bit max")
+	}
+	if msg.MaxAmountPerPeriod.BigInt().Cmp(minRequiredCapBig) < 0 {
 		return nil, sdkerrors.Wrapf(types.ErrInvalidRequest,
-			"maxAmountPerPeriod %s is below required base pull amount %s",
-			msg.MaxAmountPerPeriod.String(), unitTotalBig.String())
+			"maxAmountPerPeriod %s is below required base pull + 0.1%% protocol fee (%s + %s = %s)",
+			msg.MaxAmountPerPeriod.String(), unitTotalBig.String(), minProtocolFeeBig.String(), minRequiredCapBig.String())
 	}
 
 	allowance := &types.CoinPullAllowance{
@@ -185,7 +190,7 @@ func (k msgServer) ExecuteCoinPullAllowance(goCtx context.Context, msg *types.Ms
 		return nil, sdkerrors.Wrap(types.ErrPullAllowanceRevoked, "allowance has been revoked")
 	}
 
-	now := sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli()))
+	now := safeBlockTimeMs(ctx)
 	if !allowance.ValidUntilMs.IsNil() && !allowance.ValidUntilMs.IsZero() && now.GT(allowance.ValidUntilMs) {
 		return nil, sdkerrors.Wrapf(types.ErrPullAllowanceExpired, "current time %s exceeds validUntilMs %s", now.String(), allowance.ValidUntilMs.String())
 	}
@@ -299,18 +304,19 @@ func (k msgServer) ExecuteCoinPullAllowance(goCtx context.Context, msg *types.Ms
 	}
 	mintEnd := sdkmath.NewUintFromBigInt(mintEndBig)
 
-	// Double-charge protection: reject if beneficiary already owns target token(s) at mintStart
+	// Double-charge protection: reject if beneficiary already owns ANY active balance of target
+	// token(s) overlapping the minted period [mintStart, mintEnd] (not just mintStart alone).
 	targetTokenIds := inc.StartBalances[0].TokenIds
 	beneficiaryStore, _, err := k.GetBalanceOrApplyDefault(ctx, collection, allowance.Beneficiary)
 	if err != nil {
 		return nil, err
 	}
-	existingAtStart, err := types.GetBalancesForIds(ctx, targetTokenIds, []*types.UintRange{{Start: mintStart, End: mintStart}}, beneficiaryStore.Balances)
+	existingOverlap, err := types.GetBalancesForIds(ctx, targetTokenIds, []*types.UintRange{{Start: mintStart, End: mintEnd}}, beneficiaryStore.Balances)
 	if err != nil {
 		return nil, err
 	}
-	if len(types.FilterZeroBalances(existingAtStart)) > 0 {
-		return nil, sdkerrors.Wrapf(ErrDisallowedTransfer, "beneficiary %s already owns active balance covering period start %s", allowance.Beneficiary, mintStart.String())
+	if len(types.FilterZeroBalances(existingOverlap)) > 0 {
+		return nil, sdkerrors.Wrapf(ErrDisallowedTransfer, "beneficiary %s already owns active balance overlapping period [%s, %s]", allowance.Beneficiary, mintStart.String(), mintEnd.String())
 	}
 
 	// Enforce allowed denoms from params
