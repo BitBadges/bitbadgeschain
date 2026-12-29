@@ -86,7 +86,136 @@ func searchUintRangesForUintSlow(id sdkmath.Uint, uintRanges []*UintRange) (bool
 	return false, nil
 }
 
+type uintSpan struct {
+	start sdkmath.Uint
+	end   sdkmath.Uint
+}
+
+func cmpUintSpanByStart(a, b uintSpan) int {
+	if a.start.LT(b.start) {
+		return -1
+	}
+	if a.start.GT(b.start) {
+		return 1
+	}
+	return 0
+}
+
+func checkValidAndSortedByStart(ranges []*UintRange) (valid bool, sorted bool) {
+	sorted = true
+	for i, r := range ranges {
+		if r == nil || r.Start.IsNil() || r.End.IsNil() || r.Start.GT(r.End) {
+			return false, false
+		}
+		if i > 0 && sorted && r.Start.LT(ranges[i-1].Start) {
+			sorted = false
+		}
+	}
+	return true, sorted
+}
+
+func isStrictlySortedDisjoint(ranges []*UintRange) bool {
+	for i, r := range ranges {
+		if r == nil || r.Start.IsNil() || r.End.IsNil() || r.Start.GT(r.End) {
+			return false
+		}
+		if i > 0 && !ranges[i-1].End.LT(r.Start) {
+			return false
+		}
+	}
+	return true
+}
+
 func InvertUintRanges(uintRanges []*UintRange, minId sdkmath.Uint, maxId sdkmath.Uint) []*UintRange {
+	if len(uintRanges) == 0 {
+		return []*UintRange{CreateUintRange(minId, maxId)}
+	}
+	if minId.IsNil() || maxId.IsNil() || minId.GT(maxId) {
+		return invertUintRangesSlow(uintRanges, minId, maxId)
+	}
+
+	valid, sorted := checkValidAndSortedByStart(uintRanges)
+	if !valid {
+		return invertUintRangesSlow(uintRanges, minId, maxId)
+	}
+
+	if sorted {
+		// O(n) zero-intermediate-buffer linear sweep for inputs already sorted by Start.
+		result := make([]*UintRange, 0, len(uintRanges)+1)
+		cursor := minId
+		for _, r := range uintRanges {
+			if r.End.LT(minId) {
+				continue
+			}
+			if r.Start.GT(maxId) {
+				break
+			}
+			s := r.Start
+			if s.LT(minId) {
+				s = minId
+			}
+			e := r.End
+			if e.GT(maxId) {
+				e = maxId
+			}
+			if s.GT(cursor) {
+				// Underflow impossible: s > cursor >= minId >= 0.
+				result = append(result, CreateUintRange(cursor, s.SubUint64(1)))
+			}
+			if e.GTE(cursor) {
+				if e.Equal(maxId) {
+					// Avoids overflow when maxId == MaxUint256.
+					return result
+				}
+				cursor = e.AddUint64(1)
+			}
+		}
+		result = append(result, CreateUintRange(cursor, maxId))
+		return result
+	}
+
+	// Unsorted valid inputs: collect clamped overlapping spans, sort O(n log n), sweep O(n).
+	spans := make([]uintSpan, 0, len(uintRanges))
+	for _, r := range uintRanges {
+		if r.End.LT(minId) || r.Start.GT(maxId) {
+			continue
+		}
+		s := r.Start
+		if s.LT(minId) {
+			s = minId
+		}
+		e := r.End
+		if e.GT(maxId) {
+			e = maxId
+		}
+		spans = append(spans, uintSpan{start: s, end: e})
+	}
+	if len(spans) == 0 {
+		return []*UintRange{CreateUintRange(minId, maxId)}
+	}
+
+	slices.SortFunc(spans, cmpUintSpanByStart)
+
+	result := make([]*UintRange, 0, len(spans)+1)
+	cursor := minId
+	for _, sp := range spans {
+		if sp.start.GT(cursor) {
+			// Underflow impossible: sp.start > cursor >= minId >= 0.
+			result = append(result, CreateUintRange(cursor, sp.start.SubUint64(1)))
+		}
+		if sp.end.GTE(cursor) {
+			if sp.end.Equal(maxId) {
+				// Avoids overflow when maxId == MaxUint256.
+				return result
+			}
+			cursor = sp.end.AddUint64(1)
+		}
+	}
+	result = append(result, CreateUintRange(cursor, maxId))
+	return result
+}
+
+func invertUintRangesSlow(uintRanges []*UintRange, minId sdkmath.Uint, maxId sdkmath.Uint) []*UintRange {
 	ranges := []*UintRange{}
 	ranges = append(ranges, CreateUintRange(minId, maxId))
 
@@ -169,7 +298,70 @@ func RemoveUintRangesFromUintRanges(idsToRemove []*UintRange, rangeToRemoveFrom 
 	if len(idsToRemove) == 0 {
 		return rangeToRemoveFrom, []*UintRange{}
 	}
+	if len(rangeToRemoveFrom) == 0 {
+		return []*UintRange{}, []*UintRange{}
+	}
 
+	// Fast O(k + m) two-pointer sweep when both slices are valid, strictly sorted,
+	// and non-overlapping (adjacent ranges allowed). Emits both remaining and
+	// removedRanges in the exact same order as the reference nested loop, without
+	// mutating inputs or aliasing caller pointers. Falls back on unsorted,
+	// overlapping, inverted, or nil inputs to preserve 100% edge-case parity.
+	if !isStrictlySortedDisjoint(idsToRemove) || !isStrictlySortedDisjoint(rangeToRemoveFrom) {
+		return removeUintRangesFromUintRangesSlow(idsToRemove, rangeToRemoveFrom)
+	}
+
+	remaining := make([]*UintRange, 0, len(rangeToRemoveFrom))
+	removed := make([]*UintRange, 0)
+	i := 0
+	for _, a := range rangeToRemoveFrom {
+		curStart := a.Start
+		curEnd := a.End
+		hasCur := true
+
+		for i < len(idsToRemove) && idsToRemove[i].End.LT(curStart) {
+			i++
+		}
+
+		for i < len(idsToRemove) && !idsToRemove[i].Start.GT(curEnd) {
+			r := idsToRemove[i]
+			if r.Start.GT(curStart) {
+				// Underflow impossible: r.Start > curStart >= 0.
+				remaining = append(remaining, CreateUintRange(curStart, r.Start.SubUint64(1)))
+			}
+
+			remStart := curStart
+			if r.Start.GT(remStart) {
+				remStart = r.Start
+			}
+			remEnd := curEnd
+			if r.End.LT(remEnd) {
+				remEnd = r.End
+			}
+			removed = append(removed, CreateUintRange(remStart, remEnd))
+
+			if r.End.LT(curEnd) {
+				// Overflow impossible: r.End < curEnd <= MaxUint256.
+				curStart = r.End.AddUint64(1)
+				i++
+			} else {
+				hasCur = false
+				if r.End.Equal(curEnd) {
+					i++
+				}
+				break
+			}
+		}
+
+		if hasCur {
+			remaining = append(remaining, CreateUintRange(curStart, curEnd))
+		}
+	}
+
+	return remaining, removed
+}
+
+func removeUintRangesFromUintRangesSlow(idsToRemove []*UintRange, rangeToRemoveFrom []*UintRange) ([]*UintRange, []*UintRange) {
 	removedRanges := []*UintRange{}
 	for _, handledValue := range idsToRemove {
 		newRanges := []*UintRange{}
@@ -185,10 +377,69 @@ func RemoveUintRangesFromUintRanges(idsToRemove []*UintRange, rangeToRemoveFrom 
 }
 
 func AssertRangesDoNotOverlapAtAll(rangeToCheck []*UintRange, overlappingRange []*UintRange) error {
-	// Check that for old times, there is 100% overlap with new times and 0% overlap with the opposite
+	if len(rangeToCheck) == 0 || len(overlappingRange) == 0 {
+		return nil
+	}
+
+	validA, sortedA := checkValidAndSortedByStart(rangeToCheck)
+	if !validA {
+		return assertRangesDoNotOverlapAtAllSlow(rangeToCheck, overlappingRange)
+	}
+	validB, sortedB := checkValidAndSortedByStart(overlappingRange)
+	if !validB {
+		return assertRangesDoNotOverlapAtAllSlow(rangeToCheck, overlappingRange)
+	}
+
+	if sortedA && sortedB {
+		// Zero-allocation O(n + m) two-pointer sweep directly on sorted inputs.
+		i, j := 0, 0
+		for i < len(rangeToCheck) && j < len(overlappingRange) {
+			a := rangeToCheck[i]
+			b := overlappingRange[j]
+			if a.End.LT(b.Start) {
+				i++
+			} else if b.End.LT(a.Start) {
+				j++
+			} else {
+				return ErrRangesOverlap
+			}
+		}
+		return nil
+	}
+
+	// Copy and sort only unsorted slice(s) into value spans without mutating caller inputs.
+	spansA := make([]uintSpan, len(rangeToCheck))
+	for i, r := range rangeToCheck {
+		spansA[i] = uintSpan{start: r.Start, end: r.End}
+	}
+	if !sortedA {
+		slices.SortFunc(spansA, cmpUintSpanByStart)
+	}
+
+	spansB := make([]uintSpan, len(overlappingRange))
+	for i, r := range overlappingRange {
+		spansB[i] = uintSpan{start: r.Start, end: r.End}
+	}
+	if !sortedB {
+		slices.SortFunc(spansB, cmpUintSpanByStart)
+	}
+
+	i, j := 0, 0
+	for i < len(spansA) && j < len(spansB) {
+		if spansA[i].end.LT(spansB[j].start) {
+			i++
+		} else if spansB[j].end.LT(spansA[i].start) {
+			j++
+		} else {
+			return ErrRangesOverlap
+		}
+	}
+	return nil
+}
+
+func assertRangesDoNotOverlapAtAllSlow(rangeToCheck []*UintRange, overlappingRange []*UintRange) error {
 	for _, oldAllowedTime := range rangeToCheck {
 		for _, newAllowedTime := range overlappingRange {
-			// Check that the new time completely overlaps with the old time
 			_, removed := RemoveUintRangeFromUintRange(newAllowedTime, oldAllowedTime)
 			if len(removed) > 0 {
 				return ErrRangesOverlap

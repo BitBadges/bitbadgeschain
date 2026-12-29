@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	customhookstypes "github.com/bitbadges/bitbadgeschain/x/custom-hooks/types"
+	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -23,31 +23,36 @@ func addPartialSuccessErrors(
 	approvalsUsed []ApprovalsUsed,
 	approvals []*types.CollectionApproval,
 ) []ErrorWithIdx {
-	for _, approvalUsed := range approvalsUsed {
-		matchingIdx := -1
-		for i, approval := range approvals {
-			if approvalUsed.ApprovalId == approval.ApprovalId {
-				matchingIdx = i
-				break
-			}
-		}
+	if len(approvalsUsed) == 0 || len(approvals) == 0 {
+		return errorsWithIdx
+	}
 
-		// Skip if we can't find the approval in our approvals array
-		if matchingIdx == -1 {
+	// Preserve exact first-match index for duplicate ApprovalIds / Idx entries.
+	approvalFirstIdx := make(map[string]int, len(approvals))
+	for i, approval := range approvals {
+		if _, exists := approvalFirstIdx[approval.ApprovalId]; !exists {
+			approvalFirstIdx[approval.ApprovalId] = i
+		}
+	}
+
+	errorPosByIdx := make(map[int]int, len(errorsWithIdx))
+	for i, errorWithIdx := range errorsWithIdx {
+		if _, exists := errorPosByIdx[errorWithIdx.Idx]; !exists {
+			errorPosByIdx[errorWithIdx.Idx] = i
+		}
+	}
+
+	for _, approvalUsed := range approvalsUsed {
+		matchingIdx, found := approvalFirstIdx[approvalUsed.ApprovalId]
+		if !found {
 			continue
 		}
 
-		matchingErrorElementIdx := -1
-		for i, errorWithIdx := range errorsWithIdx {
-			if errorWithIdx.Idx == matchingIdx {
-				matchingErrorElementIdx = i
-				break
-			}
-		}
-
-		if matchingErrorElementIdx == -1 {
+		matchingErrorElementIdx, hasErr := errorPosByIdx[matchingIdx]
+		if !hasErr {
+			matchingErrorElementIdx = len(errorsWithIdx)
+			errorPosByIdx[matchingIdx] = matchingErrorElementIdx
 			errorsWithIdx = append(errorsWithIdx, ErrorWithIdx{ErrorMsgs: []string{}, Idx: matchingIdx})
-			matchingErrorElementIdx = len(errorsWithIdx) - 1
 		}
 
 		if len(errorsWithIdx[matchingErrorElementIdx].ErrorMsgs) == 0 {
@@ -84,34 +89,25 @@ func buildPotentialErrorsString(
 	unfilteredApprovals []*types.CollectionApproval,
 ) string {
 	if len(potentialErrors) > 0 {
-		// Build error string with index prefixes for prioritized approvals
-		// Find which errors in errorsWithIdx correspond to prioritized approvals
-		prioritizedErrorsWithIdx := []string{}
+		// Build error string with index prefixes for prioritized approvals.
+		// Using a set preserves exact emission order and per-errorMsg multiplicity
+		// while deduplicating membership checks against potentialErrors in O(1).
+		potentialErrorSet := make(map[string]struct{}, len(potentialErrors))
+		for _, potentialError := range potentialErrors {
+			potentialErrorSet[potentialError] = struct{}{}
+		}
+
+		prioritizedErrorsWithIdx := make([]string, 0, len(potentialErrors))
 		for _, errorWithIdx := range errorsWithIdx {
-			// Check if any of this index's errors are in potentialErrors (prioritized)
-			hasPrioritizedError := false
-			for _, potentialError := range potentialErrors {
-				for _, errorMsg := range errorWithIdx.ErrorMsgs {
-					if errorMsg == potentialError {
-						hasPrioritizedError = true
-						break
+			var approvalId string
+			hasApprovalId := false
+			for _, errorMsg := range errorWithIdx.ErrorMsgs {
+				if _, ok := potentialErrorSet[errorMsg]; ok {
+					if !hasApprovalId {
+						approvalId = getApprovalIdByIndex(approvals, errorWithIdx.Idx)
+						hasApprovalId = true
 					}
-				}
-				if hasPrioritizedError {
-					break
-				}
-			}
-			if hasPrioritizedError {
-				// Prefix each error message with its index and approval ID
-				approvalId := getApprovalIdByIndex(approvals, errorWithIdx.Idx)
-				for _, errorMsg := range errorWithIdx.ErrorMsgs {
-					// Only include errors that are in potentialErrors
-					for _, potentialError := range potentialErrors {
-						if errorMsg == potentialError {
-							prioritizedErrorsWithIdx = append(prioritizedErrorsWithIdx, fmt.Sprintf("idx %d (%s): %s", errorWithIdx.Idx, approvalId, errorMsg))
-							break
-						}
-					}
+					prioritizedErrorsWithIdx = append(prioritizedErrorsWithIdx, fmt.Sprintf("idx %d (%s): %s", errorWithIdx.Idx, approvalId, errorMsg))
 				}
 			}
 		}
@@ -179,16 +175,17 @@ func buildPotentialErrorsString(
 		potentialErrorsStr = fmt.Sprintf(": errors for only matching approval idx %d (%s): %s", idxChecked, approvalId, strings.Join(errorsForIdx, ", "))
 	} else if len(approvalIdxsChecked) > 1 {
 		// Multiple approvals checked - prefix each error with its index and approval ID
-		allErrorsWithIdx := []string{}
+		checkedIdxSet := make(map[int]struct{}, len(approvalIdxsChecked))
+		for _, checkedIdx := range approvalIdxsChecked {
+			checkedIdxSet[checkedIdx] = struct{}{}
+		}
+
+		allErrorsWithIdx := make([]string, 0, len(errorsWithIdx))
 		for _, errorWithIdx := range errorsWithIdx {
-			// Only include errors for indices that were checked
-			for _, checkedIdx := range approvalIdxsChecked {
-				if errorWithIdx.Idx == checkedIdx {
-					approvalId := getApprovalIdByIndex(approvals, errorWithIdx.Idx)
-					for _, errorMsg := range errorWithIdx.ErrorMsgs {
-						allErrorsWithIdx = append(allErrorsWithIdx, fmt.Sprintf("idx %d (%s): %s", errorWithIdx.Idx, approvalId, errorMsg))
-					}
-					break
+			if _, ok := checkedIdxSet[errorWithIdx.Idx]; ok {
+				approvalId := getApprovalIdByIndex(approvals, errorWithIdx.Idx)
+				for _, errorMsg := range errorWithIdx.ErrorMsgs {
+					allErrorsWithIdx = append(allErrorsWithIdx, fmt.Sprintf("idx %d (%s): %s", errorWithIdx.Idx, approvalId, errorMsg))
 				}
 			}
 		}
@@ -221,4 +218,3 @@ func buildApprovalFailureError(
 	detErrMsg := fmt.Sprintf("%s approvals not satisfied: %s%s", approvalLevel, transferStr, potentialErrorsStr)
 	return customhookstypes.WrapErrSimple(&ctx, ErrInadequateApprovals, detErrMsg)
 }
-

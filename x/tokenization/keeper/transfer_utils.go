@@ -262,95 +262,268 @@ func (k Keeper) HandleAutoDeletions(
 		return trackerDetails.NumTransfers.GTE(approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers)
 	}
 
-	// Per-transfer, we handle auto-deletions if applicable
+	if len(approvalsUsed) == 0 {
+		return fromUserBalance, toUserBalance, nil
+	}
+
+	// Count used entries per approval level so single-use levels avoid map
+	// allocation while multi-use levels index once in O(A) for O(A + K) total work.
+	var inUsedCount, outUsedCount, colUsedCount int
 	for _, approvalUsed := range approvalsUsed {
 		switch approvalUsed.ApprovalLevel {
 		case "incoming":
-			newIncomingApprovals := []*types.UserIncomingApproval{}
-			for _, incomingApproval := range toUserBalance.IncomingApprovals {
-				if incomingApproval.ApprovalId != approvalUsed.ApprovalId {
-					newIncomingApprovals = append(newIncomingApprovals, incomingApproval)
-				} else {
-					shouldDelete := false
-
-					// Check if should delete after one use (doesn't depend on ApprovalCriteria)
-					if incomingApproval.ApprovalCriteria != nil && incomingApproval.ApprovalCriteria.AutoDeletionOptions != nil {
-						shouldDelete = isDeleteAfterOneUse(incomingApproval.ApprovalCriteria.AutoDeletionOptions)
-					}
-
-					// Check if should delete after overall max transfers (depends on ApprovalCriteria)
-					if !shouldDelete && incomingApproval.ApprovalCriteria != nil {
-						shouldDelete = isDeleteAfterOverallMaxNumTransfersForIncoming(incomingApproval.ApprovalCriteria.AutoDeletionOptions, incomingApproval.ApprovalCriteria, approvalUsed)
-					}
-
-					if !shouldDelete {
-						newIncomingApprovals = append(newIncomingApprovals, incomingApproval)
-					}
-					// If shouldDelete is true, we simply don't add it to the new slice (effectively deleting it)
-				}
-			}
-			toUserBalance.IncomingApprovals = newIncomingApprovals
+			inUsedCount++
 		case "outgoing":
-			newOutgoingApprovals := []*types.UserOutgoingApproval{}
-			for _, outgoingApproval := range fromUserBalance.OutgoingApprovals {
-				if outgoingApproval.ApprovalId != approvalUsed.ApprovalId {
-					newOutgoingApprovals = append(newOutgoingApprovals, outgoingApproval)
-				} else {
-					shouldDelete := false
-
-					// Check if should delete after one use (doesn't depend on ApprovalCriteria)
-					if outgoingApproval.ApprovalCriteria != nil && outgoingApproval.ApprovalCriteria.AutoDeletionOptions != nil {
-						shouldDelete = isDeleteAfterOneUse(outgoingApproval.ApprovalCriteria.AutoDeletionOptions)
-					}
-
-					// Check if should delete after overall max transfers (depends on ApprovalCriteria)
-					if !shouldDelete && outgoingApproval.ApprovalCriteria != nil {
-						shouldDelete = isDeleteAfterOverallMaxNumTransfersForOutgoing(outgoingApproval.ApprovalCriteria.AutoDeletionOptions, outgoingApproval.ApprovalCriteria, approvalUsed)
-					}
-
-					if !shouldDelete {
-						newOutgoingApprovals = append(newOutgoingApprovals, outgoingApproval)
-					}
-					// If shouldDelete is true, we simply don't add it to the new slice (effectively deleting it)
-				}
-			}
-			fromUserBalance.OutgoingApprovals = newOutgoingApprovals
+			outUsedCount++
 		case "collection":
-			newCollectionApprovals := []*types.CollectionApproval{}
-			edited := false
-			for _, collectionApproval := range collection.CollectionApprovals {
-				if collectionApproval.ApprovalId != approvalUsed.ApprovalId {
-					newCollectionApprovals = append(newCollectionApprovals, collectionApproval)
-				} else {
-					shouldDelete := false
+			colUsedCount++
+		}
+	}
 
-					// Check if should delete after one use (doesn't depend on ApprovalCriteria)
-					if collectionApproval.ApprovalCriteria != nil && collectionApproval.ApprovalCriteria.AutoDeletionOptions != nil {
-						shouldDelete = isDeleteAfterOneUse(collectionApproval.ApprovalCriteria.AutoDeletionOptions)
+	var (
+		inFirstIdx  map[string]int
+		inExtraIdx  map[string][]int
+		outFirstIdx map[string]int
+		outExtraIdx map[string][]int
+		colFirstIdx map[string]int
+		colExtraIdx map[string][]int
+
+		inDeleted       []bool
+		outDeleted      []bool
+		colDeleted      []bool
+		inDeletedCount  int
+		outDeletedCount int
+		colDeletedCount int
+
+		origColApprovals []*types.CollectionApproval
+	)
+
+	// Per-transfer, we handle auto-deletions if applicable.
+	// Consensus-safety invariant: every GetApprovalTrackerFromStoreAndResetIfNeeded
+	// read and every SetCollectionInStore write executes in the exact same count,
+	// order, and slice state as the original per-entry loop.
+	for _, approvalUsed := range approvalsUsed {
+		switch approvalUsed.ApprovalLevel {
+		case "incoming":
+			if toUserBalance.IncomingApprovals == nil {
+				toUserBalance.IncomingApprovals = []*types.UserIncomingApproval{}
+			}
+			inSlice := toUserBalance.IncomingApprovals
+			if len(inSlice) == 0 {
+				continue
+			}
+
+			checkIncoming := func(idx int) {
+				if inDeleted != nil && inDeleted[idx] {
+					return
+				}
+				incomingApproval := inSlice[idx]
+				shouldDelete := false
+				if incomingApproval.ApprovalCriteria != nil && incomingApproval.ApprovalCriteria.AutoDeletionOptions != nil {
+					shouldDelete = isDeleteAfterOneUse(incomingApproval.ApprovalCriteria.AutoDeletionOptions)
+				}
+				if !shouldDelete && incomingApproval.ApprovalCriteria != nil {
+					shouldDelete = isDeleteAfterOverallMaxNumTransfersForIncoming(incomingApproval.ApprovalCriteria.AutoDeletionOptions, incomingApproval.ApprovalCriteria, approvalUsed)
+				}
+				if shouldDelete {
+					if inDeleted == nil {
+						inDeleted = make([]bool, len(inSlice))
 					}
+					inDeleted[idx] = true
+					inDeletedCount++
+				}
+			}
 
-					// Check if should delete after overall max transfers (depends on ApprovalCriteria)
-					if !shouldDelete && collectionApproval.ApprovalCriteria != nil {
-						shouldDelete = isDeleteAfterOverallMaxNumTransfersForCollection(collectionApproval.ApprovalCriteria.AutoDeletionOptions, collectionApproval.ApprovalCriteria, approvalUsed)
+			if inUsedCount == 1 {
+				for idx, incomingApproval := range inSlice {
+					if incomingApproval.ApprovalId == approvalUsed.ApprovalId {
+						checkIncoming(idx)
 					}
+				}
+				continue
+			}
 
-					if !shouldDelete {
-						newCollectionApprovals = append(newCollectionApprovals, collectionApproval)
+			if inFirstIdx == nil {
+				inFirstIdx = make(map[string]int, len(inSlice))
+				for idx, incomingApproval := range inSlice {
+					if _, exists := inFirstIdx[incomingApproval.ApprovalId]; !exists {
+						inFirstIdx[incomingApproval.ApprovalId] = idx
 					} else {
-						// Delete the approval
-						edited = true
+						if inExtraIdx == nil {
+							inExtraIdx = make(map[string][]int)
+						}
+						inExtraIdx[incomingApproval.ApprovalId] = append(inExtraIdx[incomingApproval.ApprovalId], idx)
+					}
+				}
+			}
+			if firstIdx, ok := inFirstIdx[approvalUsed.ApprovalId]; ok {
+				checkIncoming(firstIdx)
+				if inExtraIdx != nil {
+					for _, extraIdx := range inExtraIdx[approvalUsed.ApprovalId] {
+						checkIncoming(extraIdx)
 					}
 				}
 			}
 
-			collection.CollectionApprovals = newCollectionApprovals
+		case "outgoing":
+			if fromUserBalance.OutgoingApprovals == nil {
+				fromUserBalance.OutgoingApprovals = []*types.UserOutgoingApproval{}
+			}
+			outSlice := fromUserBalance.OutgoingApprovals
+			if len(outSlice) == 0 {
+				continue
+			}
+
+			checkOutgoing := func(idx int) {
+				if outDeleted != nil && outDeleted[idx] {
+					return
+				}
+				outgoingApproval := outSlice[idx]
+				shouldDelete := false
+				if outgoingApproval.ApprovalCriteria != nil && outgoingApproval.ApprovalCriteria.AutoDeletionOptions != nil {
+					shouldDelete = isDeleteAfterOneUse(outgoingApproval.ApprovalCriteria.AutoDeletionOptions)
+				}
+				if !shouldDelete && outgoingApproval.ApprovalCriteria != nil {
+					shouldDelete = isDeleteAfterOverallMaxNumTransfersForOutgoing(outgoingApproval.ApprovalCriteria.AutoDeletionOptions, outgoingApproval.ApprovalCriteria, approvalUsed)
+				}
+				if shouldDelete {
+					if outDeleted == nil {
+						outDeleted = make([]bool, len(outSlice))
+					}
+					outDeleted[idx] = true
+					outDeletedCount++
+				}
+			}
+
+			if outUsedCount == 1 {
+				for idx, outgoingApproval := range outSlice {
+					if outgoingApproval.ApprovalId == approvalUsed.ApprovalId {
+						checkOutgoing(idx)
+					}
+				}
+				continue
+			}
+
+			if outFirstIdx == nil {
+				outFirstIdx = make(map[string]int, len(outSlice))
+				for idx, outgoingApproval := range outSlice {
+					if _, exists := outFirstIdx[outgoingApproval.ApprovalId]; !exists {
+						outFirstIdx[outgoingApproval.ApprovalId] = idx
+					} else {
+						if outExtraIdx == nil {
+							outExtraIdx = make(map[string][]int)
+						}
+						outExtraIdx[outgoingApproval.ApprovalId] = append(outExtraIdx[outgoingApproval.ApprovalId], idx)
+					}
+				}
+			}
+			if firstIdx, ok := outFirstIdx[approvalUsed.ApprovalId]; ok {
+				checkOutgoing(firstIdx)
+				if outExtraIdx != nil {
+					for _, extraIdx := range outExtraIdx[approvalUsed.ApprovalId] {
+						checkOutgoing(extraIdx)
+					}
+				}
+			}
+
+		case "collection":
+			if collection.CollectionApprovals == nil {
+				collection.CollectionApprovals = []*types.CollectionApproval{}
+			}
+			if origColApprovals == nil {
+				origColApprovals = collection.CollectionApprovals
+			}
+			if len(origColApprovals) == 0 {
+				continue
+			}
+
+			edited := false
+			checkCollection := func(idx int) {
+				if colDeleted != nil && colDeleted[idx] {
+					return
+				}
+				collectionApproval := origColApprovals[idx]
+				shouldDelete := false
+				if collectionApproval.ApprovalCriteria != nil && collectionApproval.ApprovalCriteria.AutoDeletionOptions != nil {
+					shouldDelete = isDeleteAfterOneUse(collectionApproval.ApprovalCriteria.AutoDeletionOptions)
+				}
+				if !shouldDelete && collectionApproval.ApprovalCriteria != nil {
+					shouldDelete = isDeleteAfterOverallMaxNumTransfersForCollection(collectionApproval.ApprovalCriteria.AutoDeletionOptions, collectionApproval.ApprovalCriteria, approvalUsed)
+				}
+				if shouldDelete {
+					if colDeleted == nil {
+						colDeleted = make([]bool, len(origColApprovals))
+					}
+					colDeleted[idx] = true
+					colDeletedCount++
+					edited = true
+				}
+			}
+
+			if colUsedCount == 1 {
+				for idx, collectionApproval := range origColApprovals {
+					if collectionApproval.ApprovalId == approvalUsed.ApprovalId {
+						checkCollection(idx)
+					}
+				}
+			} else {
+				if colFirstIdx == nil {
+					colFirstIdx = make(map[string]int, len(origColApprovals))
+					for idx, collectionApproval := range origColApprovals {
+						if _, exists := colFirstIdx[collectionApproval.ApprovalId]; !exists {
+							colFirstIdx[collectionApproval.ApprovalId] = idx
+						} else {
+							if colExtraIdx == nil {
+								colExtraIdx = make(map[string][]int)
+							}
+							colExtraIdx[collectionApproval.ApprovalId] = append(colExtraIdx[collectionApproval.ApprovalId], idx)
+						}
+					}
+				}
+				if firstIdx, ok := colFirstIdx[approvalUsed.ApprovalId]; ok {
+					checkCollection(firstIdx)
+					if colExtraIdx != nil {
+						for _, extraIdx := range colExtraIdx[approvalUsed.ApprovalId] {
+							checkCollection(extraIdx)
+						}
+					}
+				}
+			}
+
 			if edited {
+				newCollectionApprovals := make([]*types.CollectionApproval, 0, len(origColApprovals)-colDeletedCount)
+				for idx, collectionApproval := range origColApprovals {
+					if !colDeleted[idx] {
+						newCollectionApprovals = append(newCollectionApprovals, collectionApproval)
+					}
+				}
+				collection.CollectionApprovals = newCollectionApprovals
 				err = k.SetCollectionInStore(ctx, collection, false)
 				if err != nil {
 					return &types.UserBalanceStore{}, &types.UserBalanceStore{}, err
 				}
 			}
 		}
+	}
+
+	if inDeletedCount > 0 {
+		newIncomingApprovals := make([]*types.UserIncomingApproval, 0, len(toUserBalance.IncomingApprovals)-inDeletedCount)
+		for idx, incomingApproval := range toUserBalance.IncomingApprovals {
+			if !inDeleted[idx] {
+				newIncomingApprovals = append(newIncomingApprovals, incomingApproval)
+			}
+		}
+		toUserBalance.IncomingApprovals = newIncomingApprovals
+	}
+
+	if outDeletedCount > 0 {
+		newOutgoingApprovals := make([]*types.UserOutgoingApproval, 0, len(fromUserBalance.OutgoingApprovals)-outDeletedCount)
+		for idx, outgoingApproval := range fromUserBalance.OutgoingApprovals {
+			if !outDeleted[idx] {
+				newOutgoingApprovals = append(newOutgoingApprovals, outgoingApproval)
+			}
+		}
+		fromUserBalance.OutgoingApprovals = newOutgoingApprovals
 	}
 
 	return fromUserBalance, toUserBalance, nil
