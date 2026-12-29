@@ -9,17 +9,6 @@ const (
 	FlagPoolFile = "pool-file"
 	FlagPoolType = "pool-type"
 
-	// Names of fields in pool json file.
-	PoolFileWeights        = "weights"
-	PoolFileInitialDeposit = "initial-deposit"
-	PoolFileSwapFee        = "swap-fee"
-	PoolFileExitFee        = "exit-fee"
-	PoolFileFutureGovernor = "future-governor"
-
-	PoolFileStartTime         = "start-time"
-	PoolFileDuration          = "duration"
-	PoolFileTargetPoolWeights = "target-pool-weights"
-
 	FlagPoolId = "pool-id"
 	// Will be parsed to osmomath.Int.
 	FlagShareAmountOut = "share-amount-out"
@@ -33,30 +22,13 @@ const (
 
 	// Will be parsed to uint64.
 	FlagSwapRoutePoolIds = "swap-route-pool-ids"
-	// Will be parsed to []sdk.Coin.
-	FlagSwapRouteAmounts = "swap-route-amounts"
 	// Will be parsed to []string.
 	FlagSwapRouteDenoms = "swap-route-denoms"
 	// Will be parsed to []poolmanager.Affiliate from JSON.
 	FlagAffiliates = "affiliates"
 	// Will be parsed to types.IBCTransferInfo from JSON.
 	FlagIBCTransferInfo = "ibc-transfer-info"
-	// FlagScalingFactors represents the flag name for the scaling factors.
-	FlagScalingFactors                 = "scaling-factors"
-	FlagScalingFactorControllerAddress = "scaling-factor-controller-address"
-
-	FlagMigrationRecords = "migration-records"
-
-	FlagPoolRecords = "pool-records"
 )
-
-type createBalancerPoolInputs struct {
-	Weights        string `json:"weights"`
-	InitialDeposit string `json:"initial-deposit"`
-	SwapFee        string `json:"swap-fee"`
-	ExitFee        string `json:"exit-fee"`
-	FutureGovernor string `json:"future-governor"`
-}
 
 func FlagSetMultihopSwapRoutes() *flag.FlagSet {
 	fs := flag.NewFlagSet("", flag.ContinueOnError)
@@ -110,17 +82,5 @@ func FlagSetIBCTransferInfo() *flag.FlagSet {
 func FlagSetJustPoolId() *flag.FlagSet {
 	fs := flag.NewFlagSet("", flag.ContinueOnError)
 	fs.Uint64(FlagPoolId, 0, "The id of pool")
-	return fs
-}
-
-func FlagSetAdjustScalingFactors() *flag.FlagSet {
-	fs := FlagSetJustPoolId()
-	fs.String(FlagScalingFactors, "", "The scaling factors")
-	return fs
-}
-
-func FlagSetMigratePosition() *flag.FlagSet {
-	fs := flag.NewFlagSet("", flag.ContinueOnError)
-	fs.StringArray(FlagMinAmountsOut, []string{""}, "Minimum tokens out")
 	return fs
 }

@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -14,6 +13,7 @@ import (
 	"github.com/bitbadges/bitbadgeschain/third_party/osmoutils/osmocli"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/poolmodels/balancer"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
+	poolmanagercli "github.com/bitbadges/bitbadgeschain/x/poolmanager/client/cli"
 	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 
 	"github.com/cosmos/cosmos-sdk/client"
@@ -107,7 +107,7 @@ func NewSwapExactAmountInCmd() (*osmocli.TxCliDesc, *types.MsgSwapExactAmountIn)
 		Use:   "swap-exact-amount-in",
 		Short: "swap exact amount in",
 		CustomFieldParsers: map[string]osmocli.CustomFieldParserFn{
-			"Routes":     osmocli.FlagOnlyParser(swapAmountInRoutes),
+			"Routes":     osmocli.FlagOnlyParser(poolmanagercli.SwapAmountInRoutes),
 			"Affiliates": osmocli.FlagOnlyParser(affiliatesParser),
 		},
 		Flags: osmocli.FlagDesc{
@@ -170,7 +170,7 @@ func NewSwapExactAmountInWithIBCTransferCmd() (*osmocli.TxCliDesc, *types.MsgSwa
 		Use:   "swap-exact-amount-in-with-ibc-transfer",
 		Short: "swap exact amount in and initiate IBC transfer",
 		CustomFieldParsers: map[string]osmocli.CustomFieldParserFn{
-			"Routes":          osmocli.FlagOnlyParser(swapAmountInRoutes),
+			"Routes":          osmocli.FlagOnlyParser(poolmanagercli.SwapAmountInRoutes),
 			"IbcTransferInfo": osmocli.FlagOnlyParser(ibcTransferInfoParser),
 			"Affiliates":      osmocli.FlagOnlyParser(affiliatesParser),
 		},
@@ -199,7 +199,7 @@ func BuildCreatePoolCmd(clientCtx client.Context, args []string, fs *flag.FlagSe
 }
 
 func NewBuildCreateBalancerPoolMsg(clientCtx client.Context, fs *flag.FlagSet) (sdk.Msg, error) {
-	pool, err := parseCreateBalancerPoolFlags(fs)
+	pool, err := poolmanagercli.ParseCreateBalancerPoolFlags(fs)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse pool: %w", err)
 	}
@@ -274,37 +274,6 @@ func stringArrayCoinsParser(flagName string, fs *flag.FlagSet) (sdk.Coins, error
 	return coins, nil
 }
 
-func swapAmountInRoutes(fs *flag.FlagSet) ([]poolmanagertypes.SwapAmountInRoute, error) {
-	swapRoutePoolIds, err := fs.GetString(FlagSwapRoutePoolIds)
-	swapRoutePoolIdsArray := strings.Split(swapRoutePoolIds, ",")
-	if err != nil {
-		return nil, err
-	}
-
-	swapRouteDenoms, err := fs.GetString(FlagSwapRouteDenoms)
-	swapRouteDenomsArray := strings.Split(swapRouteDenoms, ",")
-	if err != nil {
-		return nil, err
-	}
-
-	if len(swapRoutePoolIdsArray) != len(swapRouteDenomsArray) {
-		return nil, errors.New("swap route pool ids and denoms mismatch")
-	}
-
-	routes := []poolmanagertypes.SwapAmountInRoute{}
-	for index, poolIDStr := range swapRoutePoolIdsArray {
-		pID, err := strconv.Atoi(poolIDStr)
-		if err != nil {
-			return nil, err
-		}
-		routes = append(routes, poolmanagertypes.SwapAmountInRoute{
-			PoolId:        uint64(pID),
-			TokenOutDenom: swapRouteDenomsArray[index],
-		})
-	}
-	return routes, nil
-}
-
 func affiliatesParser(fs *flag.FlagSet) ([]poolmanagertypes.Affiliate, error) {
 	affiliatesStr, err := fs.GetString(FlagAffiliates)
 	if err != nil {
@@ -342,40 +311,9 @@ func ibcTransferInfoParser(fs *flag.FlagSet) (types.IBCTransferInfo, error) {
 	return info, nil
 }
 
-func swapAmountOutRoutes(fs *flag.FlagSet) ([]poolmanagertypes.SwapAmountOutRoute, error) {
-	swapRoutePoolIds, err := fs.GetString(FlagSwapRoutePoolIds)
-	swapRoutePoolIdsArray := strings.Split(swapRoutePoolIds, ",")
-	if err != nil {
-		return nil, err
-	}
-
-	swapRouteDenoms, err := fs.GetString(FlagSwapRouteDenoms)
-	swapRouteDenomsArray := strings.Split(swapRouteDenoms, ",")
-	if err != nil {
-		return nil, err
-	}
-
-	if len(swapRoutePoolIdsArray) != len(swapRouteDenomsArray) {
-		return nil, errors.New("swap route pool ids and denoms mismatch")
-	}
-
-	routes := []poolmanagertypes.SwapAmountOutRoute{}
-	for index, poolIDStr := range swapRoutePoolIdsArray {
-		pID, err := strconv.Atoi(poolIDStr)
-		if err != nil {
-			return nil, err
-		}
-		routes = append(routes, poolmanagertypes.SwapAmountOutRoute{
-			PoolId:       uint64(pID),
-			TokenInDenom: swapRouteDenomsArray[index],
-		})
-	}
-	return routes, nil
-}
-
 func NewBuildSwapExactAmountOutMsg(clientCtx client.Context, args []string, fs *flag.FlagSet) (sdk.Msg, error) {
 	tokenOutStr, tokenInMaxAmountStr := args[0], args[1]
-	routes, err := swapAmountOutRoutes(fs)
+	routes, err := poolmanagercli.SwapAmountOutRoutes(fs)
 	if err != nil {
 		return nil, err
 	}
@@ -400,15 +338,5 @@ func NewBuildSwapExactAmountOutMsg(clientCtx client.Context, args []string, fs *
 // ParseCoinsNoSort parses coins from coinsStr but does not sort them.
 // Returns error if parsing fails.
 func ParseCoinsNoSort(coinsStr string) (sdk.Coins, error) {
-	coinStrs := strings.Split(coinsStr, ",")
-	decCoins := make(sdk.DecCoins, len(coinStrs))
-	for i, coinStr := range coinStrs {
-		coin, err := sdk.ParseDecCoin(coinStr)
-		if err != nil {
-			return sdk.Coins{}, err
-		}
-
-		decCoins[i] = coin
-	}
-	return sdk.NormalizeCoins(decCoins), nil
+	return poolmanagercli.ParseCoinsNoSort(coinsStr)
 }

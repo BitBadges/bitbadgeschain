@@ -643,21 +643,6 @@ func (k Keeper) ValidateTokenMetadataUpdate(ctx sdk.Context, oldTokenMetadata []
 	return nil
 }
 
-func GetUpdatedCollectionMetadataCombinations(ctx sdk.Context, oldValue interface{}, newValue interface{}) ([]*types.UniversalPermissionDetails, error) {
-	x := []*types.UniversalPermissionDetails{}
-	if (oldValue == nil && newValue != nil) || (oldValue != nil && newValue == nil) {
-		x = append(x, &types.UniversalPermissionDetails{})
-	} else {
-		oldVal := oldValue.(*types.CollectionMetadata)
-		newVal := newValue.(*types.CollectionMetadata)
-
-		if oldVal.Uri != newVal.Uri || oldVal.CustomData != newVal.CustomData {
-			x = append(x, &types.UniversalPermissionDetails{})
-		}
-	}
-	return x, nil
-}
-
 func (k Keeper) ValidateCollectionMetadataUpdate(ctx sdk.Context, oldCollectionMetadata *types.CollectionMetadata, newCollectionMetadata *types.CollectionMetadata, canUpdateCollectionMetadata []*types.ActionPermission) error {
 	// Check if value changed
 	if oldCollectionMetadata == nil && newCollectionMetadata == nil {

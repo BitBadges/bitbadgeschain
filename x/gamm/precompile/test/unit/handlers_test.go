@@ -203,12 +203,6 @@ func (suite *HandlersTestSuite) TestHandlerMethodSignatures() {
 
 // TestHandlerArgumentCounts tests that handlers validate argument counts
 // With JSON-based approach, argument count validation happens during JSON unmarshaling
-func (suite *HandlersTestSuite) TestHandlerArgumentCounts() {
-	// This test is no longer applicable with JSON-based approach
-	// JSON validation happens during unmarshaling, not at argument packing level
-	suite.T().Skip("Argument count validation now handled via JSON unmarshaling")
-}
-
 // TestQueryMethods_ReadOnly tests that query methods don't modify state
 func (suite *HandlersTestSuite) TestQueryMethods_ReadOnly() {
 	// Query methods should not modify state, so they should work even with invalid pool IDs

@@ -11,8 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var _ = strconv.Itoa(0)
-
 func CmdCreateDynamicStore() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create-dynamic-store [default-value]",

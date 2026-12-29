@@ -4,10 +4,27 @@ import (
 	"sync/atomic"
 
 	sdkmath "cosmossdk.io/math"
+	approvalcriteria "github.com/bitbadges/bitbadgeschain/x/tokenization/approval_criteria"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
+
+// CloneKeeperForTest returns a copy of k with cloned callback/verifier slices so
+// tests sharing a cached base App cannot leak custom checkers or verifiers across tests.
+func CloneKeeperForTest(k *Keeper) Keeper {
+	cp := *k
+	cp.customCheckerProviders = append(
+		[]func(*types.CollectionApproval) []approvalcriteria.ApprovalCriteriaChecker{},
+		k.customCheckerProviders...,
+	)
+	cp.customGlobalTransferCheckerProviders = append(
+		[]func(ctx sdk.Context, from string, to string, initiatedBy string, collection *types.TokenCollection, transferBalances []*types.Balance, memo string) []GlobalTransferChecker{},
+		k.customGlobalTransferCheckerProviders...,
+	)
+	cp.customCollectionVerifiers = append([]CollectionVerifier{}, k.customCollectionVerifiers...)
+	return cp
+}
 
 // WithMLDSA65PubKeyUnpackCounter returns a shallow copy of k configured to
 // count invocations of cmtmldsa65.NewPubKeyFromBytes without mutating any

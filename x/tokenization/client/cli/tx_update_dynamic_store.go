@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -10,8 +11,6 @@ import (
 	"github.com/cosmos/cosmos-sdk/client/tx"
 	"github.com/spf13/cobra"
 )
-
-var _ = strconv.Itoa(0)
 
 func CmdUpdateDynamicStore() *cobra.Command {
 	cmd := &cobra.Command{
@@ -25,7 +24,10 @@ Arguments:
   global-enabled: The global kill switch state (true = enabled, false = disabled/halted)` + "\n" + MsgHelpLinks("update-dynamic-store"),
 		Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
-			argStoreId := types.NewUintFromString(args[0])
+			argStoreId, err := types.ParseUint(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid store-id %q: %w", args[0], err)
+			}
 			defaultValue, err := strconv.ParseBool(args[1])
 			if err != nil {
 				return err

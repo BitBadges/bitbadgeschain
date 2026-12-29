@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"strconv"
+	"fmt"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
@@ -11,8 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var _ = strconv.Itoa(0)
-
 func CmdDeleteCollection() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete-collection [collection-id]",
@@ -20,9 +18,9 @@ func CmdDeleteCollection() *cobra.Command {
 		Long:  MsgHelpLinks("delete-collection"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
-			argCollectionId := types.NewUintFromString(args[0])
+			argCollectionId, err := types.ParseUint(args[0])
 			if err != nil {
-				return err
+				return fmt.Errorf("invalid collection-id %q: %w", args[0], err)
 			}
 
 			clientCtx, err := client.GetClientTxContext(cmd)

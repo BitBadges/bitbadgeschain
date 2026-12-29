@@ -10,7 +10,7 @@ import (
 )
 
 // TODO: move these to exported types within an internal package
-type XCreatePoolInputs createBalancerPoolInputs
+type XCreatePoolInputs CreateBalancerPoolInputs
 
 type XCreatePoolInputsExceptions struct {
 	XCreatePoolInputs
@@ -18,7 +18,7 @@ type XCreatePoolInputsExceptions struct {
 }
 
 // UnmarshalJSON should error if there are fields unexpected.
-func (release *createBalancerPoolInputs) UnmarshalJSON(data []byte) error {
+func (release *CreateBalancerPoolInputs) UnmarshalJSON(data []byte) error {
 	var createPoolE XCreatePoolInputsExceptions
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields() // Force
@@ -27,12 +27,12 @@ func (release *createBalancerPoolInputs) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
-	*release = createBalancerPoolInputs(createPoolE.XCreatePoolInputs)
+	*release = CreateBalancerPoolInputs(createPoolE.XCreatePoolInputs)
 	return nil
 }
 
-func parseCreateBalancerPoolFlags(fs *pflag.FlagSet) (*createBalancerPoolInputs, error) {
-	pool := &createBalancerPoolInputs{}
+func ParseCreateBalancerPoolFlags(fs *pflag.FlagSet) (*CreateBalancerPoolInputs, error) {
+	pool := &CreateBalancerPoolInputs{}
 	poolFile, _ := fs.GetString(FlagPoolFile)
 
 	if poolFile == "" {

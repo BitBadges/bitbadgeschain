@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"strconv"
-
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
 	"github.com/cosmos/cosmos-sdk/client"
@@ -11,8 +9,6 @@ import (
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/spf13/cobra"
 )
-
-var _ = strconv.Itoa(0)
 
 func CmdMsgUpdateCollection() *cobra.Command {
 	cmd := &cobra.Command{

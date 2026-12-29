@@ -65,10 +65,6 @@ func ConstructBalanceKey(address string, id sdkmath.Uint) string {
 	return strings.Join(keyParts, BalanceKeyDelimiter)
 }
 
-func ConstructAddressListKey(addressListId string) string {
-	return addressListId
-}
-
 func ConstructApprovalTrackerKey(collectionID sdkmath.Uint, addressForApproval, approvalID, amountTrackerID, level, trackerType, address string) string {
 	return constructV2TrackerKey(collectionID,
 		addressForApproval,
@@ -99,13 +95,6 @@ func ConstructApprovalVersionKey(collectionId sdkmath.Uint, approvalLevel string
 		approvalId,
 	}
 	return strings.Join(keyParts, BalanceKeyDelimiter)
-}
-
-// Creates the used claim data key from an id and data. Note this is not prefixed yet. It is just performing a delimited string concatenation.
-func ConstructUsedClaimDataKey(collectionId sdkmath.Uint, claimId sdkmath.Uint) string {
-	collection_id_str := collectionId.String()
-	claim_id_str := claimId.String()
-	return collection_id_str + BalanceKeyDelimiter + claim_id_str
 }
 
 func ConstructUsedClaimChallengeKey(collectionId sdkmath.Uint, addressForChallenge string, approvalLevel string, approvalId string, challengeId string, codeLeafIndex sdkmath.Uint) string {

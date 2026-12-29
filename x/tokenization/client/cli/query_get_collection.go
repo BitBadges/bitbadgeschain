@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"strconv"
+	"fmt"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
@@ -10,8 +10,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var _ = strconv.Itoa(0)
-
 func CmdGetCollection() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "collection [id]",
@@ -19,7 +17,10 @@ func CmdGetCollection() *cobra.Command {
 		Long:  QueryHelpLinks("collection"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
-			reqId := types.NewUintFromString(args[0])
+			reqId, err := types.ParseUint(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid collection id %q: %w", args[0], err)
+			}
 
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {

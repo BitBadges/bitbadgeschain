@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"fmt"
+
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
 	"github.com/cosmos/cosmos-sdk/client"
@@ -16,12 +18,18 @@ func CmdCastVote() *cobra.Command {
 		Long:  MsgHelpLinks("cast-vote"),
 		Args:  cobra.ExactArgs(6),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
-			argCollectionId := types.NewUintFromString(args[0])
+			argCollectionId, err := types.ParseUint(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid collection-id %q: %w", args[0], err)
+			}
 			argApprovalLevel := args[1]
 			argApproverAddress := args[2]
 			argApprovalId := args[3]
 			argProposalId := args[4]
-			argYesWeight := types.NewUintFromString(args[5])
+			argYesWeight, err := types.ParseUint(args[5])
+			if err != nil {
+				return fmt.Errorf("invalid yes-weight %q: %w", args[5], err)
+			}
 
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {

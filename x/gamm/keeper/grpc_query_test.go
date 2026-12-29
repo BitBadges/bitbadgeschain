@@ -367,6 +367,20 @@ func (s *KeeperTestSuite) TestPoolsWithFilter() {
 			}
 		})
 	}
+
+	s.Run("pagination offset and limit with pool type filter", func() {
+		res, err := s.queryClient.PoolsWithFilter(s.Ctx.Context(), &types.QueryPoolsWithFilterRequest{
+			PoolType: "Balancer",
+			Pagination: &query.PageRequest{
+				Offset:     2,
+				Limit:      3,
+				CountTotal: true,
+			},
+		})
+		s.Require().NoError(err)
+		s.Require().Len(res.Pools, 3)
+		s.Require().Equal(uint64(8), res.Pagination.Total)
+	})
 }
 
 func (s *KeeperTestSuite) TestCalcJoinPoolShares() {

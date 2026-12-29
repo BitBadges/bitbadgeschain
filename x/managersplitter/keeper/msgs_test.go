@@ -125,24 +125,3 @@ func (suite *TestSuite) TestDeleteManagerSplitter() {
 	_, err = GetManagerSplitter(suite, wctx, res.Address)
 	suite.Require().Error(err, "Should fail to get deleted manager splitter")
 }
-
-func (suite *TestSuite) TestExecuteUniversalUpdateCollection_Admin() {
-	// Skip this test for now - requires full tokenization module setup
-	// This test would verify that admin can execute UniversalUpdateCollection
-	suite.T().Skip("Skipping - requires full tokenization module integration")
-}
-
-func (suite *TestSuite) TestExecuteUniversalUpdateCollection_ApprovedAddress() {
-		// Skip this test for now - requires full tokenization module setup
-		suite.T().Skip("Skipping - requires full tokenization module integration")
-}
-
-func (suite *TestSuite) TestExecuteUniversalUpdateCollection_Unauthorized() {
-		// Skip this test for now - requires full tokenization module setup
-		suite.T().Skip("Skipping - requires full tokenization module integration")
-}
-
-func (suite *TestSuite) TestExecuteUniversalUpdateCollection_MultiplePermissions() {
-		// Skip this test for now - requires full tokenization module setup
-		suite.T().Skip("Skipping - requires full tokenization module integration")
-}

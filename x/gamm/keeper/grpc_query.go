@@ -218,8 +218,6 @@ func (q Querier) PoolsWithFilter(ctx context.Context, req *types.QueryPoolsWithF
 			return false, err
 		}
 
-		poolId := pool.GetId()
-
 		// if liquidity specified in request
 		if len(minLiquidity) > 0 {
 			poolLiquidity := pool.GetTotalPoolLiquidity(sdkCtx)
@@ -231,8 +229,11 @@ func (q Querier) PoolsWithFilter(ctx context.Context, req *types.QueryPoolsWithF
 
 		// if pool type specified in request
 		if req.PoolType != "" {
-			poolType, err := q.GetPoolType(sdkCtx, poolId)
-			if err != nil {
+			var poolType poolmanagertypes.PoolType
+			switch pool.(type) {
+			case *balancer.Pool:
+				poolType = poolmanagertypes.Balancer
+			default:
 				return false, types.ErrPoolNotFound
 			}
 
@@ -246,12 +247,11 @@ func (q Querier) PoolsWithFilter(ctx context.Context, req *types.QueryPoolsWithF
 			}
 		}
 
-		any, err := codectypes.NewAnyWithValue(pool)
-		if err != nil {
-			return false, err
-		}
-
 		if accumulate {
+			any, err := codectypes.NewAnyWithValue(pool)
+			if err != nil {
+				return false, err
+			}
 			response = append(response, any)
 		}
 

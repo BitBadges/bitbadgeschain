@@ -86,3 +86,21 @@ func TestTxCmdUseStrings(t *testing.T) {
 		require.Equal(t, 2, desc.NumArgs)
 	})
 }
+
+func TestSwapRoutePoolIDRejectsNegative(t *testing.T) {
+	fs := cli.FlagSetMultihopSwapRoutes()
+	require.NoError(t, fs.Set(cli.FlagSwapRoutePoolIds, "-1"))
+	require.NoError(t, fs.Set(cli.FlagSwapRouteDenoms, "ubadge"))
+
+	_, err := cli.SwapAmountInRoutes(fs)
+	require.Error(t, err, "negative pool ID must be rejected for SwapAmountInRoutes")
+
+	_, err = cli.SwapAmountOutRoutes(fs)
+	require.Error(t, err, "negative pool ID must be rejected for SwapAmountOutRoutes")
+
+	_, err = cli.EstimateSwapExactAmountInParseArgs([]string{"-1", "100ubadge"}, fs)
+	require.Error(t, err, "negative pool ID must be rejected for EstimateSwapExactAmountInParseArgs")
+
+	_, err = cli.EstimateSwapExactAmountOutParseArgs([]string{"-1", "100ubadge"}, fs)
+	require.Error(t, err, "negative pool ID must be rejected for EstimateSwapExactAmountOutParseArgs")
+}

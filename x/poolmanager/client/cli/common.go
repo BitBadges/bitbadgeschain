@@ -10,62 +10,62 @@ import (
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 )
 
-func swapAmountInRoutes(fs *flag.FlagSet) ([]types.SwapAmountInRoute, error) {
+func SwapAmountInRoutes(fs *flag.FlagSet) ([]types.SwapAmountInRoute, error) {
 	swapRoutePoolIds, err := fs.GetString(FlagSwapRoutePoolIds)
-	swapRoutePoolIdsArray := strings.Split(swapRoutePoolIds, ",")
 	if err != nil {
 		return nil, err
 	}
+	swapRoutePoolIdsArray := strings.Split(swapRoutePoolIds, ",")
 
 	swapRouteDenoms, err := fs.GetString(FlagSwapRouteDenoms)
-	swapRouteDenomsArray := strings.Split(swapRouteDenoms, ",")
 	if err != nil {
 		return nil, err
 	}
+	swapRouteDenomsArray := strings.Split(swapRouteDenoms, ",")
 
 	if len(swapRoutePoolIdsArray) != len(swapRouteDenomsArray) {
 		return nil, errors.New("swap route pool ids and denoms mismatch")
 	}
 
-	routes := []types.SwapAmountInRoute{}
+	routes := make([]types.SwapAmountInRoute, 0, len(swapRoutePoolIdsArray))
 	for index, poolIDStr := range swapRoutePoolIdsArray {
-		pID, err := strconv.Atoi(poolIDStr)
+		pID, err := strconv.ParseUint(poolIDStr, 10, 64)
 		if err != nil {
 			return nil, err
 		}
 		routes = append(routes, types.SwapAmountInRoute{
-			PoolId:        uint64(pID),
+			PoolId:        pID,
 			TokenOutDenom: swapRouteDenomsArray[index],
 		})
 	}
 	return routes, nil
 }
 
-func swapAmountOutRoutes(fs *flag.FlagSet) ([]types.SwapAmountOutRoute, error) {
+func SwapAmountOutRoutes(fs *flag.FlagSet) ([]types.SwapAmountOutRoute, error) {
 	swapRoutePoolIds, err := fs.GetString(FlagSwapRoutePoolIds)
-	swapRoutePoolIdsArray := strings.Split(swapRoutePoolIds, ",")
 	if err != nil {
 		return nil, err
 	}
+	swapRoutePoolIdsArray := strings.Split(swapRoutePoolIds, ",")
 
 	swapRouteDenoms, err := fs.GetString(FlagSwapRouteDenoms)
-	swapRouteDenomsArray := strings.Split(swapRouteDenoms, ",")
 	if err != nil {
 		return nil, err
 	}
+	swapRouteDenomsArray := strings.Split(swapRouteDenoms, ",")
 
 	if len(swapRoutePoolIdsArray) != len(swapRouteDenomsArray) {
 		return nil, errors.New("swap route pool ids and denoms mismatch")
 	}
 
-	routes := []types.SwapAmountOutRoute{}
+	routes := make([]types.SwapAmountOutRoute, 0, len(swapRoutePoolIdsArray))
 	for index, poolIDStr := range swapRoutePoolIdsArray {
-		pID, err := strconv.Atoi(poolIDStr)
+		pID, err := strconv.ParseUint(poolIDStr, 10, 64)
 		if err != nil {
 			return nil, err
 		}
 		routes = append(routes, types.SwapAmountOutRoute{
-			PoolId:       uint64(pID),
+			PoolId:       pID,
 			TokenInDenom: swapRouteDenomsArray[index],
 		})
 	}

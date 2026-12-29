@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"strconv"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -11,8 +12,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var _ = strconv.Itoa(0)
-
 func CmdSetDynamicStoreValue() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-dynamic-store-value [store-id] [address] [value]",
@@ -20,7 +19,10 @@ func CmdSetDynamicStoreValue() *cobra.Command {
 		Long:  MsgHelpLinks("set-dynamic-store-value"),
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
-			argStoreId := types.NewUintFromString(args[0])
+			argStoreId, err := types.ParseUint(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid store-id %q: %w", args[0], err)
+			}
 			argAddress := args[1]
 			argValue, err := strconv.ParseBool(args[2])
 			if err != nil {

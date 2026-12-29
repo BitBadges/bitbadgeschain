@@ -49,7 +49,7 @@ func NewSwapExactAmountInCmd() (*osmocli.TxCliDesc, *types.MsgSwapExactAmountIn)
 		Short:   "swap exact amount in",
 		Example: "bitbadgeschaind tx poolmanager swap-exact-amount-in 2000000ubadge 1 --swap-route-pool-ids 5 --swap-route-denoms uusdc --from val --keyring-backend test -b=block --chain-id=localbitbadges --fees 10000ubadge",
 		CustomFieldParsers: map[string]osmocli.CustomFieldParserFn{
-			"Routes": osmocli.FlagOnlyParser(swapAmountInRoutes),
+			"Routes": osmocli.FlagOnlyParser(SwapAmountInRoutes),
 		},
 		Flags: osmocli.FlagDesc{RequiredFlags: []*flag.FlagSet{FlagSetMultihopSwapRoutes()}},
 	}, &types.MsgSwapExactAmountIn{}
@@ -219,7 +219,7 @@ func NewMsgNewSplitRouteSwapExactAmountIn(fs *flag.FlagSet) ([]types.SwapAmountI
 
 func NewBuildSwapExactAmountOutMsg(clientCtx client.Context, args []string, fs *flag.FlagSet) (sdk.Msg, error) {
 	tokenOutStr, tokenInMaxAmountStr := args[0], args[1]
-	routes, err := swapAmountOutRoutes(fs)
+	routes, err := SwapAmountOutRoutes(fs)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +286,7 @@ func NewCreatePoolCmd() *cobra.Command {
 }
 
 func NewBuildCreateBalancerPoolMsg(clientCtx client.Context, txf tx.Factory, fs *flag.FlagSet) (tx.Factory, sdk.Msg, error) {
-	pool, err := parseCreateBalancerPoolFlags(fs)
+	pool, err := ParseCreateBalancerPoolFlags(fs)
 	if err != nil {
 		return txf, nil, fmt.Errorf("failed to parse pool: %w", err)
 	}

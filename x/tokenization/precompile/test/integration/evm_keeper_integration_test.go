@@ -1381,17 +1381,3 @@ func (suite *EVMKeeperIntegrationTestSuite) TestEVMKeeper_EventEmission_Transfer
 
 	// Events are emitted by the underlying message handlers, no need to check precompile-specific events here
 }
-
-// TestEVMKeeper_EventEmission_AllTransactionMethods tests that all transaction methods work correctly
-// Events are emitted by the underlying message handlers, so we don't check for precompile-specific events
-func (suite *EVMKeeperIntegrationTestSuite) TestEVMKeeper_EventEmission_AllTransactionMethods() {
-	// This test is kept for structure but events are now handled by underlying message handlers
-	suite.T().Skip("Events are emitted by underlying message handlers, not by precompile")
-}
-
-// TestEVMKeeper_EventEmission_QueryMethods tests that query methods work correctly
-// Events are emitted by the underlying message handlers, so we don't check for precompile-specific events
-func (suite *EVMKeeperIntegrationTestSuite) TestEVMKeeper_EventEmission_QueryMethods() {
-	// This test is kept for structure but events are now handled by underlying message handlers
-	suite.T().Skip("Events are emitted by underlying message handlers, not by precompile")
-}

@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -27,23 +28,6 @@ const (
 	signer = "bb15cftznlenkhfl0ykzwl525mczzrvt7y87thrwx"
 )
 
-// var DefaultConsensusParams = &abci.ConsensusParams{
-// 	Block: &abci.BlockParams{
-// 		MaxBytes: 200000,
-// 		MaxGas:   2000000,
-// 	},
-// 	Evidence: &tmproto.EvidenceParams{
-// 		MaxAgeNumBlocks: 302400,
-// 		MaxAgeDuration:  504 * time.Hour, // 3 weeks is the max duration
-// 		MaxBytes:        10000,
-// 	},
-// 	Validator: &tmproto.ValidatorParams{
-// 		PubKeyTypes: []string{
-// 			tmtypes.ABCIPubKeyTypeEd25519,
-// 		},
-// 	},
-// }
-
 type TestSuite struct {
 	suite.Suite
 
@@ -53,47 +37,67 @@ type TestSuite struct {
 	msgServer   types.MsgServer
 }
 
-// Bunch of weird config stuff to setup the app. Inherited most from Cosmos SDK tutorials and existing Cosmos SDK modules.
+var (
+	sharedBaseOnce   sync.Once
+	sharedBaseApp    *bitbadgesapp.App
+	sharedBaseCtx    sdk.Context
+	sharedBaseKeeper keeper.Keeper
+)
+
+// initSharedBase initializes the test app and base funded accounts once per test binary.
+// Each test forks an isolated CacheContext off sharedBaseCtx and restores a clean copy
+// of TokenizationKeeper so state never leaks between tests.
+func initSharedBase() {
+	sharedBaseOnce.Do(func() {
+		app := bitbadgesapp.Setup(false)
+		ctx := app.BaseApp.NewContext(false)
+
+		bobAcc := app.AccountKeeper.NewAccountWithAddress(ctx, sdk.MustAccAddressFromBech32(bob))
+		aliceAcc := app.AccountKeeper.NewAccountWithAddress(ctx, sdk.MustAccAddressFromBech32(alice))
+		charlieAcc := app.AccountKeeper.NewAccountWithAddress(ctx, sdk.MustAccAddressFromBech32(charlie))
+		signerAcc := app.AccountKeeper.NewAccountWithAddress(ctx, sdk.MustAccAddressFromBech32(signer))
+
+		app.AccountKeeper.SetAccount(ctx, bobAcc)
+		app.AccountKeeper.SetAccount(ctx, aliceAcc)
+		app.AccountKeeper.SetAccount(ctx, charlieAcc)
+		app.AccountKeeper.SetAccount(ctx, signerAcc)
+
+		ubadgeAmount := sdkmath.NewInt(100 * 1e9) // 100 BADGE
+		coins := sdk.NewCoins(sdk.NewInt64Coin("ubadge", ubadgeAmount.Int64()))
+
+		banktestutil.FundAccount(ctx, app.BankKeeper, sdk.MustAccAddressFromBech32(bob), coins)
+		banktestutil.FundAccount(ctx, app.BankKeeper, sdk.MustAccAddressFromBech32(alice), coins)
+		banktestutil.FundAccount(ctx, app.BankKeeper, sdk.MustAccAddressFromBech32(charlie), coins)
+		banktestutil.FundAccount(ctx, app.BankKeeper, sdk.MustAccAddressFromBech32(signer), coins)
+
+		sharedBaseApp = app
+		sharedBaseCtx = ctx
+		sharedBaseKeeper = keeper.CloneKeeperForTest(app.TokenizationKeeper)
+	})
+}
+
+func (suite *TestSuite) SetupSuite() {
+	initSharedBase()
+}
+
+// SetupTest forks an isolated CacheContext off the shared base app state.
 func (suite *TestSuite) SetupTest() {
-	app := bitbadgesapp.Setup(
-		false,
-	)
+	initSharedBase()
 
-	ctx := app.BaseApp.NewContext(false)
+	// Restore clean TokenizationKeeper state so tests mutating keeper pointers or
+	// custom checkers/verifiers cannot affect subsequent tests.
+	*sharedBaseApp.TokenizationKeeper = keeper.CloneKeeperForTest(&sharedBaseKeeper)
 
-	// app.AccountKeeper.SetParams(ctx, authtypes.DefaultParams())
+	ctx, _ := sharedBaseCtx.CacheContext()
+	ctx = ctx.WithBlockTime(time.Now()).WithEventManager(sdk.NewEventManager())
 
-	queryHelper := baseapp.NewQueryServerTestHelper(ctx, app.AppCodec().InterfaceRegistry())
+	queryHelper := baseapp.NewQueryServerTestHelper(ctx, sharedBaseApp.AppCodec().InterfaceRegistry())
 	queryClient := types.NewQueryClient(queryHelper)
 
-	suite.app = app
+	suite.app = sharedBaseApp
 	suite.ctx = ctx
-	suite.msgServer = keeper.NewMsgServerImpl(app.TokenizationKeeper)
+	suite.msgServer = keeper.NewMsgServerImpl(sharedBaseApp.TokenizationKeeper)
 	suite.queryClient = queryClient
-
-	bob_acc := suite.app.AccountKeeper.NewAccountWithAddress(suite.ctx, sdk.MustAccAddressFromBech32(bob))
-	alice_acc := suite.app.AccountKeeper.NewAccountWithAddress(suite.ctx, sdk.MustAccAddressFromBech32(alice))
-	charlie_acc := suite.app.AccountKeeper.NewAccountWithAddress(suite.ctx, sdk.MustAccAddressFromBech32(charlie))
-	signer_acc := suite.app.AccountKeeper.NewAccountWithAddress(suite.ctx, sdk.MustAccAddressFromBech32(signer))
-
-	suite.app.AccountKeeper.SetAccount(suite.ctx, bob_acc)
-	suite.app.AccountKeeper.SetAccount(suite.ctx, alice_acc)
-	suite.app.AccountKeeper.SetAccount(suite.ctx, charlie_acc)
-	suite.app.AccountKeeper.SetAccount(suite.ctx, signer_acc)
-	//initialize bob with 1000 coins
-
-	suite.ctx = suite.ctx.WithBlockTime(time.Now())
-
-	// for i := uint64(0); i < 1000; i++ {
-	// 	suite.app.AccountKeeper.SetAccount(suite.ctx, suite.app.AccountKeeper.NewAccountWithAddress(suite.ctx, sdk.AccAddress([]byte{byte(i)})))
-	// }
-
-	ubadgeAmount := sdkmath.NewInt(100 * 1e9) // 100 BADGE
-
-	banktestutil.FundAccount(suite.ctx, suite.app.BankKeeper, sdk.MustAccAddressFromBech32(bob), sdk.NewCoins(sdk.NewInt64Coin("ubadge", ubadgeAmount.Int64())))
-	banktestutil.FundAccount(suite.ctx, suite.app.BankKeeper, sdk.MustAccAddressFromBech32(alice), sdk.NewCoins(sdk.NewInt64Coin("ubadge", ubadgeAmount.Int64())))
-	banktestutil.FundAccount(suite.ctx, suite.app.BankKeeper, sdk.MustAccAddressFromBech32(charlie), sdk.NewCoins(sdk.NewInt64Coin("ubadge", ubadgeAmount.Int64())))
-	banktestutil.FundAccount(suite.ctx, suite.app.BankKeeper, sdk.MustAccAddressFromBech32(signer), sdk.NewCoins(sdk.NewInt64Coin("ubadge", ubadgeAmount.Int64())))
 }
 
 func TestTokenizationKeeperTestSuite(t *testing.T) {
