@@ -62,8 +62,7 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 	initiatedBy string,
 ) ([]CoinTransfers, error) {
 	// Calculate protocol fees for all denoms (0.1% of each denom transferred, rounded up)
-	protocolFees := sdk.NewCoins()
-	denomAmounts := make(map[string]*big.Int)
+	denomAmounts := make(map[string]*big.Int, len(coinTransfers))
 
 	for _, coinTransfer := range coinTransfers {
 		amount, ok := new(big.Int).SetString(coinTransfer.Amount, 10)
@@ -89,6 +88,9 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 	}
 	sort.Strings(denoms)
 
+	// denoms is strictly ascending and deduplicated and only positive amounts are appended,
+	// so direct append produces the exact canonical sdk.Coins in O(D) instead of O(D^2).
+	protocolFees := make(sdk.Coins, 0, len(denoms))
 	for _, denom := range denoms {
 		if err := sdk.ValidateDenom(denom); err != nil {
 			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom %q: %s", denom, err)
@@ -100,7 +102,7 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 		}
 
 		if protocolFee.IsPositive() {
-			protocolFees = protocolFees.Add(sdk.NewCoin(denom, protocolFee))
+			protocolFees = append(protocolFees, sdk.NewCoin(denom, protocolFee))
 		}
 	}
 

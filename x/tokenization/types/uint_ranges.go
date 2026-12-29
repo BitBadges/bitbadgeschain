@@ -305,60 +305,320 @@ func RemoveUintRangesFromUintRanges(idsToRemove []*UintRange, rangeToRemoveFrom 
 	// Fast O(k + m) two-pointer sweep when both slices are valid, strictly sorted,
 	// and non-overlapping (adjacent ranges allowed). Emits both remaining and
 	// removedRanges in the exact same order as the reference nested loop, without
-	// mutating inputs or aliasing caller pointers. Falls back on unsorted,
-	// overlapping, inverted, or nil inputs to preserve 100% edge-case parity.
-	if !isStrictlySortedDisjoint(idsToRemove) || !isStrictlySortedDisjoint(rangeToRemoveFrom) {
+	// mutating inputs or aliasing caller pointers.
+	if isStrictlySortedDisjoint(idsToRemove) && isStrictlySortedDisjoint(rangeToRemoveFrom) {
+		remaining := make([]*UintRange, 0, len(rangeToRemoveFrom))
+		removed := make([]*UintRange, 0)
+		i := 0
+		for _, a := range rangeToRemoveFrom {
+			curStart := a.Start
+			curEnd := a.End
+			hasCur := true
+
+			for i < len(idsToRemove) && idsToRemove[i].End.LT(curStart) {
+				i++
+			}
+
+			for i < len(idsToRemove) && !idsToRemove[i].Start.GT(curEnd) {
+				r := idsToRemove[i]
+				if r.Start.GT(curStart) {
+					// Underflow impossible: r.Start > curStart >= 0.
+					remaining = append(remaining, CreateUintRange(curStart, r.Start.SubUint64(1)))
+				}
+
+				remStart := curStart
+				if r.Start.GT(remStart) {
+					remStart = r.Start
+				}
+				remEnd := curEnd
+				if r.End.LT(remEnd) {
+					remEnd = r.End
+				}
+				removed = append(removed, CreateUintRange(remStart, remEnd))
+
+				if r.End.LT(curEnd) {
+					// Overflow impossible: r.End < curEnd <= MaxUint256.
+					curStart = r.End.AddUint64(1)
+					i++
+				} else {
+					hasCur = false
+					if r.End.Equal(curEnd) {
+						i++
+					}
+					break
+				}
+			}
+
+			if hasCur {
+				remaining = append(remaining, CreateUintRange(curStart, curEnd))
+			}
+		}
+
+		return remaining, removed
+	}
+
+	// For tiny or malformed (nil/inverted) inputs, preserve exact legacy behavior directly.
+	if len(idsToRemove)*len(rangeToRemoveFrom) <= 64 {
+		return removeUintRangesFromUintRangesSlow(idsToRemove, rangeToRemoveFrom)
+	}
+	validRemove, _ := checkValidAndSortedByStart(idsToRemove)
+	if !validRemove {
+		return removeUintRangesFromUintRangesSlow(idsToRemove, rangeToRemoveFrom)
+	}
+	validBase, _ := checkValidAndSortedByStart(rangeToRemoveFrom)
+	if !validBase {
 		return removeUintRangesFromUintRangesSlow(idsToRemove, rangeToRemoveFrom)
 	}
 
-	remaining := make([]*UintRange, 0, len(rangeToRemoveFrom))
-	removed := make([]*UintRange, 0)
-	i := 0
-	for _, a := range rangeToRemoveFrom {
-		curStart := a.Start
-		curEnd := a.End
-		hasCur := true
+	// O((k + m + H) log(m + k)) augmented interval AVL tree for arbitrary valid
+	// unsorted/overlapping inputs. Every surviving segment carries its original index
+	// origIdx so both removedRanges and remaining are emitted in the exact same order
+	// as removeUintRangesFromUintRangesSlow.
+	return removeUintRangesIntervalTree(idsToRemove, rangeToRemoveFrom)
+}
 
-		for i < len(idsToRemove) && idsToRemove[i].End.LT(curStart) {
-			i++
+type intervalAVLNode struct {
+	origIdx int
+	r       *UintRange
+	maxEnd  sdkmath.Uint
+	left    *intervalAVLNode
+	right   *intervalAVLNode
+	height  int
+}
+
+func intervalAVLHeight(n *intervalAVLNode) int {
+	if n == nil {
+		return 0
+	}
+	return n.height
+}
+
+func intervalAVLUpdate(n *intervalAVLNode) {
+	lh := intervalAVLHeight(n.left)
+	rh := intervalAVLHeight(n.right)
+	if lh > rh {
+		n.height = lh + 1
+	} else {
+		n.height = rh + 1
+	}
+	maxEnd := n.r.End
+	if n.left != nil && n.left.maxEnd.GT(maxEnd) {
+		maxEnd = n.left.maxEnd
+	}
+	if n.right != nil && n.right.maxEnd.GT(maxEnd) {
+		maxEnd = n.right.maxEnd
+	}
+	n.maxEnd = maxEnd
+}
+
+func intervalAVLRotateRight(y *intervalAVLNode) *intervalAVLNode {
+	x := y.left
+	t2 := x.right
+	x.right = y
+	y.left = t2
+	intervalAVLUpdate(y)
+	intervalAVLUpdate(x)
+	return x
+}
+
+func intervalAVLRotateLeft(x *intervalAVLNode) *intervalAVLNode {
+	y := x.right
+	t2 := y.left
+	y.left = x
+	x.right = t2
+	intervalAVLUpdate(x)
+	intervalAVLUpdate(y)
+	return y
+}
+
+func intervalAVLRebalance(n *intervalAVLNode) *intervalAVLNode {
+	intervalAVLUpdate(n)
+	bal := intervalAVLHeight(n.left) - intervalAVLHeight(n.right)
+	if bal > 1 {
+		if intervalAVLHeight(n.left.left) < intervalAVLHeight(n.left.right) {
+			n.left = intervalAVLRotateLeft(n.left)
 		}
-
-		for i < len(idsToRemove) && !idsToRemove[i].Start.GT(curEnd) {
-			r := idsToRemove[i]
-			if r.Start.GT(curStart) {
-				// Underflow impossible: r.Start > curStart >= 0.
-				remaining = append(remaining, CreateUintRange(curStart, r.Start.SubUint64(1)))
-			}
-
-			remStart := curStart
-			if r.Start.GT(remStart) {
-				remStart = r.Start
-			}
-			remEnd := curEnd
-			if r.End.LT(remEnd) {
-				remEnd = r.End
-			}
-			removed = append(removed, CreateUintRange(remStart, remEnd))
-
-			if r.End.LT(curEnd) {
-				// Overflow impossible: r.End < curEnd <= MaxUint256.
-				curStart = r.End.AddUint64(1)
-				i++
-			} else {
-				hasCur = false
-				if r.End.Equal(curEnd) {
-					i++
-				}
-				break
-			}
+		return intervalAVLRotateRight(n)
+	}
+	if bal < -1 {
+		if intervalAVLHeight(n.right.right) < intervalAVLHeight(n.right.left) {
+			n.right = intervalAVLRotateRight(n.right)
 		}
+		return intervalAVLRotateLeft(n)
+	}
+	return n
+}
 
-		if hasCur {
-			remaining = append(remaining, CreateUintRange(curStart, curEnd))
+func cmpIntervalKey(startA sdkmath.Uint, origA int, startB sdkmath.Uint, origB int) int {
+	if startA.LT(startB) {
+		return -1
+	}
+	if startA.GT(startB) {
+		return 1
+	}
+	if origA < origB {
+		return -1
+	}
+	if origA > origB {
+		return 1
+	}
+	return 0
+}
+
+func intervalAVLInsert(n *intervalAVLNode, origIdx int, r *UintRange) *intervalAVLNode {
+	if n == nil {
+		return &intervalAVLNode{origIdx: origIdx, r: r, maxEnd: r.End, height: 1}
+	}
+	if cmpIntervalKey(r.Start, origIdx, n.r.Start, n.origIdx) < 0 {
+		n.left = intervalAVLInsert(n.left, origIdx, r)
+	} else {
+		n.right = intervalAVLInsert(n.right, origIdx, r)
+	}
+	return intervalAVLRebalance(n)
+}
+
+func intervalAVLPopMin(n *intervalAVLNode) (*intervalAVLNode, *intervalAVLNode) {
+	if n.left == nil {
+		return n.right, n
+	}
+	var minNode *intervalAVLNode
+	n.left, minNode = intervalAVLPopMin(n.left)
+	return intervalAVLRebalance(n), minNode
+}
+
+func intervalAVLDelete(n *intervalAVLNode, start sdkmath.Uint, origIdx int) *intervalAVLNode {
+	if n == nil {
+		return nil
+	}
+	cmp := cmpIntervalKey(start, origIdx, n.r.Start, n.origIdx)
+	if cmp < 0 {
+		n.left = intervalAVLDelete(n.left, start, origIdx)
+		return intervalAVLRebalance(n)
+	}
+	if cmp > 0 {
+		n.right = intervalAVLDelete(n.right, start, origIdx)
+		return intervalAVLRebalance(n)
+	}
+	if n.left == nil {
+		return n.right
+	}
+	if n.right == nil {
+		return n.left
+	}
+	newRight, succ := intervalAVLPopMin(n.right)
+	succ.left = n.left
+	succ.right = newRight
+	return intervalAVLRebalance(succ)
+}
+
+func intervalAVLQueryOverlaps(n *intervalAVLNode, qStart, qEnd sdkmath.Uint, hits *[]*intervalAVLNode) {
+	if n == nil || n.maxEnd.LT(qStart) {
+		return
+	}
+	if n.left != nil && !n.left.maxEnd.LT(qStart) {
+		intervalAVLQueryOverlaps(n.left, qStart, qEnd, hits)
+	}
+	if n.r.Start.GT(qEnd) {
+		// All nodes in n.right have Start >= n.r.Start > qEnd.
+		return
+	}
+	if !n.r.End.LT(qStart) {
+		*hits = append(*hits, n)
+	}
+	if n.right != nil && !n.right.maxEnd.LT(qStart) {
+		intervalAVLQueryOverlaps(n.right, qStart, qEnd, hits)
+	}
+}
+
+func intervalAVLCollect(n *intervalAVLNode, out *[]*intervalAVLNode) {
+	if n == nil {
+		return
+	}
+	intervalAVLCollect(n.left, out)
+	*out = append(*out, n)
+	intervalAVLCollect(n.right, out)
+}
+
+func intervalAVLBuildSorted(nodes []*intervalAVLNode) *intervalAVLNode {
+	if len(nodes) == 0 {
+		return nil
+	}
+	mid := len(nodes) / 2
+	n := nodes[mid]
+	n.left = intervalAVLBuildSorted(nodes[:mid])
+	n.right = intervalAVLBuildSorted(nodes[mid+1:])
+	intervalAVLUpdate(n)
+	return n
+}
+
+func cmpIntervalOrigOrder(a, b *intervalAVLNode) int {
+	if a.origIdx < b.origIdx {
+		return -1
+	}
+	if a.origIdx > b.origIdx {
+		return 1
+	}
+	if a.r.Start.LT(b.r.Start) {
+		return -1
+	}
+	if a.r.Start.GT(b.r.Start) {
+		return 1
+	}
+	return 0
+}
+
+func removeUintRangesIntervalTree(idsToRemove []*UintRange, rangeToRemoveFrom []*UintRange) ([]*UintRange, []*UintRange) {
+	m := len(rangeToRemoveFrom)
+	initNodes := make([]*intervalAVLNode, m)
+	nodePool := make([]intervalAVLNode, m)
+	for j, r := range rangeToRemoveFrom {
+		nodePool[j] = intervalAVLNode{origIdx: j, r: r, maxEnd: r.End, height: 1}
+		initNodes[j] = &nodePool[j]
+	}
+	slices.SortFunc(initNodes, func(a, b *intervalAVLNode) int {
+		return cmpIntervalKey(a.r.Start, a.origIdx, b.r.Start, b.origIdx)
+	})
+	root := intervalAVLBuildSorted(initNodes)
+
+	removedRanges := []*UintRange{}
+	hits := make([]*intervalAVLNode, 0, 8)
+	for _, handledValue := range idsToRemove {
+		if root == nil {
+			break
+		}
+		hits = hits[:0]
+		intervalAVLQueryOverlaps(root, handledValue.Start, handledValue.End, &hits)
+		if len(hits) == 0 {
+			continue
+		}
+		if len(hits) > 1 {
+			slices.SortFunc(hits, cmpIntervalOrigOrder)
+		}
+		for _, h := range hits {
+			origIdx := h.origIdx
+			oldRange := h.r
+			after, removed := RemoveUintRangeFromUintRange(handledValue, oldRange)
+			removedRanges = append(removedRanges, removed...)
+			root = intervalAVLDelete(root, oldRange.Start, origIdx)
+			for _, piece := range after {
+				root = intervalAVLInsert(root, origIdx, piece)
+			}
 		}
 	}
 
-	return remaining, removed
+	if root == nil {
+		return []*UintRange{}, removedRanges
+	}
+
+	remainingNodes := make([]*intervalAVLNode, 0, m)
+	intervalAVLCollect(root, &remainingNodes)
+	slices.SortFunc(remainingNodes, cmpIntervalOrigOrder)
+
+	remaining := make([]*UintRange, len(remainingNodes))
+	for i, n := range remainingNodes {
+		remaining[i] = n.r
+	}
+	return remaining, removedRanges
 }
 
 func removeUintRangesFromUintRangesSlow(idsToRemove []*UintRange, rangeToRemoveFrom []*UintRange) ([]*UintRange, []*UintRange) {

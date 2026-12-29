@@ -3,6 +3,7 @@ package keeper
 import (
 	"context"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -290,6 +291,99 @@ func subtractRect(rem []rect2D, c rect2D) []rect2D {
 	return next
 }
 
+type userBalanceRect struct {
+	idStart   sdkmath.Uint
+	idEnd     sdkmath.Uint
+	timeStart sdkmath.Uint
+	timeEnd   sdkmath.Uint
+	amount    sdkmath.Uint
+}
+
+type userBalanceIdIndex struct {
+	rects     []userBalanceRect
+	subMaxEnd []sdkmath.Uint
+}
+
+func buildUserBalanceIdIndex(userBalances []*types.Balance, totalRects int) userBalanceIdIndex {
+	rects := make([]userBalanceRect, 0, totalRects)
+	for _, b := range userBalances {
+		for _, bIdRange := range b.TokenIds {
+			for _, bTimeRange := range b.OwnershipTimes {
+				rects = append(rects, userBalanceRect{
+					idStart:   bIdRange.Start,
+					idEnd:     bIdRange.End,
+					timeStart: bTimeRange.Start,
+					timeEnd:   bTimeRange.End,
+					amount:    b.Amount,
+				})
+			}
+		}
+	}
+	slices.SortFunc(rects, func(a, b userBalanceRect) int {
+		if a.idStart.LT(b.idStart) {
+			return -1
+		}
+		if a.idStart.GT(b.idStart) {
+			return 1
+		}
+		if a.idEnd.LT(b.idEnd) {
+			return -1
+		}
+		if a.idEnd.GT(b.idEnd) {
+			return 1
+		}
+		return 0
+	})
+	subMaxEnd := make([]sdkmath.Uint, len(rects))
+	if len(rects) > 0 {
+		fillSubMaxEnd(rects, subMaxEnd, 0, len(rects)-1)
+	}
+	return userBalanceIdIndex{rects: rects, subMaxEnd: subMaxEnd}
+}
+
+func fillSubMaxEnd(rects []userBalanceRect, subMaxEnd []sdkmath.Uint, lo, hi int) sdkmath.Uint {
+	mid := lo + (hi-lo)/2
+	maxEnd := rects[mid].idEnd
+	if lo <= mid-1 {
+		leftMax := fillSubMaxEnd(rects, subMaxEnd, lo, mid-1)
+		if leftMax.GT(maxEnd) {
+			maxEnd = leftMax
+		}
+	}
+	if mid+1 <= hi {
+		rightMax := fillSubMaxEnd(rects, subMaxEnd, mid+1, hi)
+		if rightMax.GT(maxEnd) {
+			maxEnd = rightMax
+		}
+	}
+	subMaxEnd[mid] = maxEnd
+	return maxEnd
+}
+
+func (idx *userBalanceIdIndex) queryOverlapping(lo, hi int, qStart, qEnd sdkmath.Uint, fn func(userBalanceRect) error) error {
+	if lo > hi {
+		return nil
+	}
+	mid := lo + (hi-lo)/2
+	if idx.subMaxEnd[mid].LT(qStart) {
+		return nil
+	}
+	if err := idx.queryOverlapping(lo, mid-1, qStart, qEnd, fn); err != nil {
+		return err
+	}
+	r := idx.rects[mid]
+	if r.idStart.GT(qEnd) {
+		// Every element in [mid..hi] has idStart >= r.idStart > qEnd.
+		return nil
+	}
+	if !r.idEnd.LT(qStart) {
+		if err := fn(r); err != nil {
+			return err
+		}
+	}
+	return idx.queryOverlapping(mid+1, hi, qStart, qEnd, fn)
+}
+
 // calculateMaxWrappableAmountFast computes the exact same maximum wrappable amount as
 // Keeper.calculateMaxWrappableAmount using direct 2D range intersection and coverage
 // tracking, falling back to Keeper.calculateMaxWrappableAmount only on malformed/inverted ranges.
@@ -307,6 +401,7 @@ func (q Querier) calculateMaxWrappableAmountFast(ctx sdk.Context, userBalances [
 	}
 
 	// Pre-validate userBalances ranges once so the inner loop assumes valid non-inverted ranges.
+	totalUserRects := 0
 	for _, b := range userBalances {
 		if b == nil {
 			return q.Keeper.calculateMaxWrappableAmount(ctx, userBalances, path)
@@ -321,7 +416,13 @@ func (q Querier) calculateMaxWrappableAmountFast(ctx sdk.Context, userBalances [
 				return q.Keeper.calculateMaxWrappableAmount(ctx, userBalances, path)
 			}
 		}
+		totalUserRects += len(b.TokenIds) * len(b.OwnershipTimes)
 	}
+
+	var (
+		rectIndex     userBalanceIdIndex
+		rectIndexInit bool
+	)
 
 	var minConversions *sdkmath.Uint
 
@@ -347,6 +448,12 @@ func (q Querier) calculateMaxWrappableAmountFast(ctx sdk.Context, userBalances [
 			}
 		}
 
+		useIndex := totalUserRects > 8 && (len(path.Conversion.SideB) > 1 || len(pathBalance.TokenIds)*len(pathBalance.OwnershipTimes) > 1)
+		if useIndex && !rectIndexInit {
+			rectIndex = buildUserBalanceIdIndex(userBalances, totalUserRects)
+			rectIndexInit = true
+		}
+
 		hasMinUserAmount := false
 		var minUserAmount sdkmath.Uint
 
@@ -362,43 +469,62 @@ func (q Querier) calculateMaxWrappableAmountFast(ctx sdk.Context, userBalances [
 				matchedAny := false
 				var rem []rect2D
 
-				for _, b := range userBalances {
-					for _, bIdRange := range b.TokenIds {
-						if bIdRange.End.LT(qRect.idStart) || bIdRange.Start.GT(qRect.idEnd) {
-							continue
+				visitRect := func(r userBalanceRect) error {
+					if r.timeEnd.LT(qRect.timeStart) || r.timeStart.GT(qRect.timeEnd) {
+						return nil
+					}
+					if r.amount.IsNil() {
+						return sdkerrors.Wrap(types.ErrAmountNilInArbitraryValue, "")
+					}
+					if !hasMinUserAmount || r.amount.LT(minUserAmount) {
+						minUserAmount = r.amount
+						hasMinUserAmount = true
+					}
+					if !fullyCovered {
+						if r.idStart.LTE(qRect.idStart) && r.idEnd.GTE(qRect.idEnd) &&
+							r.timeStart.LTE(qRect.timeStart) && r.timeEnd.GTE(qRect.timeEnd) {
+							fullyCovered = true
+							rem = nil
+						} else {
+							if !matchedAny {
+								rem = []rect2D{qRect}
+							}
+							rem = subtractRect(rem, rect2D{
+								idStart:   r.idStart,
+								idEnd:     r.idEnd,
+								timeStart: r.timeStart,
+								timeEnd:   r.timeEnd,
+							})
+							if len(rem) == 0 {
+								fullyCovered = true
+							}
 						}
-						for _, bTimeRange := range b.OwnershipTimes {
-							if bTimeRange.End.LT(qRect.timeStart) || bTimeRange.Start.GT(qRect.timeEnd) {
+					}
+					matchedAny = true
+					return nil
+				}
+
+				if useIndex {
+					if err := rectIndex.queryOverlapping(0, len(rectIndex.rects)-1, qRect.idStart, qRect.idEnd, visitRect); err != nil {
+						return sdkmath.NewUint(0), err
+					}
+				} else {
+					for _, b := range userBalances {
+						for _, bIdRange := range b.TokenIds {
+							if bIdRange.End.LT(qRect.idStart) || bIdRange.Start.GT(qRect.idEnd) {
 								continue
 							}
-							if b.Amount.IsNil() {
-								return sdkmath.NewUint(0), sdkerrors.Wrap(types.ErrAmountNilInArbitraryValue, "")
-							}
-							if !hasMinUserAmount || b.Amount.LT(minUserAmount) {
-								minUserAmount = b.Amount
-								hasMinUserAmount = true
-							}
-							if !fullyCovered {
-								if bIdRange.Start.LTE(qRect.idStart) && bIdRange.End.GTE(qRect.idEnd) &&
-									bTimeRange.Start.LTE(qRect.timeStart) && bTimeRange.End.GTE(qRect.timeEnd) {
-									fullyCovered = true
-									rem = nil
-								} else {
-									if !matchedAny {
-										rem = []rect2D{qRect}
-									}
-									rem = subtractRect(rem, rect2D{
-										idStart:   bIdRange.Start,
-										idEnd:     bIdRange.End,
-										timeStart: bTimeRange.Start,
-										timeEnd:   bTimeRange.End,
-									})
-									if len(rem) == 0 {
-										fullyCovered = true
-									}
+							for _, bTimeRange := range b.OwnershipTimes {
+								if err := visitRect(userBalanceRect{
+									idStart:   bIdRange.Start,
+									idEnd:     bIdRange.End,
+									timeStart: bTimeRange.Start,
+									timeEnd:   bTimeRange.End,
+									amount:    b.Amount,
+								}); err != nil {
+									return sdkmath.NewUint(0), err
 								}
 							}
-							matchedAny = true
 						}
 					}
 				}
