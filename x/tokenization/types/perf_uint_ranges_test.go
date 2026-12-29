@@ -507,4 +507,88 @@ func TestRemoveUintRangesFromUintRanges_Parity(t *testing.T) {
 		requireRangesEqual(t, wantRem, gotRem, "trial %d remaining mismatch", trial)
 		requireRangesEqual(t, wantRemoved, gotRemoved, "trial %d removed mismatch", trial)
 	}
+
+	// Strict nil-vs-empty slice parity when rangeToRemoveFrom == nil and len(idsToRemove) > 0
+	t.Run("nil_from_with_nonempty_toRemove", func(t *testing.T) {
+		toRemove := []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(5))}
+		wantRem, wantRemoved := refRemoveUintRangesFromUintRanges(toRemove, nil)
+		gotRem, gotRemoved := RemoveUintRangesFromUintRanges(toRemove, nil)
+		require.NotNil(t, wantRem)
+		require.NotNil(t, gotRem)
+		require.Empty(t, gotRem)
+		require.NotNil(t, gotRemoved)
+		require.Empty(t, gotRemoved)
+		requireRangesEqual(t, wantRem, gotRem)
+		requireRangesEqual(t, wantRemoved, gotRemoved)
+	})
+
+	// Fallback parity for nil slice elements and uninitialized sdkmath.Uint{} fields
+	t.Run("nil_elements_and_uninitialized_uint_fallback_parity", func(t *testing.T) {
+		validOne := []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(5))}
+		withNilElem := []*UintRange{CreateUintRange(sdkmath.NewUint(1), sdkmath.NewUint(5)), nil}
+		withNilStart := []*UintRange{{Start: sdkmath.Uint{}, End: sdkmath.NewUint(5)}}
+		withNilEnd := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.Uint{}}}
+
+		didPanic := func(fn func()) (panicked bool) {
+			defer func() {
+				if r := recover(); r != nil {
+					panicked = true
+				}
+			}()
+			fn()
+			return false
+		}
+
+		// AssertRangesDoNotOverlapAtAll: nil element after early overlap returns ErrRangesOverlap
+		require.Equal(t,
+			refAssertRangesDoNotOverlapAtAll(validOne, withNilElem),
+			AssertRangesDoNotOverlapAtAll(validOne, withNilElem),
+		)
+		// AssertRangesDoNotOverlapAtAll: nil element reached without prior overlap matches reference panic parity
+		noOverlap := []*UintRange{CreateUintRange(sdkmath.NewUint(10), sdkmath.NewUint(20))}
+		require.Equal(t,
+			didPanic(func() { _ = refAssertRangesDoNotOverlapAtAll(noOverlap, withNilElem) }),
+			didPanic(func() { _ = AssertRangesDoNotOverlapAtAll(noOverlap, withNilElem) }),
+		)
+		require.Equal(t,
+			didPanic(func() { _ = refAssertRangesDoNotOverlapAtAll(withNilStart, validOne) }),
+			didPanic(func() { _ = AssertRangesDoNotOverlapAtAll(withNilStart, validOne) }),
+		)
+		require.Equal(t,
+			didPanic(func() { _ = refAssertRangesDoNotOverlapAtAll(validOne, withNilEnd) }),
+			didPanic(func() { _ = AssertRangesDoNotOverlapAtAll(validOne, withNilEnd) }),
+		)
+
+		// InvertUintRanges: nil element / uninitialized Start or End / uninitialized minId or maxId fallback parity
+		require.Equal(t,
+			didPanic(func() { _ = refInvertUintRanges(withNilElem, sdkmath.NewUint(1), sdkmath.NewUint(10)) }),
+			didPanic(func() { _ = InvertUintRanges(withNilElem, sdkmath.NewUint(1), sdkmath.NewUint(10)) }),
+		)
+		require.Equal(t,
+			didPanic(func() { _ = refInvertUintRanges(withNilStart, sdkmath.NewUint(1), sdkmath.NewUint(10)) }),
+			didPanic(func() { _ = InvertUintRanges(withNilStart, sdkmath.NewUint(1), sdkmath.NewUint(10)) }),
+		)
+		require.Equal(t,
+			didPanic(func() { _ = refInvertUintRanges(withNilEnd, sdkmath.NewUint(1), sdkmath.NewUint(10)) }),
+			didPanic(func() { _ = InvertUintRanges(withNilEnd, sdkmath.NewUint(1), sdkmath.NewUint(10)) }),
+		)
+		require.Equal(t,
+			didPanic(func() { _ = refInvertUintRanges(validOne, sdkmath.Uint{}, sdkmath.NewUint(10)) }),
+			didPanic(func() { _ = InvertUintRanges(validOne, sdkmath.Uint{}, sdkmath.NewUint(10)) }),
+		)
+
+		// RemoveUintRangesFromUintRanges: nil element / uninitialized Uint fallback parity
+		require.Equal(t,
+			didPanic(func() { _, _ = refRemoveUintRangesFromUintRanges(withNilElem, DeepCopyRanges(validOne)) }),
+			didPanic(func() { _, _ = RemoveUintRangesFromUintRanges(withNilElem, DeepCopyRanges(validOne)) }),
+		)
+		require.Equal(t,
+			didPanic(func() { _, _ = refRemoveUintRangesFromUintRanges(withNilStart, DeepCopyRanges(validOne)) }),
+			didPanic(func() { _, _ = RemoveUintRangesFromUintRanges(withNilStart, DeepCopyRanges(validOne)) }),
+		)
+		require.Equal(t,
+			didPanic(func() { _, _ = refRemoveUintRangesFromUintRanges(validOne, withNilEnd) }),
+			didPanic(func() { _, _ = RemoveUintRangesFromUintRanges(validOne, withNilEnd) }),
+		)
+	})
 }

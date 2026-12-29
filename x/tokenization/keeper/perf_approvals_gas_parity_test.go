@@ -388,6 +388,126 @@ func TestHandleAutoDeletions_GasAndStateParity(t *testing.T) {
 		require.Equal(t, wantFrom.OutgoingApprovals, gotFrom.OutgoingApprovals)
 		require.Equal(t, wantTo.IncomingApprovals, gotTo.IncomingApprovals)
 	})
+
+	// Explicit duplicate ApprovalId at collection level:
+	// - First "dup-col" deletes via AfterOneUse (triggers SetCollectionInStore #1)
+	// - Second "dup-col" stays retained via AfterOverallMaxNumTransfers (reads KVStore tracker on every use!)
+	// - "seq-del" deletes on a later approvalsUsed entry (triggers SetCollectionInStore #2 with updated slice)
+	t.Run("collection_level_duplicate_approval_ids_and_sequential_writes", func(t *testing.T) {
+		colOrig, found := k.GetCollectionFromStore(baseCtx, collectionId)
+		require.True(t, found)
+
+		// Seed tracker for dup-col below threshold so it performs a KVStore read without deleting
+		require.NoError(t, k.SetApprovalTrackerInStore(
+			baseCtx,
+			collectionId,
+			"",
+			"dup-col",
+			"trk-dup-col",
+			types.ApprovalTracker{
+				NumTransfers:  sdkmath.NewUint(1),
+				LastUpdatedAt: sdkmath.NewUint(uint64(baseCtx.BlockTime().UnixMilli())),
+			},
+			"collection",
+			"overall",
+			"",
+		))
+
+		dupCols := []*types.CollectionApproval{
+			{
+				FromListId:        "All",
+				ToListId:          "All",
+				InitiatedByListId: "All",
+				TransferTimes:     fullRanges,
+				TokenIds:          fullRanges,
+				OwnershipTimes:    fullRanges,
+				ApprovalId:        "dup-col",
+				Version:           sdkmath.NewUint(0),
+				ApprovalCriteria: &types.ApprovalCriteria{
+					AutoDeletionOptions: &types.AutoDeletionOptions{AfterOneUse: true},
+				},
+			},
+			{
+				FromListId:        "All",
+				ToListId:          "All",
+				InitiatedByListId: "All",
+				TransferTimes:     fullRanges,
+				TokenIds:          fullRanges,
+				OwnershipTimes:    fullRanges,
+				ApprovalId:        "dup-col",
+				Version:           sdkmath.NewUint(0),
+				ApprovalCriteria: &types.ApprovalCriteria{
+					AutoDeletionOptions: &types.AutoDeletionOptions{AfterOverallMaxNumTransfers: true},
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(5), // > 1 -> retained, reads tracker each time
+						AmountTrackerId:        "trk-dup-col",
+					},
+				},
+			},
+			{
+				FromListId:        "All",
+				ToListId:          "All",
+				InitiatedByListId: "All",
+				TransferTimes:     fullRanges,
+				TokenIds:          fullRanges,
+				OwnershipTimes:    fullRanges,
+				ApprovalId:        "seq-del",
+				Version:           sdkmath.NewUint(0),
+				ApprovalCriteria: &types.ApprovalCriteria{
+					AutoDeletionOptions: &types.AutoDeletionOptions{AfterOneUse: true},
+				},
+			},
+			{
+				FromListId:        "All",
+				ToListId:          "All",
+				InitiatedByListId: "All",
+				TransferTimes:     fullRanges,
+				TokenIds:          fullRanges,
+				OwnershipTimes:    fullRanges,
+				ApprovalId:        "keep-col",
+				Version:           sdkmath.NewUint(0),
+			},
+		}
+
+		used := []keeper.ApprovalsUsed{
+			{ApprovalId: "dup-col", ApprovalLevel: "collection"}, // deletes first dup-col (SetCollectionInStore #1), reads tracker for second dup-col
+			{ApprovalId: "dup-col", ApprovalLevel: "collection"}, // first already deleted; reads tracker for second dup-col again (no store write)
+			{ApprovalId: "seq-del", ApprovalLevel: "collection"}, // deletes seq-del (SetCollectionInStore #2)
+			{ApprovalId: "dup-col", ApprovalLevel: "collection"}, // reads tracker for second dup-col a third time
+		}
+
+		refCtx, _ := baseCtx.CacheContext()
+		refCtx = refCtx.WithGasMeter(storetypes.NewGasMeter(100_000_000))
+		refCol := *colOrig
+		refCol.CollectionApprovals = append([]*types.CollectionApproval(nil), dupCols...)
+		refFrom := &types.UserBalanceStore{}
+		refTo := &types.UserBalanceStore{}
+		wantFrom, wantTo, wantErr := refHandleAutoDeletions(k, refCtx, &refCol, refFrom, refTo, used)
+
+		liveCtx, _ := baseCtx.CacheContext()
+		liveCtx = liveCtx.WithGasMeter(storetypes.NewGasMeter(100_000_000))
+		liveCol := *colOrig
+		liveCol.CollectionApprovals = append([]*types.CollectionApproval(nil), dupCols...)
+		liveFrom := &types.UserBalanceStore{}
+		liveTo := &types.UserBalanceStore{}
+		gotFrom, gotTo, gotErr := k.HandleAutoDeletions(liveCtx, &liveCol, liveFrom, liveTo, used)
+
+		require.NoError(t, wantErr)
+		require.NoError(t, gotErr)
+		require.Equal(t, refCtx.GasMeter().GasConsumed(), liveCtx.GasMeter().GasConsumed(), "exact GasConsumed parity")
+		require.Greater(t, liveCtx.GasMeter().GasConsumed(), uint64(0))
+		require.Equal(t, refCol.CollectionApprovals, liveCol.CollectionApprovals)
+		require.Len(t, liveCol.CollectionApprovals, 2)
+		require.Equal(t, "dup-col", liveCol.CollectionApprovals[0].ApprovalId)
+		require.Equal(t, "keep-col", liveCol.CollectionApprovals[1].ApprovalId)
+		require.Equal(t, wantFrom.OutgoingApprovals, gotFrom.OutgoingApprovals)
+		require.Equal(t, wantTo.IncomingApprovals, gotTo.IncomingApprovals)
+
+		refStored, refFound := k.GetCollectionFromStore(refCtx, collectionId)
+		liveStored, liveFound := k.GetCollectionFromStore(liveCtx, collectionId)
+		require.Equal(t, refFound, liveFound)
+		require.Equal(t, refStored.CollectionApprovals, liveStored.CollectionApprovals)
+	})
 }
 
 // TestDeductAndGetUserApprovals_SpecialPathsAndErrors verifies that hoisted
@@ -500,9 +620,9 @@ func TestDeductAndGetUserApprovals_SpecialPathsAndErrors(t *testing.T) {
 	require.Equal(t, "allow-wrap", usedOk[0].ApprovalId)
 }
 
-// BenchmarkDeductAndGetUserApprovals_WrappingAndPrioritized benchmarks Target 1
-// end-to-end inside DeductAndGetUserApprovals with many collection approvals,
-// wrapper paths, and prioritized approvals.
+// BenchmarkDeductAndGetUserApprovals_WrappingAndPrioritized benchmarks
+// prioritized approval filtering and wrapper path lookup end-to-end inside
+// DeductAndGetUserApprovals.
 func BenchmarkDeductAndGetUserApprovals_WrappingAndPrioritized(b *testing.B) {
 	suite := new(TestSuite)
 	suite.SetT(&testing.T{})

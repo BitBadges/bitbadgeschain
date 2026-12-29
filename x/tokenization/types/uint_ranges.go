@@ -299,7 +299,7 @@ func RemoveUintRangesFromUintRanges(idsToRemove []*UintRange, rangeToRemoveFrom 
 		return rangeToRemoveFrom, []*UintRange{}
 	}
 	if len(rangeToRemoveFrom) == 0 {
-		return rangeToRemoveFrom, []*UintRange{}
+		return []*UintRange{}, []*UintRange{}
 	}
 
 	// Fast O(k + m) two-pointer sweep when both slices are valid, strictly sorted,
