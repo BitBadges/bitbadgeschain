@@ -34,6 +34,7 @@ var (
 	VotingTrackerKey           = []byte{0x14}
 	CollectionStatsKey         = []byte{0x15}
 	VotingChallengeTrackerKey  = []byte{0x16}
+	CoinPullAllowanceKey       = []byte{0x17}
 
 	WrapperPathGenerationPrefix = []byte{0x0C}
 	BackedPathGenerationPrefix  = []byte{0x12}
@@ -342,4 +343,14 @@ func collectionStatsStoreKey(collectionId sdkmath.Uint) []byte {
 	copy(key, CollectionStatsKey)
 	binary.BigEndian.PutUint64(key[len(CollectionStatsKey):], collectionId.Uint64())
 	return key
+}
+
+// ConstructCoinPullAllowanceKey builds a collision-free, prefix-scannable key:
+// subscriber + "/" + 20-digit zero-padded collectionId + "/" + allowanceId.
+func ConstructCoinPullAllowanceKey(subscriber string, collectionId sdkmath.Uint, allowanceId string) string {
+	return fmt.Sprintf("%s/%020d/%s", subscriber, collectionId.Uint64(), allowanceId)
+}
+
+func coinPullAllowanceStoreKey(subscriber string, collectionId sdkmath.Uint, allowanceId string) []byte {
+	return storeKey(CoinPullAllowanceKey, ConstructCoinPullAllowanceKey(subscriber, collectionId, allowanceId))
 }

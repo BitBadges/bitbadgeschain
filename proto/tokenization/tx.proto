@@ -17,6 +17,7 @@ import "tokenization/dynamic_stores.proto";
 import "tokenization/approvals.proto";
 import "tokenization/user_balance_store.proto";
 import "tokenization/challenges.proto";
+import "tokenization/pull_allowance.proto";
 
 import "cosmos/base/v1beta1/coin.proto";
 
@@ -57,6 +58,9 @@ service Msg {
   rpc SetIsArchived(MsgSetIsArchived) returns (MsgSetIsArchivedResponse);
   rpc SetReservedProtocolAddress(MsgSetReservedProtocolAddress) returns (MsgSetReservedProtocolAddressResponse);
   rpc CastVote(MsgCastVote) returns (MsgCastVoteResponse);
+  rpc GrantCoinPullAllowance(MsgGrantCoinPullAllowance) returns (MsgGrantCoinPullAllowanceResponse);
+  rpc RevokeCoinPullAllowance(MsgRevokeCoinPullAllowance) returns (MsgRevokeCoinPullAllowanceResponse);
+  rpc ExecuteCoinPullAllowance(MsgExecuteCoinPullAllowance) returns (MsgExecuteCoinPullAllowanceResponse);
 }
 
 //Used for WASM bindings and JSON parsing
@@ -89,6 +93,9 @@ message TokenizationCustomMsgType {
   MsgSetIsArchived setIsArchivedMsg = 26;
   MsgSetReservedProtocolAddress setReservedProtocolAddressMsg = 27;
   MsgCastVote castVoteMsg = 28;
+  MsgGrantCoinPullAllowance grantCoinPullAllowanceMsg = 29;
+  MsgRevokeCoinPullAllowance revokeCoinPullAllowanceMsg = 30;
+  MsgExecuteCoinPullAllowance executeCoinPullAllowanceMsg = 31;
 }
 
 // MsgUpdateParams is the Msg/UpdateParams request type.
@@ -969,6 +976,69 @@ message MsgCastVote {
 }
 
 message MsgCastVoteResponse {}
+
+// MsgGrantCoinPullAllowance creates a scoped recurring direct-pull allowance signed by subscriber.
+// Computes and pins the canonical SHA-256 termsHash from the live collection approval.
+message MsgGrantCoinPullAllowance {
+  option (cosmos.msg.v1.signer) = "subscriber";
+  option (amino.name) = "tokenization/GrantCoinPullAllowance";
+
+  string subscriber = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string allowanceId = 2;
+  // Optional beneficiary (defaults to subscriber when empty; enables B2B sponsored seats).
+  string beneficiary = 3;
+  string collectionId = 4 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string approvalId = 5;
+  string maxAmountPerPeriod = 6 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Number of token units per renewal (0 or 1 defaults to 1).
+  string quantity = 7 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string startTimeMs = 8 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string chargeWindowBeforeMs = 9 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string graceWindowAfterMs = 10 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string validUntilMs = 11 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string maxExecutorFee = 12 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+}
+
+message MsgGrantCoinPullAllowanceResponse {
+  CoinPullAllowance allowance = 1;
+}
+
+// MsgRevokeCoinPullAllowance immediately revokes a CoinPullAllowance in 1 tx.
+// Strictly signed by subscriber; never revokes already-paid token ownership times.
+message MsgRevokeCoinPullAllowance {
+  option (cosmos.msg.v1.signer) = "subscriber";
+  option (amino.name) = "tokenization/RevokeCoinPullAllowance";
+
+  string subscriber = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string collectionId = 2 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string allowanceId = 3;
+}
+
+message MsgRevokeCoinPullAllowanceResponse {}
+
+// MsgExecuteCoinPullAllowance is permissionlessly submitted by any keeper/merchant/relayer
+// to execute a due or grace-window renewal directly from subscriber -> merchant with 1x protocol fee.
+message MsgExecuteCoinPullAllowance {
+  option (cosmos.msg.v1.signer) = "executor";
+  option (amino.name) = "tokenization/ExecuteCoinPullAllowance";
+
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string subscriber = 2;
+  string collectionId = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string allowanceId = 4;
+  // Optional executor fee recipient (defaults to executor when empty; required valid when requestedExecutorFee > 0).
+  string executorFeeAddress = 5;
+  string requestedExecutorFee = 6 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+}
+
+message MsgExecuteCoinPullAllowanceResponse {
+  PullOutcome outcome = 1;
+  string chargedAmount = 2 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string protocolFee = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string executorFee = 4 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  UintRange mintedOwnershipTime = 5;
+  string periodIdx = 6 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+}
 
 // Shared response types
 

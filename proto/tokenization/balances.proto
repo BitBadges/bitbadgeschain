@@ -3,6 +3,7 @@ package tokenization;
 
 import "gogoproto/gogo.proto";
 import "tokenization/params.proto";
+import "cosmos/base/v1beta1/coin.proto";
 // this line is used by starport scaffolding # genesis/proto/import
 
 option go_package = "github.com/bitbadges/bitbadgeschain/x/tokenization/types";
@@ -52,4 +53,9 @@ message PrecalculationOptions {
   // When > 0 and allowAmountScaling is true on the approval, all precalculated balance amounts
   // are multiplied by this value. Must be <= maxScalingMultiplier. 0 means no scaling (returns 1x base).
   string scalingMultiplier = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Optional CAS / race guard for allowPrecalcFromSurrender:
+  // If > 0 and the computed max ownershipTime.End exceeds this timestamp, revert.
+  string expectedMaxEndTime = 4 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Optional slippage cap: maximum total coin amount initiator consents to pay (per denom) after proration/scaling.
+  repeated cosmos.base.v1beta1.Coin maxCoinPayment = 5;
 }

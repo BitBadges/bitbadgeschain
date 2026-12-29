@@ -142,6 +142,13 @@ func InitGenesis(ctx sdk.Context, k keeper.Keeper, genState types.GenesisState) 
 			panic(err)
 		}
 	}
+
+	// Initialize coin pull allowances
+	for _, allowance := range genState.CoinPullAllowances {
+		if err := k.SetCoinPullAllowanceInStore(ctx, allowance); err != nil {
+			panic(err)
+		}
+	}
 }
 
 // ExportGenesis returns the module's exported genesis.
@@ -210,6 +217,9 @@ func ExportGenesis(ctx sdk.Context, k keeper.Keeper) *types.GenesisState {
 
 	// Export reserved protocol addresses
 	genesis.ReservedProtocolAddresses = k.GetAllReservedProtocolAddressesFromStore(ctx)
+
+	// Export coin pull allowances
+	genesis.CoinPullAllowances = k.GetAllCoinPullAllowancesFromStore(ctx)
 
 	// this line is used by starport scaffolding # genesis/module/export
 

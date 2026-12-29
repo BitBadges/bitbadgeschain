@@ -296,48 +296,142 @@ func (k Keeper) DeductAndGetUserApprovals(
 				}
 			}
 
-			// Pre-compute scaling multiplier and scale coin transfers if applicable.
-			// Safe because allowAmountScaling requires zero increments,
-			// so startBalances is always the static 1x base.
+			// Pre-compute time window bounds, scaling multiplier, and prorate/scale coin transfers.
+			var precalcOpts *types.PrecalculationOptions
+			if transfer.PrecalculateBalancesFromApproval != nil {
+				precalcOpts = transfer.PrecalculateBalancesFromApproval.PrecalculationOptions
+			}
+
+			scalingMultiplier := sdkmath.NewUint(1)
+			var timeWindowTotalMs *big.Int
+			var timeWindowRefMs *big.Int
 			coinTransfersToExecute := approvalCriteria.CoinTransfers
+
 			if approvalCriteria.PredeterminedBalances != nil &&
-				!types.IsSequentialTransferBasicallyNil(approvalCriteria.PredeterminedBalances.IncrementedBalances) &&
-				approvalCriteria.PredeterminedBalances.IncrementedBalances.AllowAmountScaling {
-
-				baseBalances := approvalCriteria.PredeterminedBalances.IncrementedBalances.StartBalances
-				scalingMultiplier, scalingErr := k.calculateConversionMultiplier(
-					cachedCtx,
-					originalTransferBalances,
-					baseBalances,
-				)
-				if scalingErr != nil {
-					addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: transfer is not an evenly divisible multiple of the base balance")
-					rollbackOnFailure()
-					continue
-				}
-
-				// Enforce maxScalingMultiplier cap
-				maxMul := approvalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier
-				if maxMul.IsNil() || maxMul.IsZero() {
-					addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: max scaling multiplier is not set")
-					rollbackOnFailure()
-					continue
-				}
-
-				if scalingMultiplier.GT(maxMul) {
-					addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: multiplier exceeds maximum allowed")
-					rollbackOnFailure()
-					continue
-				}
-
-				if scalingMultiplier.GT(sdkmath.NewUint(1)) && len(approvalCriteria.CoinTransfers) > 0 {
-					var scaleErr error
-					coinTransfersToExecute, scaleErr = scaleCoinTransfers(approvalCriteria.CoinTransfers, scalingMultiplier)
-					if scaleErr != nil {
-						addPotentialError(isExplicitlyPrioritized, idx, scaleErr.Error())
+				!types.IsSequentialTransferBasicallyNil(approvalCriteria.PredeterminedBalances.IncrementedBalances) {
+				inc := approvalCriteria.PredeterminedBalances.IncrementedBalances
+				hasTWB := !types.IsTimeWindowBoundsBasicallyNil(inc.TimeWindowBounds)
+				if hasTWB {
+					if len(originalTransferBalances) == 0 {
+						addPotentialError(isExplicitlyPrioritized, idx, "timeWindowBounds: empty transfer balances")
 						rollbackOnFailure()
 						continue
 					}
+					// Ensure every balance entry shares the same validated ownershipTimes window
+					firstTimes := originalTransferBalances[0].OwnershipTimes
+					timesConsistent := true
+					for _, bal := range originalTransferBalances[1:] {
+						if !types.AreBalancesEqual(cachedCtx,
+							[]*types.Balance{{Amount: sdkmath.OneUint(), TokenIds: []*types.UintRange{{Start: sdkmath.OneUint(), End: sdkmath.OneUint()}}, OwnershipTimes: firstTimes}},
+							[]*types.Balance{{Amount: sdkmath.OneUint(), TokenIds: []*types.UintRange{{Start: sdkmath.OneUint(), End: sdkmath.OneUint()}}, OwnershipTimes: bal.OwnershipTimes}},
+							false,
+						) {
+							timesConsistent = false
+							break
+						}
+					}
+					if !timesConsistent {
+						addPotentialError(isExplicitlyPrioritized, idx, "timeWindowBounds: all transfer balance entries must share identical ownershipTimes")
+						rollbackOnFailure()
+						continue
+					}
+					var twbErr error
+					timeWindowTotalMs, twbErr = types.ValidateTimeWindowBounds(cachedCtx, inc.TimeWindowBounds, firstTimes)
+					if twbErr != nil {
+						addPotentialError(isExplicitlyPrioritized, idx, twbErr.Error())
+						rollbackOnFailure()
+						continue
+					}
+					if !inc.TimeWindowBounds.ReferenceDurationMs.IsNil() && !inc.TimeWindowBounds.ReferenceDurationMs.IsZero() {
+						timeWindowRefMs = inc.TimeWindowBounds.ReferenceDurationMs.BigInt()
+					}
+				}
+
+				if inc.AllowAmountScaling {
+					var baseBalances []*types.Balance
+					if hasTWB {
+						baseBalances = types.DeepCopyBalances(inc.StartBalances)
+						for _, b := range baseBalances {
+							b.OwnershipTimes = types.DeepCopyUintRanges(originalTransferBalances[0].OwnershipTimes)
+						}
+					} else if !inc.DurationFromTimestamp.IsNil() && !inc.DurationFromTimestamp.IsZero() {
+						effOpts := precalcOpts
+						if inc.AllowOverrideTimestamp && (effOpts == nil || effOpts.OverrideTimestamp.IsNil() || effOpts.OverrideTimestamp.IsZero()) &&
+							len(originalTransferBalances) > 0 && len(originalTransferBalances[0].OwnershipTimes) > 0 {
+							effOpts = &types.PrecalculationOptions{
+								OverrideTimestamp: originalTransferBalances[0].OwnershipTimes[0].Start,
+							}
+						}
+						var incErr error
+						baseBalances, incErr = types.IncrementBalances(cachedCtx, inc, sdkmath.ZeroUint(), effOpts, collection)
+						if incErr != nil {
+							addPotentialError(isExplicitlyPrioritized, idx, incErr.Error())
+							rollbackOnFailure()
+							continue
+						}
+					} else {
+						baseBalances = inc.StartBalances
+					}
+
+					var scalingErr error
+					scalingMultiplier, scalingErr = k.calculateConversionMultiplier(
+						cachedCtx,
+						originalTransferBalances,
+						baseBalances,
+					)
+					if scalingErr != nil {
+						addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: transfer is not an evenly divisible multiple of the base balance")
+						rollbackOnFailure()
+						continue
+					}
+
+					// Enforce maxScalingMultiplier cap
+					maxMul := inc.MaxScalingMultiplier
+					if maxMul.IsNil() || maxMul.IsZero() {
+						addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: max scaling multiplier is not set")
+						rollbackOnFailure()
+						continue
+					}
+
+					if scalingMultiplier.GT(maxMul) {
+						addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: multiplier exceeds maximum allowed")
+						rollbackOnFailure()
+						continue
+					}
+				}
+			}
+
+			// Prorate and/or scale coin transfers if needed
+			needsCoinTransform := scalingMultiplier.GT(sdkmath.NewUint(1))
+			if !needsCoinTransform {
+				for _, ct := range approvalCriteria.CoinTransfers {
+					if ct != nil && ct.ProrationMode != types.TimeProrationMode_TIME_PRORATION_MODE_UNSPECIFIED {
+						needsCoinTransform = true
+						break
+					}
+				}
+			}
+			if needsCoinTransform && len(approvalCriteria.CoinTransfers) > 0 {
+				var scaleErr error
+				coinTransfersToExecute, scaleErr = prorateAndScaleCoinTransfers(
+					approvalCriteria.CoinTransfers,
+					scalingMultiplier,
+					timeWindowTotalMs,
+					timeWindowRefMs,
+				)
+				if scaleErr != nil {
+					addPotentialError(isExplicitlyPrioritized, idx, scaleErr.Error())
+					rollbackOnFailure()
+					continue
+				}
+			}
+
+			// Enforce optional maxCoinPayment slippage guard
+			if precalcOpts != nil && len(precalcOpts.MaxCoinPayment) > 0 {
+				if slipErr := checkMaxCoinPayment(coinTransfersToExecute, precalcOpts.MaxCoinPayment); slipErr != nil {
+					addPotentialError(isExplicitlyPrioritized, idx, slipErr.Error())
+					rollbackOnFailure()
+					continue
 				}
 			}
 
@@ -366,7 +460,30 @@ func (k Keeper) DeductAndGetUserApprovals(
 				}
 			}
 
-			// Handle coin transfers on cached context (scaled if applicable)
+			// Execute atomic RequiredTokenSurrenders on cachedCtx inside the same AtomicContext
+			// as ExecuteCoinTransfers (any failure here or in coin transfers rolls back BOTH!).
+			if approvalLevel == "collection" && len(approvalCriteria.RequiredTokenSurrenders) > 0 {
+				detErrMsg, surrenderErr := k.executeRequiredTokenSurrenders(
+					cachedCtx,
+					collection,
+					approval,
+					originalTransferBalances,
+					transferMetadata,
+					scalingMultiplier,
+					eventTracking,
+				)
+				if surrenderErr != nil {
+					if detErrMsg != "" {
+						addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
+					} else {
+						addPotentialError(isExplicitlyPrioritized, idx, surrenderErr.Error())
+					}
+					rollbackOnFailure()
+					continue
+				}
+			}
+
+			// Handle coin transfers on cached context (scaled / prorated if applicable)
 			detErrMsg, err := k.ExecuteCoinTransfers(cachedCtx, coinTransfersToExecute, transferMetadata, eventTracking.CoinTransfers, collection, userApprovalSettings)
 			if err != nil {
 				if detErrMsg != "" {
@@ -775,15 +892,45 @@ func (k Keeper) handlePredeterminedBalances(
 		}
 	} else if predeterminedBalances.IncrementedBalances != nil {
 		i := predeterminedBalances.IncrementedBalances
-		calculatedBalances, err = types.IncrementBalances(
-			ctx,
-			i,
-			numIncrements,
-			precalculationOptions,
-			collection,
-		)
-		if err != nil {
-			return nil, err
+		if !types.IsTimeWindowBoundsBasicallyNil(i.TimeWindowBounds) {
+			if len(originalTransferBalances) == 0 {
+				return nil, sdkerrors.Wrap(ErrDisallowedTransfer, "empty transfer balances for timeWindowBounds")
+			}
+			if _, twbErr := types.ValidateTimeWindowBounds(ctx, i.TimeWindowBounds, originalTransferBalances[0].OwnershipTimes); twbErr != nil {
+				return nil, twbErr
+			}
+			calculatedBalances, err = types.IncrementBalances(
+				ctx,
+				i,
+				numIncrements,
+				precalculationOptions,
+				collection,
+			)
+			if err != nil {
+				return nil, err
+			}
+			for _, bal := range calculatedBalances {
+				bal.OwnershipTimes = types.DeepCopyUintRanges(originalTransferBalances[0].OwnershipTimes)
+			}
+		} else {
+			effOpts := precalculationOptions
+			if i.AllowAmountScaling && i.AllowOverrideTimestamp &&
+				(effOpts == nil || effOpts.OverrideTimestamp.IsNil() || effOpts.OverrideTimestamp.IsZero()) &&
+				len(originalTransferBalances) > 0 && len(originalTransferBalances[0].OwnershipTimes) > 0 {
+				effOpts = &types.PrecalculationOptions{
+					OverrideTimestamp: originalTransferBalances[0].OwnershipTimes[0].Start,
+				}
+			}
+			calculatedBalances, err = types.IncrementBalances(
+				ctx,
+				i,
+				numIncrements,
+				effOpts,
+				collection,
+			)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -1248,16 +1395,31 @@ func (k Keeper) GetPredeterminedBalancesForPrecalculationId(
 				}
 				predeterminedBalances = types.DeepCopyBalances(manualEntry.Balances)
 			} else if approvalCriteria.PredeterminedBalances.IncrementedBalances != nil {
-				var err error
-				predeterminedBalances, err = types.IncrementBalances(
-					ctx,
-					approvalCriteria.PredeterminedBalances.IncrementedBalances,
-					numIncrements,
-					precalculationOptions,
-					collection,
-				)
-				if err != nil {
-					return []*types.Balance{}, err
+				inc := approvalCriteria.PredeterminedBalances.IncrementedBalances
+				if !types.IsTimeWindowBoundsBasicallyNil(inc.TimeWindowBounds) && inc.TimeWindowBounds.AllowPrecalcFromSurrender {
+					var err error
+					predeterminedBalances, err = k.precalculateBalancesFromSurrender(
+						ctx,
+						collection,
+						approval,
+						transferMetadata,
+						precalculationOptions,
+					)
+					if err != nil {
+						return []*types.Balance{}, err
+					}
+				} else {
+					var err error
+					predeterminedBalances, err = types.IncrementBalances(
+						ctx,
+						inc,
+						numIncrements,
+						precalculationOptions,
+						collection,
+					)
+					if err != nil {
+						return []*types.Balance{}, err
+					}
 				}
 			}
 

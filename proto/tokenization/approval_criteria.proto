@@ -100,6 +100,9 @@ message ApprovalCriteria {
   // during greedy transfer matching (same pattern as userRoyalties). Only applicable on collection-level approvals.
   // If conflicting settings across multiple matched approvals, the transfer is rejected (like royalties).
   UserApprovalSettings userApprovalSettings = 26;
+  // Atomic token surrenders executed inside the same AtomicContext as coinTransfers.
+  // Enables trustless 1-tx tier upgrades, pass trade-ins, and NFT crafting without operator escrows.
+  repeated RequiredTokenSurrender requiredTokenSurrenders = 27;
 }
 
 // OutgoingApprovalCriteria defines the criteria for approving outgoing transfers.

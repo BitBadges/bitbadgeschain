@@ -14,6 +14,7 @@ import "tokenization/dynamic_stores.proto";
 import "tokenization/user_balance_store.proto";
 import "tokenization/approval_tracking.proto";
 import "tokenization/challenges.proto";
+import "tokenization/pull_allowance.proto";
 
 option go_package = "github.com/bitbadges/bitbadgeschain/x/tokenization/types";
 
@@ -103,6 +104,16 @@ service Query {
   // Resolves a wrapped (`badges:`) or alias (`badgeslp:`) denom to its collection ID and path metadata.
   rpc ResolveDenom(QueryResolveDenomRequest) returns (QueryResolveDenomResponse) {
     option (google.api.http).get = "/bitbadges/bitbadgeschain/tokenization/resolve_denom/{denom}";
+  }
+
+  // Queries a single CoinPullAllowance by (subscriber, collectionId, allowanceId).
+  rpc GetCoinPullAllowance(QueryGetCoinPullAllowanceRequest) returns (QueryGetCoinPullAllowanceResponse) {
+    option (google.api.http).get = "/bitbadges/bitbadgeschain/tokenization/coin_pull_allowance/{subscriber}/{collectionId}/{allowanceId}";
+  }
+
+  // Queries CoinPullAllowances with optional filters (subscriber, beneficiary, collectionId, includeRevoked).
+  rpc CoinPullAllowances(QueryCoinPullAllowancesRequest) returns (QueryCoinPullAllowancesResponse) {
+    option (google.api.http).get = "/bitbadges/bitbadgeschain/tokenization/coin_pull_allowances";
   }
 
   // this line is used by starport scaffolding # 2
@@ -281,6 +292,29 @@ message QueryResolveDenomResponse {
   string matchedTokenId = 4;
   CosmosCoinWrapperPath wrapperPath = 5;
   AliasPath aliasPath = 6;
+}
+
+message QueryGetCoinPullAllowanceRequest {
+  string subscriber = 1;
+  string collectionId = 2;
+  string allowanceId = 3;
+}
+
+message QueryGetCoinPullAllowanceResponse {
+  CoinPullAllowance allowance = 1;
+}
+
+message QueryCoinPullAllowancesRequest {
+  string subscriber = 1;
+  string beneficiary = 2;
+  string collectionId = 3;
+  bool includeRevoked = 4;
+  cosmos.base.query.v1beta1.PageRequest pagination = 5;
+}
+
+message QueryCoinPullAllowancesResponse {
+  repeated CoinPullAllowance allowances = 1;
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
 }
 
 // this line is used by starport scaffolding # 3

@@ -22,6 +22,24 @@ message RecurringOwnershipTimes {
   string chargePeriodLength = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
 }
 
+// TimeWindowBounds constrains variable ownership-time windows on IncrementedBalances
+// and provides the reference duration for TimeProrationMode coin pricing.
+message TimeWindowBounds {
+  // Minimum total milliseconds across transfer ownershipTimes (must be > 0 when TimeWindowBounds is active).
+  string minDurationMs = 1 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Maximum total milliseconds across transfer ownershipTimes ("0" = unbounded up to MaxUint64).
+  string maxDurationMs = 2 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Reference billing/rental duration denominator for TimeProrationMode (required > 0 when any coinTransfer uses proration).
+  string referenceDurationMs = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // If true, every ownershipTime range in the transfer must have start >= blockTimeMs.
+  bool requireStartAtOrAfterNow = 4;
+  // Maximum allowed |earliestStart - blockTimeMs| when > 0 (prevents backdating/future-gaming).
+  string maxStartDriftMs = 5 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Allows PrecalculateBalancesFromApproval to compute exact [blockTimeMs, T_end] directly from
+  // the user's remaining balance of requiredTokenSurrenders[0], eliminating client clock-drift failures.
+  bool allowPrecalcFromSurrender = 6;
+}
+
 // IncrementedBalances represents balances that are incremented by specific amounts, according to the order calculation method.
 message IncrementedBalances {
   repeated Balance startBalances = 1;
@@ -37,14 +55,18 @@ message IncrementedBalances {
   RecurringOwnershipTimes recurringOwnershipTimes = 6;
   // Allow override of any valid ID
   bool allowOverrideWithAnyValidToken = 7;
-  // When true, the actual transfer can be any evenly divisible integer multiple (>=1x) of startBalances.
-  // approvalCriteria.coinTransfers are scaled by the same multiplier.
-  // All other IncrementedBalances fields must be zero/false/nil when this is true.
+  // When true, the actual transfer can be any evenly divisible integer multiple (>=1x) of startBalances
+  // (after applying durationFromTimestamp or timeWindowBounds). approvalCriteria.coinTransfers are scaled
+  // by the same multiplier. Incompatible with incrementTokenIdsBy, incrementOwnershipTimesBy,
+  // recurringOwnershipTimes, and allowOverrideWithAnyValidToken.
   bool allowAmountScaling = 8;
   // Maximum allowed scaling multiplier. Must be > 0 when allowAmountScaling is true.
   // The chain rejects transfers where the computed multiplier exceeds this cap.
   // Ignored (set to "0") when allowAmountScaling is false.
   string maxScalingMultiplier = 9 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Optional variable time-window bounds (mutually exclusive with durationFromTimestamp,
+  // incrementOwnershipTimesBy, and recurringOwnershipTimes).
+  TimeWindowBounds timeWindowBounds = 10;
 }
 
 // PredeterminedOrderCalculationMethod defines the method to calculate predetermined balances order.

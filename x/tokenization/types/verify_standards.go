@@ -1816,31 +1816,47 @@ func verifySpendableCredit(c *TokenCollection) []StandardViolation {
 }
 
 // ---------------------------------------------------------------------------
-// 19. Subscriptions
+// 19. Subscriptions (v1 + v2 parity)
 // ---------------------------------------------------------------------------
-// Parity with bitbadgesjs verifySubscription + doesCollectionFollowSubscriptionProtocol +
-// bb-standards is_subscription_faucet_json:
-// Required: validTokenIds is a single contiguous range starting at 1 (supports multi-tier);
-// invariants.noCustomOwnershipTimes == false; at least one active Mint faucet approval;
-// every active Mint approval satisfies:
-//   - overridesFromOutgoingApprovals == true, overridesToIncomingApprovals == false
-//   - !requireFromEqualsInitiatedBy, !requireToEqualsInitiatedBy, no merkleChallenges
-//   - predeterminedBalances.incrementedBalances: startBalances len 1 with amount == 1,
-//     incrementTokenIdsBy == 0, incrementOwnershipTimesBy == 0, !allowAmountScaling,
-//     and EXACTLY ONE of (durationFromTimestamp > 0 with allowOverrideTimestamp == true)
-//     OR (recurringOwnershipTimes.intervalLength > 0) (mutually exclusive!)
-//   - if coinTransfers present: every transfer has !overrideFromWithApproverAddress,
-//     !overrideToWithInitiator, positive coins, and a single shared denom.
+// Supports BOTH Subscriptions v1 (faucet-only + recurring) and Subscriptions v2
+// (base tier faucets + atomic RequiredTokenSurrender upgrades + isolated trials +
+// add-ons + B2B seat scaling/top-ups) under the canonical "Subscriptions" standard:
+// Required:
+//   - validTokenIds non-empty valid positive ranges starting at 1 (v1: single [1..N]; v2: supports
+//     isolated ranges such as [1..N], [1001..100N] for trials, [2001..200K] for add-ons)
+//   - invariants.noCustomOwnershipTimes == false
+//   - at least one active base Mint faucet approval (durationFromTimestamp > 0 with
+//     allowOverrideTimestamp == true, OR recurringOwnershipTimes.intervalLength > 0)
+//   - every active Mint approval must be one of:
+//     (a) Base Tier / Recurring Faucet: v1/v2 faucet rules (allowAmountScaling permitted only
+//     with maxScalingMultiplier > 0 for v2 B2B seats)
+//     (b) v2 Atomic Upgrade Approval (len(requiredTokenSurrenders) > 0):
+//     mustPrioritize, requireToEqualsInitiatedBy, timeWindowBounds (minDurationMs > 0),
+//     every surrender targets an unspendable burn address on self-collection with
+//     matchTransferOwnershipTimes == true and mustExhaustFutureOwnership == true
+//     (c) v2 One-Time Trial / Promo Approval (perToAddressMaxNumTransfers == 1 with
+//     durationFromTimestamp > 0): isolated token IDs (never overlapping any upgrade surrender source!)
+//     (d) v2 Add-on / Seat Top-Up Approval (len(mustOwnTokens) > 0 with timeWindowBounds):
+//     valid timeWindowBounds, startBalances amount == 1, optional bounded allowAmountScaling
 func verifySubscriptions(c *TokenCollection) []StandardViolation {
 	var violations []StandardViolation
 
-	if len(c.ValidTokenIds) != 1 ||
-		!rangeIsValid(c.ValidTokenIds[0]) ||
-		!uintEquals(c.ValidTokenIds[0].Start, 1) ||
-		!uintIsPositive(c.ValidTokenIds[0].End) {
+	validIdsOk := len(c.ValidTokenIds) > 0 &&
+		rangeIsValid(c.ValidTokenIds[0]) &&
+		uintEquals(c.ValidTokenIds[0].Start, 1) &&
+		uintIsPositive(c.ValidTokenIds[0].End)
+	if validIdsOk {
+		for _, r := range c.ValidTokenIds {
+			if !rangeIsValid(r) || !uintIsPositive(r.Start) || !uintIsPositive(r.End) {
+				validIdsOk = false
+				break
+			}
+		}
+	}
+	if !validIdsOk {
 		violations = append(violations, StandardViolation{
 			Code:    "SUBSCRIPTION_INVALID_TOKEN_IDS",
-			Message: "validTokenIds must be a single range starting at 1 (e.g. [{start: 1, end: N}])",
+			Message: "validTokenIds must be valid positive range(s) starting at 1 (e.g. [{start: 1, end: N}])",
 		})
 	}
 
@@ -1863,6 +1879,10 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 	hasConflictingTimeMethods := false
 	hasAmountScaling := false
 	hasInvalidCoinTransfers := false
+	hasInvalidUpgradeApproval := false
+
+	var upgradeSourceTokenIds []*UintRange
+	var trialOrPromoTokenIds []*UintRange
 
 	for _, a := range c.CollectionApprovals {
 		if !isApprovalActive(a) || !listIdMayIncludeMint(a.FromListId) {
@@ -1878,12 +1898,6 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 		if crit == nil {
 			hasMissingIncrementedBalances = true
 			continue
-		}
-		if crit.OverridesToIncomingApprovals ||
-			crit.RequireFromEqualsInitiatedBy ||
-			crit.RequireToEqualsInitiatedBy ||
-			len(crit.MerkleChallenges) > 0 {
-			hasInvalidOverridesOrChallenges = true
 		}
 
 		// Validate coinTransfers when present (single denom, no escrow/initiator overrides).
@@ -1917,7 +1931,9 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 		if uintIsPositive(inc.IncrementTokenIdsBy) || uintIsPositive(inc.IncrementOwnershipTimesBy) {
 			hasInvalidIncrements = true
 		}
-		if inc.AllowAmountScaling {
+		// Unbounded allowAmountScaling (maxScalingMultiplier == 0) is always forbidden.
+		// Bounded allowAmountScaling (maxScalingMultiplier > 0) is allowed in v2 for B2B seats.
+		if inc.AllowAmountScaling && !uintIsPositive(inc.MaxScalingMultiplier) {
 			hasAmountScaling = true
 		}
 
@@ -1927,6 +1943,8 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 			(uintIsPositive(inc.RecurringOwnershipTimes.StartTime) ||
 				uintIsPositive(inc.RecurringOwnershipTimes.IntervalLength) ||
 				uintIsPositive(inc.RecurringOwnershipTimes.ChargePeriodLength))
+		hasTimeWindow := !IsTimeWindowBoundsBasicallyNil(inc.TimeWindowBounds) &&
+			uintIsPositive(inc.TimeWindowBounds.MinDurationMs)
 
 		activeMethods := 0
 		if hasDuration {
@@ -1938,8 +1956,68 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 		if hasRecurring {
 			activeMethods++
 		}
+		if hasTimeWindow {
+			activeMethods++
+		}
 		if activeMethods > 1 {
 			hasConflictingTimeMethods = true
+		}
+
+		isUpgradeApproval := len(crit.RequiredTokenSurrenders) > 0
+		isOneTimeTrialOrPromo := !isUpgradeApproval && hasDuration && !inc.AllowOverrideTimestamp &&
+			crit.MaxNumTransfers != nil && uintEquals(crit.MaxNumTransfers.PerToAddressMaxNumTransfers, 1)
+		isCoTermedAddonOrSeatTopUp := !isUpgradeApproval && hasTimeWindow && len(crit.MustOwnTokens) > 0
+
+		if isUpgradeApproval {
+			// v2 Atomic Upgrade Approval checks
+			if crit.OverridesToIncomingApprovals || crit.RequireFromEqualsInitiatedBy {
+				hasInvalidOverridesOrChallenges = true
+			}
+			if !crit.MustPrioritize || !crit.RequireToEqualsInitiatedBy || !hasTimeWindow || activeMethods != 1 {
+				hasInvalidUpgradeApproval = true
+			}
+			for _, req := range crit.RequiredTokenSurrenders {
+				if req == nil ||
+					uintIsPositive(req.CollectionId) ||
+					!isUnspendableBurnAddress(req.ToAddress) ||
+					!req.MatchTransferOwnershipTimes ||
+					!req.MustExhaustFutureOwnership ||
+					len(req.TokenIds) == 0 {
+					hasInvalidUpgradeApproval = true
+					continue
+				}
+				upgradeSourceTokenIds = append(upgradeSourceTokenIds, req.TokenIds...)
+			}
+			continue
+		}
+
+		if isOneTimeTrialOrPromo {
+			// v2 Trial / Promo approval (isolated Token ID; may use merkleChallenges/dynamicStoreChallenges)
+			if crit.OverridesToIncomingApprovals || crit.RequireFromEqualsInitiatedBy {
+				hasInvalidOverridesOrChallenges = true
+			}
+			if len(crit.CoinTransfers) == 0 || len(crit.MerkleChallenges) > 0 {
+				if len(inc.StartBalances) == 1 && inc.StartBalances[0] != nil {
+					trialOrPromoTokenIds = append(trialOrPromoTokenIds, inc.StartBalances[0].TokenIds...)
+				}
+			}
+			continue
+		}
+
+		if isCoTermedAddonOrSeatTopUp {
+			// v2 Co-termed Add-on or Seat Top-Up approval
+			if crit.OverridesToIncomingApprovals || crit.RequireFromEqualsInitiatedBy || len(crit.MerkleChallenges) > 0 {
+				hasInvalidOverridesOrChallenges = true
+			}
+			continue
+		}
+
+		// Standard Base Tier / Recurring Faucet (v1 + v2)
+		if crit.OverridesToIncomingApprovals ||
+			crit.RequireFromEqualsInitiatedBy ||
+			crit.RequireToEqualsInitiatedBy ||
+			len(crit.MerkleChallenges) > 0 {
+			hasInvalidOverridesOrChallenges = true
 		}
 
 		approvalHasDurationOrRecurring := false
@@ -1960,10 +2038,33 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 		}
 	}
 
+	// BB-146 Trial / Promo Token ID isolation invariant:
+	// No free trial or promo token ID may overlap with any paid upgrade surrender source token ID.
+	hasTrialIdOverlap := false
+	if len(trialOrPromoTokenIds) > 0 && len(upgradeSourceTokenIds) > 0 {
+		for _, tRange := range trialOrPromoTokenIds {
+			if !rangeIsValid(tRange) {
+				continue
+			}
+			for _, uRange := range upgradeSourceTokenIds {
+				if !rangeIsValid(uRange) {
+					continue
+				}
+				if tRange.Start.LTE(uRange.End) && uRange.Start.LTE(tRange.End) {
+					hasTrialIdOverlap = true
+					break
+				}
+			}
+			if hasTrialIdOverlap {
+				break
+			}
+		}
+	}
+
 	if !hasMint || !hasDurationOrRecurring || hasMintMissingDuration {
 		violations = append(violations, StandardViolation{
 			Code:    "SUBSCRIPTION_MISSING_DURATION",
-			Message: "every active Mint approval must configure durationFromTimestamp > 0 (with allowOverrideTimestamp == true) or recurringOwnershipTimes.intervalLength > 0",
+			Message: "every active Mint faucet approval must configure durationFromTimestamp > 0 (with allowOverrideTimestamp == true) or recurringOwnershipTimes.intervalLength > 0",
 		})
 	}
 	if hasMissingIncrementedBalances {
@@ -2005,19 +2106,31 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 	if hasConflictingTimeMethods {
 		violations = append(violations, StandardViolation{
 			Code:    "SUBSCRIPTION_CONFLICTING_TIME_METHODS",
-			Message: "subscription approval must use at most one ownership-time method (durationFromTimestamp, incrementOwnershipTimesBy, or recurringOwnershipTimes)",
+			Message: "subscription approval must use at most one ownership-time method (durationFromTimestamp, incrementOwnershipTimesBy, recurringOwnershipTimes, or timeWindowBounds)",
 		})
 	}
 	if hasAmountScaling {
 		violations = append(violations, StandardViolation{
 			Code:    "SUBSCRIPTION_AMOUNT_SCALING_FORBIDDEN",
-			Message: "subscription faucet approvals must not enable allowAmountScaling",
+			Message: "subscription approvals with allowAmountScaling must set maxScalingMultiplier > 0",
 		})
 	}
 	if hasInvalidCoinTransfers {
 		violations = append(violations, StandardViolation{
 			Code:    "SUBSCRIPTION_INVALID_COIN_TRANSFERS",
 			Message: "subscription coinTransfers must use a single denom with overrideFromWithApproverAddress == false and overrideToWithInitiator == false",
+		})
+	}
+	if hasInvalidUpgradeApproval {
+		violations = append(violations, StandardViolation{
+			Code:    "SUBSCRIPTION_INVALID_UPGRADE_APPROVAL",
+			Message: "subscription v2 upgrade approvals must set mustPrioritize, requireToEqualsInitiatedBy, valid timeWindowBounds, and burn-targeted requiredTokenSurrenders with matchTransferOwnershipTimes && mustExhaustFutureOwnership",
+		})
+	}
+	if hasTrialIdOverlap {
+		violations = append(violations, StandardViolation{
+			Code:    "SUBSCRIPTION_TRIAL_ID_NOT_ISOLATED",
+			Message: "free trial / promo token IDs must be isolated from paid upgrade surrender source token IDs (BB-146 anti-laundering invariant)",
 		})
 	}
 

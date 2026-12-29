@@ -25,6 +25,7 @@ func TestApprovalCriteriaCastReflectionRoundTrip(t *testing.T) {
 		"AllowBackedMinting":             true,
 		"AllowSpecialWrapping":           true,
 		"UserApprovalSettings":           true,
+		"RequiredTokenSurrenders":        true,
 	}
 	outgoingOnlyVsIncoming := map[string]bool{
 		"RequireToEqualsInitiatedBy":       true,
@@ -81,9 +82,9 @@ func TestApprovalCriteriaCastReflectionRoundTrip(t *testing.T) {
 				}},
 			}},
 		},
-		ApprovalAmounts: &types.ApprovalAmounts{OverallApprovalAmount: sdkmath.NewUint(10), AmountTrackerId: "amt1"},
-		MaxNumTransfers: &types.MaxNumTransfers{OverallMaxNumTransfers: sdkmath.NewUint(5), AmountTrackerId: "cnt1"},
-		CoinTransfers:   []*types.CoinTransfer{{To: "bb1dest", Coins: []*sdk.Coin{&coin}}},
+		ApprovalAmounts:                    &types.ApprovalAmounts{OverallApprovalAmount: sdkmath.NewUint(10), AmountTrackerId: "amt1"},
+		MaxNumTransfers:                    &types.MaxNumTransfers{OverallMaxNumTransfers: sdkmath.NewUint(5), AmountTrackerId: "cnt1"},
+		CoinTransfers:                      []*types.CoinTransfer{{To: "bb1dest", Coins: []*sdk.Coin{&coin}}},
 		RequireToEqualsInitiatedBy:         true,
 		RequireFromEqualsInitiatedBy:       true,
 		RequireToDoesNotEqualInitiatedBy:   true,
@@ -104,6 +105,7 @@ func TestApprovalCriteriaCastReflectionRoundTrip(t *testing.T) {
 		AllowSpecialWrapping:               true,
 		EvmQueryChallenges:                 []*types.EVMQueryChallenge{{ContractAddress: "0x0000000000000000000000000000000000000002", Calldata: "0x12345678", GasLimit: sdkmath.NewUint(100000)}},
 		UserApprovalSettings:               &types.UserApprovalSettings{DisableUserCoinTransfers: true},
+		RequiredTokenSurrenders:            []*types.RequiredTokenSurrender{{CollectionId: sdkmath.ZeroUint(), TokenIds: []*types.UintRange{{Start: sdkmath.OneUint(), End: sdkmath.OneUint()}}, Amount: sdkmath.OneUint(), ToAddress: "bb1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqs7gvmv"}},
 	}
 
 	// Assert our test fixture actually populated EVERY exported field on ApprovalCriteria.

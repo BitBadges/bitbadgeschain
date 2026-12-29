@@ -156,6 +156,32 @@ func (gs GenesisState) Validate() error {
 		}
 		seenBalanceKeys[key] = true
 	}
+
+	seenAllowances := map[string]bool{}
+	for i, allowance := range gs.CoinPullAllowances {
+		if allowance == nil {
+			return fmt.Errorf("genesis coinPullAllowance at index %d is nil", i)
+		}
+		if err := ValidateAddress(allowance.Subscriber, false); err != nil {
+			return fmt.Errorf("genesis coinPullAllowance at index %d has invalid subscriber: %w", i, err)
+		}
+		if allowance.Beneficiary != "" {
+			if err := ValidateAddress(allowance.Beneficiary, false); err != nil {
+				return fmt.Errorf("genesis coinPullAllowance at index %d has invalid beneficiary: %w", i, err)
+			}
+		}
+		if err := ValidateUintId(allowance.CollectionId, false); err != nil {
+			return fmt.Errorf("genesis coinPullAllowance at index %d has invalid collectionId: %w", i, err)
+		}
+		if err := validateAllowanceId(allowance.AllowanceId); err != nil {
+			return fmt.Errorf("genesis coinPullAllowance at index %d has invalid allowanceId: %w", i, err)
+		}
+		key := allowance.Subscriber + "/" + allowance.CollectionId.String() + "/" + allowance.AllowanceId
+		if seenAllowances[key] {
+			return fmt.Errorf("duplicate genesis coinPullAllowance %s", key)
+		}
+		seenAllowances[key] = true
+	}
 	// this line is used by starport scaffolding # genesis/types/validate
 
 	return gs.Params.Validate()

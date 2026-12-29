@@ -11,6 +11,7 @@ import "tokenization/dynamic_stores.proto";
 import "tokenization/user_balance_store.proto";
 import "tokenization/approval_tracking.proto";
 import "tokenization/challenges.proto";
+import "tokenization/pull_allowance.proto";
 // this line is used by starport scaffolding # genesis/proto/import
 
 option go_package = "github.com/bitbadges/bitbadgeschain/x/tokenization/types";
@@ -43,5 +44,6 @@ message GenesisState {
   repeated string votingChallengeTrackerStoreKeys = 24;
   string nextAddressListCounter = 25 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
   repeated string reservedProtocolAddresses = 26;
+  repeated CoinPullAllowance coinPullAllowances = 27;
   // this line is used by starport scaffolding # genesis/proto/state
 }

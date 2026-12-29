@@ -1,0 +1,71 @@
+syntax = "proto3";
+package tokenization;
+
+import "gogoproto/gogo.proto";
+import "tokenization/approval_conditions.proto";
+
+option go_package = "github.com/bitbadges/bitbadgeschain/x/tokenization/types";
+
+// PullOutcome classifies the result of MsgExecuteCoinPullAllowance.
+enum PullOutcome {
+  PULL_OUTCOME_UNSPECIFIED = 0;
+  // Pull succeeded: coins were debited directly subscriber -> merchant, single protocol fee collected,
+  // and subscription tokens were minted to beneficiary.
+  PULL_OUTCOME_EXECUTED = 1;
+  // Subscriber lacked sufficient spendable balance; no state was mutated, quota was not consumed,
+  // and the allowance remains active for retry during the grace window.
+  PULL_OUTCOME_INSUFFICIENT_BALANCE = 2;
+}
+
+// CoinPullAllowance grants scoped, recurring direct-pull payment authorization inside x/tokenization.
+// Debits subscriber -> merchant directly (zero keeper float, 1x protocol fee) while pinning
+// approvalVersion and canonical SHA-256 termsHash for silent price-hike immunity.
+message CoinPullAllowance {
+  string allowanceId = 1;
+  // Payer whose bank coins are debited (e.g. subscriber, Agent Vault, or org treasury).
+  string subscriber = 2;
+  // Token recipient (defaults to subscriber; enables B2B team / sponsored seats when subscriber != beneficiary).
+  string beneficiary = 3;
+  string collectionId = 4 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Target collection faucet approvalId (e.g. "subscription-tier-2").
+  string approvalId = 5;
+  // Pinned version of the collection approval at grant time.
+  string approvalVersion = 6 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // SHA-256 digest over canonical deterministic protobuf bytes of PullAllowanceTerms.
+  bytes termsHash = 7;
+  string denom = 8;
+  // Maximum total amount (payouts + protocol fee + executor fee) that can be debited in a single period.
+  string maxAmountPerPeriod = 9 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Number of token units (e.g. seats) minted per renewal (default 1; > 1 requires allowAmountScaling on target approval).
+  string quantity = 10 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Unix millisecond start timestamp of period 0.
+  string startTimeMs = 11 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Billing period length in milliseconds (must match target approval's durationFromTimestamp).
+  string periodLengthMs = 12 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Pre-expiry charge window before periodStart (e.g. min(periodLengthMs, 7d)).
+  string chargeWindowBeforeMs = 13 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Post-expiry dunning/grace retry window after periodStart (e.g. 3d).
+  string graceWindowAfterMs = 14 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Hard expiration timestamp of the pull allowance (0 = no expiration).
+  string validUntilMs = 15 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Optional cap on permissionless keeper/executor fee per pull.
+  string maxExecutorFee = 16 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // True once revoked via MsgRevokeCoinPullAllowance (1-tx kill switch; never revokes already-paid ownership times).
+  bool revoked = 17;
+  // State tracking updated on each successful pull.
+  string lastPulledPeriodIdx = 18 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  bool hasPulledOnce = 19;
+  string spentInLastPeriod = 20 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+}
+
+// PullAllowanceTerms is the canonical payload hashed into CoinPullAllowance.termsHash.
+// Any change to collection payouts, denom, unit price, period length, or approval version invalidates the hash.
+message PullAllowanceTerms {
+  string collectionId = 1 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string approvalId = 2;
+  string approvalVersion = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  string denom = 4;
+  string totalPricePerUnit = 5 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  repeated CoinTransfer payouts = 6;
+  string periodLengthMs = 7 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+}

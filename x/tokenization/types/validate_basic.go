@@ -700,6 +700,31 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 					return sdkerrors.Wrapf(ErrInvalidRequest, "invalid to address")
 				}
 
+				switch coinTransfer.ProrationMode {
+				case TimeProrationMode_TIME_PRORATION_MODE_UNSPECIFIED:
+					if !coinTransfer.MinCoinAmount.IsNil() && !coinTransfer.MinCoinAmount.IsZero() {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "minCoinAmount is only valid when prorationMode is LINEAR_CEIL")
+					}
+				case TimeProrationMode_TIME_PRORATION_MODE_CEIL_PERIODS:
+					if !coinTransfer.MinCoinAmount.IsNil() && !coinTransfer.MinCoinAmount.IsZero() {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "minCoinAmount is only valid when prorationMode is LINEAR_CEIL")
+					}
+				case TimeProrationMode_TIME_PRORATION_MODE_LINEAR_CEIL:
+					// minCoinAmount may be 0 or positive
+				default:
+					return sdkerrors.Wrapf(ErrInvalidRequest, "invalid coin transfer prorationMode: %d", coinTransfer.ProrationMode)
+				}
+
+				if coinTransfer.ProrationMode != TimeProrationMode_TIME_PRORATION_MODE_UNSPECIFIED {
+					if approvalCriteria.PredeterminedBalances == nil ||
+						approvalCriteria.PredeterminedBalances.IncrementedBalances == nil ||
+						IsTimeWindowBoundsBasicallyNil(approvalCriteria.PredeterminedBalances.IncrementedBalances.TimeWindowBounds) ||
+						approvalCriteria.PredeterminedBalances.IncrementedBalances.TimeWindowBounds.ReferenceDurationMs.IsNil() ||
+						approvalCriteria.PredeterminedBalances.IncrementedBalances.TimeWindowBounds.ReferenceDurationMs.IsZero() {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "coin transfer prorationMode requires predeterminedBalances.incrementedBalances.timeWindowBounds with referenceDurationMs > 0")
+					}
+				}
+
 				for _, coinToTransfer := range coinTransfer.Coins {
 					if coinToTransfer == nil {
 						return sdkerrors.Wrapf(ErrInvalidRequest, "coin to transfer is nil")
@@ -834,6 +859,34 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 					return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate voting challenge proposalId: %s", challenge.ProposalId)
 				}
 				proposalIds[challenge.ProposalId] = true
+			}
+
+			// Validate RequiredTokenSurrenders
+			if len(approvalCriteria.RequiredTokenSurrenders) > 16 {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "too many requiredTokenSurrenders (max 16, got %d)", len(approvalCriteria.RequiredTokenSurrenders))
+			}
+			for i, surrender := range approvalCriteria.RequiredTokenSurrenders {
+				if surrender == nil {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "requiredTokenSurrender at index %d is nil", i)
+				}
+				if surrender.CollectionId.IsNil() {
+					return sdkerrors.Wrapf(ErrUintUnititialized, "requiredTokenSurrender collectionId is uninitialized")
+				}
+				if !surrender.CollectionId.BigInt().IsUint64() {
+					return sdkerrors.Wrapf(ErrInvalidCollectionID, "requiredTokenSurrender collectionId exceeds uint64 range")
+				}
+				if err := ValidateRangesAreValid(surrender.TokenIds, false, true); err != nil {
+					return sdkerrors.Wrapf(err, "invalid requiredTokenSurrender tokenIds at index %d", i)
+				}
+				if surrender.Amount.IsNil() || surrender.Amount.IsZero() {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "requiredTokenSurrender amount must be > 0 at index %d", i)
+				}
+				if surrender.FromParty != "" && surrender.FromParty != "initiator" && surrender.FromParty != "recipient" {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "requiredTokenSurrender fromParty must be empty, 'initiator', or 'recipient' at index %d", i)
+				}
+				if surrender.ToAddress == "" || ValidateAddress(surrender.ToAddress, false) != nil {
+					return sdkerrors.Wrapf(ErrInvalidAddress, "requiredTokenSurrender toAddress must be a valid bech32 address at index %d", i)
+				}
 			}
 
 			if canChangeValues {
@@ -1048,7 +1101,36 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							}
 						}
 
-						// Cant use both increment ownership times by and approval duration from now
+						// Validate TimeWindowBounds if configured
+						hasTimeWindowBounds := !IsTimeWindowBoundsBasicallyNil(sequentialTransfer.TimeWindowBounds)
+						if hasTimeWindowBounds {
+							twb := sequentialTransfer.TimeWindowBounds
+							if twb.MinDurationMs.IsNil() || twb.MinDurationMs.IsZero() {
+								return sdkerrors.Wrapf(ErrInvalidRequest, "timeWindowBounds.minDurationMs must be > 0")
+							}
+							if !twb.MinDurationMs.BigInt().IsUint64() {
+								return sdkerrors.Wrapf(ErrUintGreaterThanMax, "timeWindowBounds.minDurationMs exceeds uint64 max")
+							}
+							if !twb.MaxDurationMs.IsNil() && !twb.MaxDurationMs.IsZero() {
+								if !twb.MaxDurationMs.BigInt().IsUint64() {
+									return sdkerrors.Wrapf(ErrUintGreaterThanMax, "timeWindowBounds.maxDurationMs exceeds uint64 max")
+								}
+								if twb.MaxDurationMs.LT(twb.MinDurationMs) {
+									return sdkerrors.Wrapf(ErrInvalidRequest, "timeWindowBounds.maxDurationMs cannot be less than minDurationMs")
+								}
+							}
+							if !twb.ReferenceDurationMs.IsNil() && !twb.ReferenceDurationMs.BigInt().IsUint64() {
+								return sdkerrors.Wrapf(ErrUintGreaterThanMax, "timeWindowBounds.referenceDurationMs exceeds uint64 max")
+							}
+							if !twb.MaxStartDriftMs.IsNil() && !twb.MaxStartDriftMs.BigInt().IsUint64() {
+								return sdkerrors.Wrapf(ErrUintGreaterThanMax, "timeWindowBounds.maxStartDriftMs exceeds uint64 max")
+							}
+							if twb.AllowPrecalcFromSurrender && len(approvalCriteria.RequiredTokenSurrenders) == 0 {
+								return sdkerrors.Wrapf(ErrInvalidRequest, "timeWindowBounds.allowPrecalcFromSurrender requires at least one requiredTokenSurrender")
+							}
+						}
+
+						// Cant use more than one ownership-time method
 						isApprovalDurationZero := sequentialTransfer.DurationFromTimestamp.IsZero() || sequentialTransfer.DurationFromTimestamp.IsNil()
 						isIncrementOwnershipTimesByZero := sequentialTransfer.IncrementOwnershipTimesBy.IsZero() || sequentialTransfer.IncrementOwnershipTimesBy.IsNil()
 
@@ -1062,9 +1144,12 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 						if hasRecurring {
 							count++
 						}
+						if hasTimeWindowBounds {
+							count++
+						}
 
 						if count > 1 {
-							return sdkerrors.Wrapf(ErrInvalidRequest, "only one of increment ownership times by, approval duration from now, or recurring ownership times can be set")
+							return sdkerrors.Wrapf(ErrInvalidRequest, "only one of increment ownership times by, approval duration from now, recurring ownership times, or time window bounds can be set")
 						}
 
 						tokenIdOverrideCount := 0
@@ -1080,8 +1165,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							return sdkerrors.Wrapf(ErrInvalidRequest, "only one of increment token ids by, or allow override with any valid ID can be set")
 						}
 
-						// When amount scaling is enabled, startBalances is a static 1x base.
-						// All other fields must be zero/false/nil.
+						// When amount scaling is enabled, startBalances is the 1x base.
+						// Compatible with durationFromTimestamp (with optional allowOverrideTimestamp) and timeWindowBounds;
+						// incompatible with incrementTokenIdsBy, incrementOwnershipTimesBy, recurringOwnershipTimes,
+						// and allowOverrideWithAnyValidToken.
 						if sequentialTransfer.AllowAmountScaling {
 							if !sequentialTransfer.IncrementTokenIdsBy.IsZero() {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires incrementTokenIdsBy == 0")
@@ -1089,11 +1176,8 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							if !sequentialTransfer.IncrementOwnershipTimesBy.IsZero() {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires incrementOwnershipTimesBy == 0")
 							}
-							if !sequentialTransfer.DurationFromTimestamp.IsZero() {
-								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires durationFromTimestamp == 0")
-							}
-							if sequentialTransfer.AllowOverrideTimestamp {
-								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires allowOverrideTimestamp == false")
+							if sequentialTransfer.AllowOverrideTimestamp && isApprovalDurationZero {
+								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling with allowOverrideTimestamp requires durationFromTimestamp > 0")
 							}
 							if sequentialTransfer.AllowOverrideWithAnyValidToken {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires allowOverrideWithAnyValidToken == false")
@@ -1183,6 +1267,16 @@ func IsOrderCalculationMethodBasicallyNil(orderCalculationMethod *PredeterminedO
 		!orderCalculationMethod.UsePerInitiatedByAddressNumTransfers)
 }
 
+func IsTimeWindowBoundsBasicallyNil(twb *TimeWindowBounds) bool {
+	return twb == nil ||
+		((twb.MinDurationMs.IsNil() || twb.MinDurationMs.IsZero()) &&
+			(twb.MaxDurationMs.IsNil() || twb.MaxDurationMs.IsZero()) &&
+			(twb.ReferenceDurationMs.IsNil() || twb.ReferenceDurationMs.IsZero()) &&
+			!twb.RequireStartAtOrAfterNow &&
+			(twb.MaxStartDriftMs.IsNil() || twb.MaxStartDriftMs.IsZero()) &&
+			!twb.AllowPrecalcFromSurrender)
+}
+
 func IsSequentialTransferBasicallyNil(incrementedBalances *IncrementedBalances) bool {
 	return incrementedBalances == nil || (len(incrementedBalances.StartBalances) == 0 &&
 		(!incrementedBalances.AllowOverrideWithAnyValidToken) &&
@@ -1193,11 +1287,13 @@ func IsSequentialTransferBasicallyNil(incrementedBalances *IncrementedBalances) 
 		(incrementedBalances.IncrementOwnershipTimesBy.IsNil() ||
 			incrementedBalances.IncrementOwnershipTimesBy.IsZero()) &&
 		(incrementedBalances.DurationFromTimestamp.IsNil() ||
-			incrementedBalances.DurationFromTimestamp.IsZero()) && (incrementedBalances.RecurringOwnershipTimes == nil ||
-		(incrementedBalances.RecurringOwnershipTimes.StartTime.IsNil() ||
-			incrementedBalances.RecurringOwnershipTimes.StartTime.IsZero()) &&
-			(incrementedBalances.RecurringOwnershipTimes.IntervalLength.IsNil() ||
-				incrementedBalances.RecurringOwnershipTimes.IntervalLength.IsZero())))
+			incrementedBalances.DurationFromTimestamp.IsZero()) &&
+		IsTimeWindowBoundsBasicallyNil(incrementedBalances.TimeWindowBounds) &&
+		(incrementedBalances.RecurringOwnershipTimes == nil ||
+			(incrementedBalances.RecurringOwnershipTimes.StartTime.IsNil() ||
+				incrementedBalances.RecurringOwnershipTimes.StartTime.IsZero()) &&
+				(incrementedBalances.RecurringOwnershipTimes.IntervalLength.IsNil() ||
+					incrementedBalances.RecurringOwnershipTimes.IntervalLength.IsZero())))
 }
 
 func PredeterminedBalancesIsBasicallyNil(predeterminedBalances *PredeterminedBalances) bool {
@@ -1455,6 +1551,24 @@ func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool)
 		}
 	}
 
+	if transfer.PrecalculateBalancesFromApproval != nil && transfer.PrecalculateBalancesFromApproval.PrecalculationOptions != nil {
+		opts := transfer.PrecalculateBalancesFromApproval.PrecalculationOptions
+		if !opts.ExpectedMaxEndTime.IsNil() && !opts.ExpectedMaxEndTime.IsZero() && !opts.ExpectedMaxEndTime.BigInt().IsUint64() {
+			return sdkerrors.Wrapf(ErrUintGreaterThanMax, "precalculationOptions.expectedMaxEndTime exceeds uint64 max")
+		}
+		for i, c := range opts.MaxCoinPayment {
+			if c == nil {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "precalculationOptions.maxCoinPayment[%d] is nil", i)
+			}
+			if err := sdk.ValidateDenom(c.Denom); err != nil {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "invalid denom in precalculationOptions.maxCoinPayment[%d]: %s", i, err)
+			}
+			if c.Amount.IsNil() || c.Amount.IsNegative() {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "precalculationOptions.maxCoinPayment[%d] amount cannot be nil or negative", i)
+			}
+		}
+	}
+
 	if canChangeValues {
 		if transfer.PrecalculateBalancesFromApproval != nil && transfer.PrecalculateBalancesFromApproval.PrecalculationOptions == nil {
 			transfer.PrecalculateBalancesFromApproval.PrecalculationOptions = &PrecalculationOptions{
@@ -1566,6 +1680,9 @@ func ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(pb *PredeterminedBa
 				(!rot.ChargePeriodLength.IsNil() && !rot.ChargePeriodLength.IsZero()) {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "noCustomOwnershipTimes invariant is enabled: recurringOwnershipTimes cannot be configured")
 			}
+		}
+		if !IsTimeWindowBoundsBasicallyNil(inc.TimeWindowBounds) {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "noCustomOwnershipTimes invariant is enabled: timeWindowBounds cannot be configured")
 		}
 	}
 

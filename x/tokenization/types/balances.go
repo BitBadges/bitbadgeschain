@@ -544,6 +544,7 @@ func IncrementBalances(
 	recurringOwnershipTimes := incrementedBalances.RecurringOwnershipTimes
 	allowOverrideTimestamp := incrementedBalances.AllowOverrideTimestamp
 	allowOverrideTokenIdsWithAnyValidTokenId := incrementedBalances.AllowOverrideWithAnyValidToken
+	hasTimeWindowBounds := !IsTimeWindowBoundsBasicallyNil(incrementedBalances.TimeWindowBounds)
 
 	var overrideTimestamp sdkmath.Uint
 	var overrideTokenIds []*UintRange
@@ -621,6 +622,9 @@ func IncrementBalances(
 					return balances, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
 				}
 			}
+		} else if hasTimeWindowBounds {
+			// TimeWindowBounds allows variable ownershipTimes validated at transfer execution
+			// (or resolved via allowPrecalcFromSurrender); preserve startBalance.OwnershipTimes as-is.
 		} else if durationFromTimestamp.IsNil() || durationFromTimestamp.IsZero() {
 			timeOffset, err := safeUintMul(numIncrements, incrementOwnershipTimesBy)
 			if err != nil {
@@ -748,4 +752,124 @@ func safeUintAddSubOne(a, b sdkmath.Uint) (sdkmath.Uint, error) {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint range end overflow")
 	}
 	return sdkmath.NewUintFromBigInt(res), nil
+}
+
+// ValidateTimeWindowBounds validates transfer ownershipTimes against TimeWindowBounds
+// and returns the exact total inclusive duration in milliseconds as a *big.Int.
+func ValidateTimeWindowBounds(ctx sdk.Context, bounds *TimeWindowBounds, ownershipTimes []*UintRange) (*big.Int, error) {
+	if IsTimeWindowBoundsBasicallyNil(bounds) {
+		return nil, errorsmod.Wrap(ErrInvalidRequest, "timeWindowBounds is not configured")
+	}
+	if len(ownershipTimes) == 0 {
+		return nil, errorsmod.Wrap(ErrInvalidTransfers, "transfer ownershipTimes cannot be empty for timeWindowBounds")
+	}
+	if err := ValidateRangesAreValid(ownershipTimes, false, false); err != nil {
+		return nil, errorsmod.Wrapf(err, "invalid ownershipTimes for timeWindowBounds")
+	}
+
+	totalMs := new(big.Int)
+	one := big.NewInt(1)
+	for _, r := range ownershipTimes {
+		if r == nil || r.Start.IsNil() || r.End.IsNil() || r.End.LT(r.Start) {
+			return nil, errorsmod.Wrap(ErrInvalidTransfers, "invalid ownershipTime range")
+		}
+		span := new(big.Int).Sub(r.End.BigInt(), r.Start.BigInt())
+		span.Add(span, one)
+		totalMs.Add(totalMs, span)
+	}
+
+	if totalMs.Cmp(bounds.MinDurationMs.BigInt()) < 0 {
+		return nil, errorsmod.Wrapf(ErrInvalidTransfers,
+			"ownership duration %s ms is below timeWindowBounds.minDurationMs %s ms",
+			totalMs.String(), bounds.MinDurationMs.String())
+	}
+	if !bounds.MaxDurationMs.IsNil() && !bounds.MaxDurationMs.IsZero() {
+		if totalMs.Cmp(bounds.MaxDurationMs.BigInt()) > 0 {
+			return nil, errorsmod.Wrapf(ErrInvalidTransfers,
+				"ownership duration %s ms exceeds timeWindowBounds.maxDurationMs %s ms",
+				totalMs.String(), bounds.MaxDurationMs.String())
+		}
+	}
+
+	now := sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli()))
+	earliestStart := ownershipTimes[0].Start
+	if bounds.RequireStartAtOrAfterNow && earliestStart.LT(now) {
+		return nil, errorsmod.Wrapf(ErrInvalidTransfers,
+			"ownership start %s is before current block time %s",
+			earliestStart.String(), now.String())
+	}
+
+	if !bounds.MaxStartDriftMs.IsNil() && !bounds.MaxStartDriftMs.IsZero() {
+		var drift *big.Int
+		if earliestStart.GTE(now) {
+			drift = new(big.Int).Sub(earliestStart.BigInt(), now.BigInt())
+		} else {
+			drift = new(big.Int).Sub(now.BigInt(), earliestStart.BigInt())
+		}
+		if drift.Cmp(bounds.MaxStartDriftMs.BigInt()) > 0 {
+			return nil, errorsmod.Wrapf(ErrInvalidTransfers,
+				"ownership start drift %s ms exceeds timeWindowBounds.maxStartDriftMs %s ms",
+				drift.String(), bounds.MaxStartDriftMs.String())
+		}
+	}
+
+	return totalMs, nil
+}
+
+// DeepCopyUintRanges returns a deep copy of a slice of UintRange pointers.
+func DeepCopyUintRanges(ranges []*UintRange) []*UintRange {
+	if ranges == nil {
+		return nil
+	}
+	cp := make([]*UintRange, len(ranges))
+	for i, r := range ranges {
+		if r == nil {
+			continue
+		}
+		cp[i] = &UintRange{
+			Start: r.Start,
+			End:   r.End,
+		}
+	}
+	return cp
+}
+
+// MergeUintRanges sorts and merges overlapping or adjacent UintRange intervals.
+func MergeUintRanges(ranges []*UintRange) []*UintRange {
+	if len(ranges) == 0 {
+		return nil
+	}
+	cleaned := make([]*UintRange, 0, len(ranges))
+	for _, r := range ranges {
+		if r == nil || r.Start.IsNil() || r.End.IsNil() || r.Start.GT(r.End) {
+			continue
+		}
+		cleaned = append(cleaned, &UintRange{Start: r.Start, End: r.End})
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	for i := 1; i < len(cleaned); i++ {
+		cur := cleaned[i]
+		j := i - 1
+		for j >= 0 && (cleaned[j].Start.GT(cur.Start) || (cleaned[j].Start.Equal(cur.Start) && cleaned[j].End.GT(cur.End))) {
+			cleaned[j+1] = cleaned[j]
+			j--
+		}
+		cleaned[j+1] = cur
+	}
+	merged := []*UintRange{cleaned[0]}
+	one := big.NewInt(1)
+	for _, r := range cleaned[1:] {
+		last := merged[len(merged)-1]
+		lastEndPlusOne := new(big.Int).Add(last.End.BigInt(), one)
+		if r.Start.BigInt().Cmp(lastEndPlusOne) <= 0 {
+			if r.End.GT(last.End) {
+				last.End = r.End
+			}
+		} else {
+			merged = append(merged, r)
+		}
+	}
+	return merged
 }

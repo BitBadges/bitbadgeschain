@@ -7,6 +7,15 @@ import "cosmos/base/v1beta1/coin.proto";
 
 option go_package = "github.com/bitbadges/bitbadgeschain/x/tokenization/types";
 
+enum TimeProrationMode {
+  // Static coin amount (100% backwards-compatible default).
+  TIME_PRORATION_MODE_UNSPECIFIED = 0;
+  // Full-period diff (BB-146 anti-gaming default): base * ceil(totalMs / referenceDurationMs).
+  TIME_PRORATION_MODE_CEIL_PERIODS = 1;
+  // Exact time-linear proration: max(minCoinAmount, ceil(base * totalMs / referenceDurationMs)).
+  TIME_PRORATION_MODE_LINEAR_CEIL = 2;
+}
+
 message CoinTransfer {
   // The address of the recipient of the transfer.
   string to = 1;
@@ -19,6 +28,31 @@ message CoinTransfer {
   // By default, the to address is what is specified in the coin transfer.
   // If this is set to true, we will override the to address with the initiator of the transaction.
   bool overrideToWithInitiator = 4;
+  // Optional time-window proration mode (requires IncrementedBalances.timeWindowBounds with referenceDurationMs > 0).
+  TimeProrationMode prorationMode = 5;
+  // Optional minimum coin amount floor per coin entry when prorationMode == TIME_PRORATION_MODE_LINEAR_CEIL ("0" = none).
+  string minCoinAmount = 6 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+}
+
+// RequiredTokenSurrender enforces an atomic token surrender (e.g. burning an old tier)
+// inside the same AtomicContext as the primary transfer and coinTransfers.
+message RequiredTokenSurrender {
+  // 0 resolves to the current collection (same convention as MustOwnTokens).
+  string collectionId = 1 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Source token IDs that must be surrendered.
+  repeated UintRange tokenIds = 2;
+  // Base amount to surrender per ownership-time unit (multiplied by scalingMultiplier if allowAmountScaling is true).
+  string amount = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Party surrendering tokens: "initiator" (default / empty, self-authorized) or "recipient".
+  // If fromParty resolves to an address != initiatedBy, surrender MUST satisfy that party's outgoing approvals
+  // (preserving noForcefulPostMintTransfers).
+  string fromParty = 4;
+  // Destination bech32 address (e.g. canonical burn address or escrow; never Mint/Total/All).
+  string toAddress = 5;
+  // When true, surrendered ownershipTimes must exactly equal the primary transfer's ownershipTimes.
+  bool matchTransferOwnershipTimes = 6;
+  // When true, after surrender executes, fromParty must hold 0 balance of `tokenIds` across [blockTimeMs, MaxUint64].
+  bool mustExhaustFutureOwnership = 7;
 }
 
 /* 

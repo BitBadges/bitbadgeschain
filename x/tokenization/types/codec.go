@@ -44,6 +44,9 @@ func RegisterAminoConcretes(cdc *codec.LegacyAmino) {
 	cdc.RegisterConcrete(&MsgSetIsArchived{}, "tokenization/SetIsArchived", nil)
 	cdc.RegisterConcrete(&MsgSetReservedProtocolAddress{}, "tokenization/SetReservedProtocolAddress", nil)
 	cdc.RegisterConcrete(&MsgCastVote{}, "tokenization/CastVote", nil)
+	cdc.RegisterConcrete(&MsgGrantCoinPullAllowance{}, "tokenization/GrantCoinPullAllowance", nil)
+	cdc.RegisterConcrete(&MsgRevokeCoinPullAllowance{}, "tokenization/RevokeCoinPullAllowance", nil)
+	cdc.RegisterConcrete(&MsgExecuteCoinPullAllowance{}, "tokenization/ExecuteCoinPullAllowance", nil)
 }
 
 // RegisterCodec performs the full registration including the chain-wide
@@ -86,6 +89,9 @@ func RegisterInterfaces(registry cdctypes.InterfaceRegistry) {
 		&MsgSetIsArchived{},
 		&MsgSetReservedProtocolAddress{},
 		&MsgCastVote{},
+		&MsgGrantCoinPullAllowance{},
+		&MsgRevokeCoinPullAllowance{},
+		&MsgExecuteCoinPullAllowance{},
 	)
 	// this line is used by starport scaffolding # 3
 	encodingcodec.RegisterInterfaces(registry)

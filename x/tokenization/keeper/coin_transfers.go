@@ -317,11 +317,23 @@ func (k Keeper) sendCoinWithRoyalty(
 // scaleCoinTransfers multiplies all coin amounts by the given integer multiplier.
 // Used by allowAmountScaling to scale payments proportionally with transfer quantity.
 func scaleCoinTransfers(base []*types.CoinTransfer, multiplier sdkmath.Uint) ([]*types.CoinTransfer, error) {
+	return prorateAndScaleCoinTransfers(base, multiplier, nil, nil)
+}
+
+// prorateAndScaleCoinTransfers applies integer amount scaling and (when configured)
+// exact 256-bit TimeProrationMode math (CEIL_PERIODS or LINEAR_CEIL with minCoinAmount floor).
+func prorateAndScaleCoinTransfers(
+	base []*types.CoinTransfer,
+	multiplier sdkmath.Uint,
+	timeWindowTotalMs *big.Int,
+	timeWindowRefMs *big.Int,
+) ([]*types.CoinTransfer, error) {
 	if multiplier.IsNil() || multiplier.IsZero() {
 		return []*types.CoinTransfer{}, nil
 	}
 
 	multiplierBig := multiplier.BigInt()
+	one := big.NewInt(1)
 	scaled := make([]*types.CoinTransfer, len(base))
 	for i, ct := range base {
 		if ct == nil {
@@ -335,7 +347,45 @@ func scaleCoinTransfers(base []*types.CoinTransfer, multiplier sdkmath.Uint) ([]
 			if err := sdk.ValidateDenom(coin.Denom); err != nil {
 				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
 			}
+
+			// Start with base * scalingMultiplier
 			scaledAmt := new(big.Int).Mul(coin.Amount.BigInt(), multiplierBig)
+
+			switch ct.ProrationMode {
+			case types.TimeProrationMode_TIME_PRORATION_MODE_UNSPECIFIED:
+				// Static (possibly quantity-scaled) amount
+			case types.TimeProrationMode_TIME_PRORATION_MODE_CEIL_PERIODS:
+				if timeWindowTotalMs == nil || timeWindowTotalMs.Sign() <= 0 || timeWindowRefMs == nil || timeWindowRefMs.Sign() <= 0 {
+					return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "CEIL_PERIODS proration requires active timeWindowBounds with referenceDurationMs > 0")
+				}
+				// periods = ceil(totalMs / refMs) = (totalMs + refMs - 1) / refMs
+				num := new(big.Int).Add(timeWindowTotalMs, timeWindowRefMs)
+				num.Sub(num, one)
+				periods := new(big.Int).Quo(num, timeWindowRefMs)
+				scaledAmt = new(big.Int).Mul(scaledAmt, periods)
+			case types.TimeProrationMode_TIME_PRORATION_MODE_LINEAR_CEIL:
+				if timeWindowTotalMs == nil || timeWindowTotalMs.Sign() <= 0 || timeWindowRefMs == nil || timeWindowRefMs.Sign() <= 0 {
+					return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "LINEAR_CEIL proration requires active timeWindowBounds with referenceDurationMs > 0")
+				}
+				// raw = ceil(base * multiplier * totalMs / refMs)
+				num := new(big.Int).Mul(scaledAmt, timeWindowTotalMs)
+				num.Add(num, timeWindowRefMs)
+				num.Sub(num, one)
+				raw := new(big.Int).Quo(num, timeWindowRefMs)
+				if !ct.MinCoinAmount.IsNil() && !ct.MinCoinAmount.IsZero() {
+					floor := ct.MinCoinAmount.BigInt()
+					if raw.Cmp(floor) < 0 {
+						raw = new(big.Int).Set(floor)
+					}
+				}
+				scaledAmt = raw
+			default:
+				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "unsupported proration mode: %d", ct.ProrationMode)
+			}
+
+			if scaledAmt.Sign() <= 0 {
+				return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "prorated coin transfer amount must be positive")
+			}
 			if scaledAmt.BitLen() > sdkmath.MaxBitLen {
 				return nil, sdkerrors.Wrap(types.ErrOverflow, "scaled coin transfer amount exceeds 256-bit maximum")
 			}
@@ -347,7 +397,45 @@ func scaleCoinTransfers(base []*types.CoinTransfer, multiplier sdkmath.Uint) ([]
 			Coins:                           scaledCoins,
 			OverrideFromWithApproverAddress: ct.OverrideFromWithApproverAddress,
 			OverrideToWithInitiator:         ct.OverrideToWithInitiator,
+			ProrationMode:                   ct.ProrationMode,
+			MinCoinAmount:                   ct.MinCoinAmount,
 		}
 	}
 	return scaled, nil
+}
+
+// checkMaxCoinPayment enforces PrecalculationOptions.MaxCoinPayment slippage caps per denom
+// against the computed initiator-paid coinTransfers.
+func checkMaxCoinPayment(coinTransfers []*types.CoinTransfer, maxCoinPayment []*sdk.Coin) error {
+	if len(maxCoinPayment) == 0 || len(coinTransfers) == 0 {
+		return nil
+	}
+	totals := make(map[string]*big.Int)
+	for _, ct := range coinTransfers {
+		if ct == nil || ct.OverrideFromWithApproverAddress {
+			continue
+		}
+		for _, c := range ct.Coins {
+			if c == nil || c.Amount.IsNil() {
+				continue
+			}
+			if totals[c.Denom] == nil {
+				totals[c.Denom] = new(big.Int)
+			}
+			totals[c.Denom].Add(totals[c.Denom], c.Amount.BigInt())
+		}
+	}
+	for _, capCoin := range maxCoinPayment {
+		if capCoin == nil || capCoin.Amount.IsNil() {
+			continue
+		}
+		if spent, ok := totals[capCoin.Denom]; ok {
+			if spent.Cmp(capCoin.Amount.BigInt()) > 0 {
+				return sdkerrors.Wrapf(types.ErrSlippageExceeded,
+					"computed payment %s%s exceeds maxCoinPayment cap %s%s",
+					spent.String(), capCoin.Denom, capCoin.Amount.String(), capCoin.Denom)
+			}
+		}
+	}
+	return nil
 }
