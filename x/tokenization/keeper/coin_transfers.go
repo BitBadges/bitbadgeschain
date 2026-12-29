@@ -14,6 +14,57 @@ const (
 	RoyaltyDivisor = 10000
 )
 
+// CalculateRoyaltySplit computes the ceiling-rounded royalty amount and the net remaining
+// amount for a coin transfer given a basis-points rate (out of RoyaltyDivisor = 10000).
+//
+// Rounding and conservation invariants:
+//   - If amount == 0 or royaltyBasisPoints == 0, royalty is 0 and remaining == amount.
+//   - If amount > 0 and 0 < royaltyBasisPoints <= RoyaltyDivisor,
+//     royalty = min(ceil(amount * royaltyBasisPoints / RoyaltyDivisor), amount)
+//     and remaining = amount - royalty.
+//   - Exact conservation always holds: royalty + remaining == amount, with
+//     0 <= royalty <= amount and 0 <= remaining <= amount.
+//   - All intermediate products use arbitrary-precision *big.Int arithmetic to prevent 256-bit overflow.
+func CalculateRoyaltySplit(amount sdkmath.Int, royaltyBasisPoints sdkmath.Uint) (sdkmath.Int, sdkmath.Int, error) {
+	if amount.IsNil() {
+		return sdkmath.ZeroInt(), sdkmath.ZeroInt(), sdkerrors.Wrap(types.ErrInvalidRequest, "coin transfer amount is uninitialized")
+	}
+	if amount.IsNegative() {
+		return sdkmath.ZeroInt(), sdkmath.ZeroInt(), sdkerrors.Wrap(types.ErrInvalidRequest, "coin transfer amount cannot be negative")
+	}
+	if royaltyBasisPoints.IsNil() {
+		return sdkmath.ZeroInt(), sdkmath.ZeroInt(), sdkerrors.Wrap(types.ErrUintUnititialized, "royalty percentage is uninitialized")
+	}
+	if royaltyBasisPoints.GT(sdkmath.NewUint(RoyaltyDivisor)) {
+		return sdkmath.ZeroInt(), sdkmath.ZeroInt(), sdkerrors.Wrapf(
+			types.ErrInvalidRequest,
+			"royalty percentage cannot exceed %d (100%%), got %s",
+			RoyaltyDivisor,
+			royaltyBasisPoints.String(),
+		)
+	}
+
+	if amount.IsZero() || royaltyBasisPoints.IsZero() {
+		return sdkmath.ZeroInt(), amount, nil
+	}
+
+	amountBig := amount.BigInt()
+	numerator := new(big.Int).Mul(amountBig, royaltyBasisPoints.BigInt())
+	divisor := big.NewInt(RoyaltyDivisor)
+
+	royaltyBig, rem := new(big.Int).QuoRem(numerator, divisor, new(big.Int))
+	if rem.Sign() > 0 {
+		royaltyBig.Add(royaltyBig, big.NewInt(1))
+	}
+	if royaltyBig.Cmp(amountBig) > 0 {
+		royaltyBig.Set(amountBig)
+	}
+
+	royaltyInt := sdkmath.NewIntFromBigInt(royaltyBig)
+	remainingInt := amount.Sub(royaltyInt)
+	return royaltyInt, remainingInt, nil
+}
+
 // formatDenomForDisplay formats a denom for display in error messages
 // Shows "BADGE" for "ubadge" and prints others as-is
 func formatDenomForDisplay(denom string) string {
@@ -229,12 +280,13 @@ func (k Keeper) ExecuteCoinTransfers(
 				detErrMsg := fmt.Sprintf("invalid coin denom: %s", coin.Denom)
 				return detErrMsg, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
 			}
-			royaltyAmountBig := new(big.Int).Mul(coin.Amount.BigInt(), royaltyPercentage.BigInt())
-			royaltyAmountBig.Quo(royaltyAmountBig, big.NewInt(RoyaltyDivisor))
-			royaltyAmountInt := sdkmath.NewIntFromBigInt(royaltyAmountBig)
-			remainingAmount := coin.Amount.Sub(royaltyAmountInt)
+			royaltyAmountInt, remainingAmount, err := CalculateRoyaltySplit(coin.Amount, royaltyPercentage)
+			if err != nil {
+				detErrMsg := err.Error()
+				return detErrMsg, err
+			}
 
-			err := k.sendCoinWithRoyalty(
+			err = k.sendCoinWithRoyalty(
 				ctx,
 				collection.CollectionId,
 				coin,

@@ -831,10 +831,10 @@ func (suite *TestSuite) TestUserApprovalsReturnedOverridesBoth() {
 // 	suite.Require().Error(err, "Error deducting outgoing approvals")
 // }
 
-// ProtocolFee is now calculated as 0.1% of the transfer amount
-// For 100 ubadge: 0.1% = 0.1, rounded down to 0
-// For 200 ubadge: 0.1% = 0.2, rounded down to 0
-// For 300 ubadge: 0.1% = 0.3, rounded down to 0
+// ProtocolFee is calculated as 0.1% of the transfer amount, ceiling-rounded:
+// For 100 ubadge: ceil(100 / 1000) = 1
+// For 200 ubadge: ceil(200 / 1000) = 1
+// For two separate transfers of 200 and 100 ubadge: 1 + 1 = 2
 
 func (suite *TestSuite) TestCoinTransfersWithApprovals() {
 	wctx := sdk.WrapSDKContext(suite.ctx)
@@ -885,7 +885,7 @@ func (suite *TestSuite) TestCoinTransfersWithApprovals() {
 
 	bobBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(bob), "ubadge")
 	aliceBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(alice), "ubadge")
-	suite.Require().Equal(sdkmath.NewInt(100000000000-100-0), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
+	suite.Require().Equal(sdkmath.NewInt(100000000000-100-1), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
 	suite.Require().Equal(sdkmath.NewInt(100000000000+100), aliceBalanceAfter.Amount, "Error deducting outgoing approvals")
 
 }
@@ -1000,7 +1000,7 @@ func (suite *TestSuite) TestCoinTransfersWithApprovalsMultiple() {
 
 	bobBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(bob), "ubadge")
 	aliceBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(alice), "ubadge")
-	suite.Require().Equal(sdkmath.NewInt(100000000000-200), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
+	suite.Require().Equal(sdkmath.NewInt(100000000000-200-1), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
 	suite.Require().Equal(sdkmath.NewInt(100000000000+100), aliceBalanceAfter.Amount, "Error deducting outgoing approvals")
 	suite.Require().Equal(sdkmath.NewInt(100000000000+100), suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(charlie), "ubadge").Amount, "Error deducting outgoing approvals")
 }
@@ -1115,7 +1115,7 @@ func (suite *TestSuite) TestCoinTransfersWithOverflowIntoNextApprovals() {
 
 	bobBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(bob), "ubadge")
 	aliceBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(alice), "ubadge")
-	suite.Require().Equal(sdkmath.NewInt(100000000000-300), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
+	suite.Require().Equal(sdkmath.NewInt(100000000000-300-2), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
 	suite.Require().Equal(sdkmath.NewInt(100000000000+200), aliceBalanceAfter.Amount, "Error deducting outgoing approvals")
 	suite.Require().Equal(sdkmath.NewInt(100000000000+100), suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(charlie), "ubadge").Amount, "Error deducting outgoing approvals")
 }
@@ -1230,7 +1230,7 @@ func (suite *TestSuite) TestWeirdBootstrapThing() {
 
 	bobBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(bob), "ubadge")
 	aliceBalanceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(alice), "ubadge")
-	suite.Require().Equal(sdkmath.NewInt(100000000000-300), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
+	suite.Require().Equal(sdkmath.NewInt(100000000000-300-2), bobBalanceAfter.Amount, "Error deducting outgoing approvals")
 	suite.Require().Equal(sdkmath.NewInt(100000000000+200), aliceBalanceAfter.Amount, "Error deducting outgoing approvals")
 	suite.Require().Equal(sdkmath.NewInt(100000000000+100), suite.app.BankKeeper.GetBalance(suite.ctx, sdk.MustAccAddressFromBech32(charlie), "ubadge").Amount, "Error deducting outgoing approvals")
 }

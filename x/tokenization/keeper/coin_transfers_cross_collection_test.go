@@ -8,13 +8,15 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 )
 
 // TestCrossCollectionCoinTransfersViaBadgeslpAlias is an E2E test that:
 //  1. Creates collection 1 with alias paths (badgeslp:1:wrappedcoin), mints tokens to bob
 //  2. Creates collection 2 whose transfer approval includes a coinTransfer using badgeslp:1:wrappedcoin
 //  3. Bob transfers tokens on collection 2 to alice, triggering the coinTransfer
-//  4. Verifies collection 1 token balances: bob lost 3, alice gained 3
+//  4. Verifies collection 1 token balances: bob lost 3 + 1 ceiling-rounded protocol fee = 4, alice gained 3, community pool gained 1
 func (suite *TestSuite) TestCrossCollectionCoinTransfersViaBadgeslpAlias() {
 	wctx := sdk.WrapSDKContext(suite.ctx)
 
@@ -202,14 +204,15 @@ func (suite *TestSuite) TestCrossCollectionCoinTransfersViaBadgeslpAlias() {
 	suite.Require().Nil(err, "transfer on collection 2 should succeed and route alias coinTransfer through sendmanager")
 
 	// ── Step 4: Verify collection 1 balances changed correctly ──
-	// Bob should have 10 - 3 = 7 of token ID 1, alice should have 3 of token ID 1 on collection 1.
+	// Bob pays 3 to alice + ceil(3 / 1000) = 1 protocol fee to the community pool:
+	// bob has 10 - 3 - 1 = 6, alice has 3, community pool has 1 (6 + 3 + 1 == 10).
 	bobCol1After, err := GetUserBalance(suite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().Nil(err)
 	bobToken1After, err := types.GetBalancesForIds(suite.ctx, GetOneUintRange(), GetFullUintRanges(), bobCol1After.Balances)
 	suite.Require().Nil(err)
 	AssertBalancesEqual(suite, []*types.Balance{
 		{
-			Amount:         sdkmath.NewUint(7),
+			Amount:         sdkmath.NewUint(6),
 			TokenIds:       GetOneUintRange(),
 			OwnershipTimes: GetFullUintRanges(),
 		},
@@ -226,4 +229,17 @@ func (suite *TestSuite) TestCrossCollectionCoinTransfersViaBadgeslpAlias() {
 			OwnershipTimes: GetFullUintRanges(),
 		},
 	}, aliceToken1After)
+
+	distrAddr := authtypes.NewModuleAddress(distrtypes.ModuleName).String()
+	poolCol1After, err := GetUserBalance(suite, wctx, sdkmath.NewUint(1), distrAddr)
+	suite.Require().Nil(err)
+	poolToken1After, err := types.GetBalancesForIds(suite.ctx, GetOneUintRange(), GetFullUintRanges(), poolCol1After.Balances)
+	suite.Require().Nil(err)
+	AssertBalancesEqual(suite, []*types.Balance{
+		{
+			Amount:         sdkmath.NewUint(1),
+			TokenIds:       GetOneUintRange(),
+			OwnershipTimes: GetFullUintRanges(),
+		},
+	}, poolToken1After)
 }
