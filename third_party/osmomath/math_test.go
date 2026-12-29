@@ -304,3 +304,121 @@ func TestPowApproxRoundTripAccuracy(t *testing.T) {
 	require.Panics(t, func() { PowApprox(ZeroDec(), MustNewDecFromStr("0.5"), powPrecision) })
 	require.Panics(t, func() { PowApprox(MustNewDecFromStr("0.5"), MustNewDecFromStr("-0.1"), powPrecision) })
 }
+
+func bigDecToBigFloat(t *testing.T, d BigDec) *big.Float {
+	t.Helper()
+	f, _, err := big.ParseFloat(d.String(), 10, 256, big.ToNearestEven)
+	require.NoError(t, err)
+	return f
+}
+
+func TestPowBigDecDirectionalBounds(t *testing.T) {
+	bases := []string{
+		"0.000000000000000000000000000001",
+		"0.000001",
+		"0.003",
+		"0.0625",
+		"0.5",
+		"0.75",
+		"0.999999999999999999499506000000000001",
+		"0.999999999999999999999999999999999999",
+		"1",
+		"1.000000000000000000000000000000000001",
+		"1.000000000000000001490000000000000003",
+		"1.25",
+		"1.5",
+		"1.999999999999999999999999999999999999",
+	}
+	exps := []string{
+		"0",
+		"0.000000000000000001",
+		"0.00000095367431640625", // 1 / 1,048,576
+		"0.2",
+		"0.25",
+		"0.5",
+		"0.73",
+		"0.8",
+		"1",
+		"1.25",
+		"2",
+		"3.75",
+		"4",
+	}
+
+	// Tightness bound: RoundUp - RoundDown <= 4 * 10^-36 for fractional powers,
+	// or relative 1e-34 for integer powers up to 4.
+	absTol := new(big.Float).SetPrec(256).SetFloat64(1e-34)
+
+	for _, bStr := range bases {
+		b := MustNewBigDecFromStr(bStr)
+		for _, eStr := range exps {
+			e := MustNewBigDecFromStr(eStr)
+
+			down, err := PowBigDecChecked(b, e, RoundDown)
+			require.NoError(t, err, "RoundDown failed for %s^%s", bStr, eStr)
+			up, err := PowBigDecChecked(b, e, RoundUp)
+			require.NoError(t, err, "RoundUp failed for %s^%s", bStr, eStr)
+
+			require.True(t, down.LTE(up), "expected RoundDown <= RoundUp for %s^%s: %s > %s", bStr, eStr, down, up)
+
+			exact := bigFloatPow(t, bStr, eStr)
+			downF := bigDecToBigFloat(t, down)
+			upF := bigDecToBigFloat(t, up)
+
+			// Exact value must lie inside [RoundDown, RoundUp] (allowing 256-bit float precision slack 1e-70).
+			slack := new(big.Float).SetPrec(256).SetFloat64(1e-70)
+			downErr := new(big.Float).SetPrec(256).Sub(downF, exact)
+			upErr := new(big.Float).SetPrec(256).Sub(exact, upF)
+			require.True(t, downErr.Cmp(slack) <= 0,
+				"RoundDown exceeded exact for %s^%s: down=%s exact=%s", bStr, eStr, down, exact.Text('f', 42))
+			require.True(t, upErr.Cmp(slack) <= 0,
+				"RoundUp fell below exact for %s^%s: up=%s exact=%s", bStr, eStr, up, exact.Text('f', 42))
+
+			spread := new(big.Float).SetPrec(256).Sub(upF, downF)
+			scaledTol := new(big.Float).SetPrec(256).Mul(absTol, new(big.Float).SetPrec(256).Add(exact, new(big.Float).SetPrec(256).SetInt64(1)))
+			require.True(t, spread.Cmp(scaledTol) <= 0,
+				"directional spread too wide for %s^%s: spread=%s", bStr, eStr, spread.Text('e', 6))
+		}
+	}
+
+	// Exact power-of-two identity preserves exact equality in both directions.
+	require.Equal(t, MustNewBigDecFromStr("0.5"), PowBigDec(MustNewBigDecFromStr("0.0625"), MustNewBigDecFromStr("0.25"), RoundDown))
+	require.Equal(t, MustNewBigDecFromStr("0.5"), PowBigDec(MustNewBigDecFromStr("0.0625"), MustNewBigDecFromStr("0.25"), RoundUp))
+}
+
+func TestPowBigDecCheckedErrors(t *testing.T) {
+	require.NotPanics(t, func() {
+		_, err := PowBigDecChecked(BigDec{}, OneBigDec(), RoundUp)
+		require.Error(t, err)
+		_, err = PowBigDecChecked(ZeroBigDec(), OneBigDec(), RoundUp)
+		require.Error(t, err)
+		_, err = PowBigDecChecked(MustNewBigDecFromStr("2"), MustNewBigDecFromStr("0.5"), RoundUp)
+		require.Error(t, err)
+		_, err = PowBigDecChecked(MustNewBigDecFromStr("1.5"), MustNewBigDecFromStr("-0.5"), RoundUp)
+		require.Error(t, err)
+		// Overflow in integer exponentiation returns error cleanly rather than panicking.
+		_, err = PowBigDecChecked(MustNewBigDecFromStr("1.9"), NewBigDec(100000), RoundUp)
+		require.Error(t, err)
+
+		// powerIntegerDirectedChecked rejects nil and negative bases cleanly.
+		_, err = powerIntegerDirectedChecked(BigDec{}, 2, RoundUp)
+		require.Error(t, err)
+		_, err = powerIntegerDirectedChecked(BigDec{}, 0, RoundUp)
+		require.Error(t, err)
+		_, err = powerIntegerDirectedChecked(MustNewBigDecFromStr("-1.5"), 2, RoundUp)
+		require.Error(t, err)
+		_, err = powerIntegerDirectedChecked(MustNewBigDecFromStr("-1.5"), 0, RoundDown)
+		require.Error(t, err)
+
+		// Zero base with non-negative exponents.
+		gotZero, err := powerIntegerDirectedChecked(ZeroBigDec(), 3, RoundUp)
+		require.NoError(t, err)
+		require.Equal(t, ZeroBigDec(), gotZero)
+		gotOne, err := powerIntegerDirectedChecked(ZeroBigDec(), 0, RoundUp)
+		require.NoError(t, err)
+		require.Equal(t, OneBigDec(), gotOne)
+	})
+
+	require.Panics(t, func() { _ = (BigDec{}).PowerIntegerDirected(2, RoundUp) })
+	require.Panics(t, func() { _ = MustNewBigDecFromStr("-1.5").PowerIntegerDirected(2, RoundUp) })
+}

@@ -86,4 +86,24 @@ func TestStableswapLiquidityBoundChecks(t *testing.T) {
 		require.ErrorIs(t, err, types.ErrHitMinScaledAssets)
 		require.Equal(t, beforeLiq, pool.PoolLiquidity)
 	})
+
+	t.Run("PoolParams.Validate handles nil SwapFee and ExitFee without panicking", func(t *testing.T) {
+		require.NotPanics(t, func() {
+			err := (&PoolParams{}).Validate()
+			require.Error(t, err)
+
+			err = (PoolParams{SwapFee: osmomath.ZeroDec()}).Validate()
+			require.ErrorIs(t, err, types.ErrNegativeExitFee)
+
+			err = (PoolParams{ExitFee: osmomath.ZeroDec()}).Validate()
+			require.ErrorIs(t, err, types.ErrNegativeSpreadFactor)
+
+			msg := MsgCreateStableswapPool{
+				Sender:               sdk.AccAddress("addr________________").String(),
+				PoolParams:           &PoolParams{},
+				InitialPoolLiquidity: sdk.NewCoins(sdk.NewInt64Coin("foo", 100), sdk.NewInt64Coin("bar", 100)),
+			}
+			require.Error(t, msg.ValidateBasic())
+		})
+	})
 }

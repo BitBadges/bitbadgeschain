@@ -439,8 +439,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		expectShares: osmomath.NewInt(50_000_000),
 	},
 	{
-		// P_issued should be 1/10th that of the previous test
-		// p_issued = 50_000_000 / 10 = 5_000_000
+		// Exact shares: floor(1e20 * (sqrt(1 + 1e-13) - 1)) = floor(4_999_999.999999875...) = 4_999_999.
 		name:         "minimum input single asset imbalanced liquidity",
 		spreadFactor: osmomath.MustNewDecFromStr("0"),
 		poolAssets: []balancer.PoolAsset{
@@ -456,7 +455,7 @@ var calcSingleAssetJoinTestCases = []calcJoinSharesTestCase{
 		tokensIn: sdk.NewCoins(
 			sdk.NewInt64Coin(appparams.BaseCoinUnit, 1),
 		),
-		expectShares: osmomath.NewInt(5_000_000),
+		expectShares: osmomath.NewInt(4_999_999),
 	},
 }
 

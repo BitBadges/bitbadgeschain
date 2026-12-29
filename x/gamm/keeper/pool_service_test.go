@@ -863,7 +863,8 @@ func (s *KeeperTestSuite) TestJoinSwapExactAmountInConsistency() {
 			poolExitFee:       osmomath.ZeroDec(),
 			tokensIn:          sdk.NewCoins(sdk.NewCoin("foo", osmomath.NewInt(1000000))),
 			shareOutMinAmount: osmomath.ZeroInt(),
-			expectedSharesOut: osmomath.NewInt(6265856918261106500),
+			// Exact floor(1e20 * ((6e6 / 5e6)^(1/3) - 1)) = 6265856918261106604.
+			expectedSharesOut: osmomath.NewInt(6265856918261106604),
 			tokenOutMinAmount: osmomath.ZeroInt(),
 		},
 		// TODO: Uncomment or remove this following test case once the referenced
