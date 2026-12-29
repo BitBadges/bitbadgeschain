@@ -2,6 +2,8 @@ package gamm
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -105,14 +107,22 @@ func formatRoutes(routes []poolmanagertypes.SwapAmountInRoute) string {
 	if len(routes) == 0 {
 		return "[]"
 	}
-	result := "["
+	est := 2 + len(routes)*2
+	for _, route := range routes {
+		est += len(route.TokenOutDenom) + 8
+	}
+	var b strings.Builder
+	b.Grow(est)
+	b.WriteByte('[')
+	var numBuf [20]byte
 	for i, route := range routes {
 		if i > 0 {
-			result += ","
+			b.WriteByte(',')
 		}
-		result += fmt.Sprintf("%d:%s", route.PoolId, route.TokenOutDenom)
+		b.Write(strconv.AppendUint(numBuf[:0], route.PoolId, 10))
+		b.WriteByte(':')
+		b.WriteString(route.TokenOutDenom)
 	}
-	result += "]"
-	return result
+	b.WriteByte(']')
+	return b.String()
 }
-

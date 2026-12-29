@@ -100,6 +100,35 @@ func validateUserSpecifiedPoolAssets(assets []PoolAsset) error {
 
 // poolAssetsCoins returns all the coins corresponding to a slice of pool assets.
 func poolAssetsCoins(assets []PoolAsset) sdk.Coins {
+	n := len(assets)
+	if n == 0 {
+		return sdk.Coins{}
+	}
+
+	// Fast O(N) single-allocation path when assets are already strictly sorted by
+	// denom with positive amounts (the balancer pool invariant). Falls back to
+	// sdk.Coins.Add on unsorted, duplicate, zero, or negative inputs so edge-case
+	// semantics stay 100% identical.
+	strictlySortedPositive := true
+	for i := 0; i < n; i++ {
+		tok := assets[i].Token
+		if tok.Amount.IsNil() || !tok.Amount.IsPositive() {
+			strictlySortedPositive = false
+			break
+		}
+		if i > 0 && assets[i-1].Token.Denom >= tok.Denom {
+			strictlySortedPositive = false
+			break
+		}
+	}
+	if strictlySortedPositive {
+		coins := make(sdk.Coins, n)
+		for i := 0; i < n; i++ {
+			coins[i] = assets[i].Token
+		}
+		return coins
+	}
+
 	coins := sdk.Coins{}
 	for _, asset := range assets {
 		coins = coins.Add(asset.Token)

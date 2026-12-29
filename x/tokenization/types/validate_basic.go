@@ -37,7 +37,7 @@ var (
 )
 
 func duplicateInStringArray(arr []string) bool {
-	visited := make(map[string]bool, 0)
+	visited := make(map[string]bool, len(arr))
 	for i := 0; i < len(arr); i++ {
 		if visited[arr[i]] {
 			return true
@@ -50,7 +50,7 @@ func duplicateInStringArray(arr []string) bool {
 
 // findDuplicateInStringArray returns the first duplicate value found and its indices
 func findDuplicateInStringArray(arr []string) (string, int, int) {
-	visited := make(map[string]int, 0)
+	visited := make(map[string]int, len(arr))
 	for i := 0; i < len(arr); i++ {
 		if prevIndex, exists := visited[arr[i]]; exists {
 			return arr[i], prevIndex, i
@@ -61,14 +61,55 @@ func findDuplicateInStringArray(arr []string) (string, int, int) {
 	return "", -1, -1
 }
 
+// isValidURI matches `^\w+:(\/?\/?)[^\s]+$` (RE2 ASCII \w=[0-9A-Za-z_], \s=[\t\n\f\r ])
+// in a single zero-allocation byte pass.
+func isValidURI(uri string) bool {
+	n := len(uri)
+	i := 0
+	for i < n {
+		c := uri[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			i++
+			continue
+		}
+		break
+	}
+	if i == 0 || i >= n || uri[i] != ':' {
+		return false
+	}
+	i++ // consume ':'
+	if i >= n {
+		return false
+	}
+	for ; i < n; i++ {
+		switch uri[i] {
+		case ' ', '\t', '\n', '\f', '\r':
+			return false
+		}
+	}
+	return true
+}
+
+func isValidCosmosWrapperPathChars(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '{' || c == '}' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // Validate uri and subasset uri returns whether both the uri and subasset uri is valid. Max 100 characters each.
 func ValidateURI(uri string) error {
 	if uri == "" {
 		return nil
 	}
 
-	regexMatch := reUri.MatchString(uri)
-	if !regexMatch {
+	if !isValidURI(uri) {
 		return sdkerrors.Wrapf(ErrInvalidURI, "invalid URI: %s", uri)
 	}
 
@@ -81,8 +122,7 @@ func ValidateCosmosWrapperPathDenom(denom string) error {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "denom cannot be empty")
 	}
 
-	regexMatch := reCosmosWrapperPath.MatchString(denom)
-	if !regexMatch {
+	if !isValidCosmosWrapperPathChars(denom) {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "denom contains invalid characters - only a-zA-Z, _, {, }, and - are allowed: %s", denom)
 	}
 
@@ -108,8 +148,7 @@ func ValidateCosmosWrapperPathSymbol(symbol string) error {
 		return nil // Symbol can be empty
 	}
 
-	regexMatch := reCosmosWrapperPath.MatchString(symbol)
-	if !regexMatch {
+	if !isValidCosmosWrapperPathChars(symbol) {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "symbol contains invalid characters - only a-zA-Z, _, {, }, and - are allowed: %s", symbol)
 	}
 
@@ -376,10 +415,11 @@ func ValidateAltTimeChecks(altTimeChecks *AltTimeChecks) error {
 	// x/tokenization/approval_criteria/alt_time_checks.go.
 	if !altTimeChecks.TimezoneOffsetMinutes.IsNil() {
 		// Reject anything that doesn't fit in uint64 (would panic in .Uint64()).
-		if !altTimeChecks.TimezoneOffsetMinutes.BigInt().IsUint64() {
+		tzBI := altTimeChecks.TimezoneOffsetMinutes.BigIntMut()
+		if !tzBI.IsUint64() {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "timezoneOffsetMinutes exceeds uint64 range (max real-world offset is %d minutes)", MaxTimezoneOffsetMinutes)
 		}
-		offsetMinutes := altTimeChecks.TimezoneOffsetMinutes.Uint64()
+		offsetMinutes := tzBI.Uint64()
 		if offsetMinutes > MaxTimezoneOffsetMinutes {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "timezoneOffsetMinutes %d exceeds maximum real-world offset of %d minutes (±14 hours from UTC)", offsetMinutes, MaxTimezoneOffsetMinutes)
 		}
@@ -398,8 +438,15 @@ func validateTimeRanges(ranges []*UintRange, min, max uint64, fieldName string) 
 		return nil
 	}
 
-	// Track all values to check for duplicates
-	seenValues := make(map[uint64]bool)
+	// Track all values to check for duplicates using a zero-allocation uint64
+	// bitmask when max < 64 (covers all AltTimeChecks domains: hours <= 23,
+	// days <= 6, months <= 12, daysOfMonth <= 31, weeksOfYear <= 53).
+	var seenMask uint64
+	var seenValues map[uint64]bool
+	useBitmask := max < 64
+	if !useBitmask {
+		seenValues = make(map[uint64]bool)
+	}
 
 	for i, r := range ranges {
 		if r == nil {
@@ -414,15 +461,17 @@ func validateTimeRanges(ranges []*UintRange, min, max uint64, fieldName string) 
 		// which would panic on overflow. The subsequent `start > max` /
 		// `end > max` checks will then reject values that fit in uint64 but
 		// exceed the field's logical max.
-		if !r.Start.BigInt().IsUint64() {
+		startBI := r.Start.BigIntMut()
+		if !startBI.IsUint64() {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "%s range at index %d has start value that exceeds uint64 range (maximum is %d)", fieldName, i, max)
 		}
-		if !r.End.BigInt().IsUint64() {
+		endBI := r.End.BigIntMut()
+		if !endBI.IsUint64() {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "%s range at index %d has end value that exceeds uint64 range (maximum is %d)", fieldName, i, max)
 		}
 
-		start := r.Start.Uint64()
-		end := r.End.Uint64()
+		start := startBI.Uint64()
+		end := endBI.Uint64()
 
 		// Check that start and end are within valid range [min, max] inclusive.
 		if start < min {
@@ -447,11 +496,21 @@ func validateTimeRanges(ranges []*UintRange, min, max uint64, fieldName string) 
 		}
 
 		// Check for duplicates and collect all values in the range
-		for val := start; val <= end; val++ {
-			if seenValues[val] {
-				return sdkerrors.Wrapf(ErrInvalidRequest, "%s range at index %d contains duplicate value %d that was already defined in another range", fieldName, i, val)
+		if useBitmask {
+			for val := start; val <= end; val++ {
+				bit := uint64(1) << val
+				if seenMask&bit != 0 {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "%s range at index %d contains duplicate value %d that was already defined in another range", fieldName, i, val)
+				}
+				seenMask |= bit
 			}
-			seenValues[val] = true
+		} else {
+			for val := start; val <= end; val++ {
+				if seenValues[val] {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "%s range at index %d contains duplicate value %d that was already defined in another range", fieldName, i, val)
+				}
+				seenValues[val] = true
+			}
 		}
 	}
 
@@ -491,9 +550,8 @@ func ValidateAddressList(addressList *AddressList) error {
 		}
 	}
 
-	// check duplicate addresses
-	if duplicateInStringArray(addressList.Addresses) {
-		dupValue, firstIdx, secondIdx := findDuplicateInStringArray(addressList.Addresses)
+	// check duplicate addresses in a single presized pass
+	if dupValue, firstIdx, secondIdx := findDuplicateInStringArray(addressList.Addresses); firstIdx >= 0 {
 		return sdkerrors.Wrapf(ErrDuplicateAddresses, "duplicate address '%s' found at indices %d and %d", dupValue, firstIdx, secondIdx)
 	}
 
@@ -541,9 +599,8 @@ func ValidateAddressListInput(addressListInput *AddressListInput) error {
 		}
 	}
 
-	// check duplicate addresses
-	if duplicateInStringArray(addressListInput.Addresses) {
-		dupValue, firstIdx, secondIdx := findDuplicateInStringArray(addressListInput.Addresses)
+	// check duplicate addresses in a single presized pass
+	if dupValue, firstIdx, secondIdx := findDuplicateInStringArray(addressListInput.Addresses); firstIdx >= 0 {
 		return sdkerrors.Wrapf(ErrDuplicateAddresses, "duplicate address '%s' found at indices %d and %d", dupValue, firstIdx, secondIdx)
 	}
 
@@ -1509,8 +1566,7 @@ func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool)
 		return sdkerrors.Wrapf(ErrInvalidAddress, "invalid from address (%s)", err)
 	}
 
-	if duplicateInStringArray(transfer.ToAddresses) {
-		dupValue, firstIdx, secondIdx := findDuplicateInStringArray(transfer.ToAddresses)
+	if dupValue, firstIdx, secondIdx := findDuplicateInStringArray(transfer.ToAddresses); firstIdx >= 0 {
 		return sdkerrors.Wrapf(ErrDuplicateAddresses, "duplicate address '%s' found in ToAddresses at indices %d and %d", dupValue, firstIdx, secondIdx)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -81,6 +82,25 @@ var (
 	uintMaxUint64 = sdkmath.NewUint(MaxUint64Value)
 )
 
+type verifyStandardsCache struct {
+	mayIncludeMint map[string]bool
+}
+
+func (c *verifyStandardsCache) listIdMayIncludeMint(id string) bool {
+	if c == nil {
+		return listIdMayIncludeMint(id)
+	}
+	if v, ok := c.mayIncludeMint[id]; ok {
+		return v
+	}
+	v := listIdMayIncludeMint(id)
+	if c.mayIncludeMint == nil {
+		c.mayIncludeMint = make(map[string]bool, 16)
+	}
+	c.mayIncludeMint[id] = v
+	return v
+}
+
 // VerifyAllStandards evaluates all 20 CanonicalVerifiableStandards deterministically
 // against the on-chain structural fields of collection, completely ignoring untrusted
 // user-supplied collection.Standards. Returns every standard whose predicate passes
@@ -90,9 +110,10 @@ func VerifyAllStandards(collection *TokenCollection) []string {
 		return nil
 	}
 
+	var cache verifyStandardsCache
 	var verified []string
 	for _, std := range CanonicalVerifiableStandards {
-		if len(VerifyStandard(collection, std)) == 0 {
+		if len(verifyStandardWithCache(collection, std, &cache)) == 0 {
 			verified = append(verified, std)
 		}
 	}
@@ -105,6 +126,10 @@ func VerifyAllStandards(collection *TokenCollection) []string {
 //
 // This function is pure, consensus-deterministic, nil-safe, and performs zero store reads.
 func VerifyStandard(collection *TokenCollection, standard string) []StandardViolation {
+	return verifyStandardWithCache(collection, standard, nil)
+}
+
+func verifyStandardWithCache(collection *TokenCollection, standard string, cache *verifyStandardsCache) []StandardViolation {
 	if collection == nil {
 		return []StandardViolation{{
 			Code:    "COLLECTION_NIL",
@@ -118,13 +143,13 @@ func VerifyStandard(collection *TokenCollection, standard string) []StandardViol
 	case StandardAgentWallet:
 		return verifyAgentWallet(collection)
 	case StandardAuction:
-		return verifyAuction(collection)
+		return verifyAuction(collection, cache)
 	case StandardBounty:
-		return verifyBounty(collection)
+		return verifyBounty(collection, cache)
 	case StandardCreditToken:
 		return verifyCreditToken(collection)
 	case StandardCrowdfund:
-		return verifyCrowdfund(collection)
+		return verifyCrowdfund(collection, cache)
 	case StandardCustom2FA:
 		return verifyCustom2FA(collection)
 	case StandardFungibleTokens:
@@ -142,17 +167,17 @@ func VerifyStandard(collection *TokenCollection, standard string) []StandardViol
 	case StandardPaymentRequestV2:
 		return verifyPaymentRequestV2(collection)
 	case StandardPredictionMarket:
-		return verifyPredictionMarket(collection)
+		return verifyPredictionMarket(collection, cache)
 	case StandardProducts:
-		return verifyProducts(collection)
+		return verifyProducts(collection, cache)
 	case StandardSmartToken:
-		return verifySmartToken(collection)
+		return verifySmartToken(collection, cache)
 	case StandardSpendableCredit:
 		return verifySpendableCredit(collection)
 	case StandardSubscriptions:
-		return verifySubscriptions(collection)
+		return verifySubscriptions(collection, cache)
 	case StandardVault:
-		return verifyVault(collection)
+		return verifyVault(collection, cache)
 	default:
 		return []StandardViolation{{
 			Code:    "UNKNOWN_STANDARD",
@@ -320,7 +345,7 @@ func verifyAgentWallet(c *TokenCollection) []StandardViolation {
 // (MaxSupplyPerId == 1 and NoCustomOwnershipTimes == true) or a single active Mint
 // approval capped to 1 unit of token ID 1; frozen canUpdateCollectionApprovals and
 // frozen canArchiveCollection.
-func verifyAuction(c *TokenCollection) []StandardViolation {
+func verifyAuction(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !isSingleTokenOne(c.ValidTokenIds) {
@@ -342,7 +367,7 @@ func verifyAuction(c *TokenCollection) []StandardViolation {
 	hasVotingChallenges := false
 
 	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || !listIdMayIncludeMint(a.FromListId) {
+		if !isApprovalActive(a) || !cache.listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
 		mintApprovalCount++
@@ -471,7 +496,7 @@ func verifyAuction(c *TokenCollection) []StandardViolation {
 // !OverrideToWithInitiator && valid payout target); all active Mint approvals have
 // OverridesFromOutgoingApprovals == true; frozen canUpdateCollectionApprovals,
 // frozen canUpdateValidTokenIds, and frozen canArchiveCollection.
-func verifyBounty(c *TokenCollection) []StandardViolation {
+func verifyBounty(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !hasNonEmptyValidRanges(c.ValidTokenIds) {
@@ -498,7 +523,7 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		mayIncludeMint := listIdMayIncludeMint(a.FromListId)
+		mayIncludeMint := cache.listIdMayIncludeMint(a.FromListId)
 		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
 			hasMintMissingOverride = true
 		}
@@ -638,6 +663,7 @@ func verifyCreditToken(c *TokenCollection) []StandardViolation {
 	hasPeerTransfer := false
 	hasMintMissingOverride := false
 
+	var specialPaths specialPathAddressCache
 	for _, a := range c.CollectionApprovals {
 		if !isApprovalActive(a) {
 			continue
@@ -654,8 +680,8 @@ func verifyCreditToken(c *TokenCollection) []StandardViolation {
 				hasPositiveIncrementedStartBalances(crit) {
 				hasCreditMint = true
 			}
-		} else {
-			if !isScopedSpecialPathApproval(c, a) {
+		} else if !hasPeerTransfer {
+			if !specialPaths.isScopedSpecialPathApproval(c, a) {
 				hasPeerTransfer = true
 			}
 		}
@@ -700,7 +726,7 @@ func verifyCreditToken(c *TokenCollection) []StandardViolation {
 // (OverrideFromWithApproverAddress); every active Mint approval sets
 // OverridesFromOutgoingApprovals == true; frozen canUpdateCollectionApprovals and
 // frozen canArchiveCollection.
-func verifyCrowdfund(c *TokenCollection) []StandardViolation {
+func verifyCrowdfund(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !isTwoTokenIds(c.ValidTokenIds) {
@@ -754,7 +780,7 @@ func verifyCrowdfund(c *TokenCollection) []StandardViolation {
 			hasNonConformingEscrowApproval = true
 			continue
 		}
-		if listIdMayIncludeMint(a.FromListId) && (a.FromListId != MintAddress || !isConcreteAddressListId(a.InitiatedByListId)) {
+		if cache.listIdMayIncludeMint(a.FromListId) && (a.FromListId != MintAddress || !isConcreteAddressListId(a.InitiatedByListId)) {
 			hasNonConformingEscrowApproval = true
 			continue
 		}
@@ -1463,7 +1489,7 @@ func verifyPaymentRequestV2(c *TokenCollection) []StandardViolation {
 // VotingChallenges and escrow payout (OverrideFromWithApproverAddress); at least 2
 // valid AliasPaths (YES + NO tokens); frozen canUpdateCollectionApprovals and frozen
 // canArchiveCollection.
-func verifyPredictionMarket(c *TokenCollection) []StandardViolation {
+func verifyPredictionMarket(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !isTwoTokenIds(c.ValidTokenIds) {
@@ -1483,7 +1509,7 @@ func verifyPredictionMarket(c *TokenCollection) []StandardViolation {
 			continue
 		}
 		crit := a.ApprovalCriteria
-		if listIdMayIncludeMint(a.FromListId) {
+		if cache.listIdMayIncludeMint(a.FromListId) {
 			if crit == nil || !crit.OverridesFromOutgoingApprovals {
 				hasMintMissingOverride = true
 			}
@@ -1560,7 +1586,7 @@ func verifyPredictionMarket(c *TokenCollection) []StandardViolation {
 // at least one active purchase approval (FromListId == "Mint"); every active Mint approval
 // has OverridesFromOutgoingApprovals == true, OverridesToIncomingApprovals == true,
 // non-empty inbound non-escrow CoinTransfers to a store recipient, and no VotingChallenges.
-func verifyProducts(c *TokenCollection) []StandardViolation {
+func verifyProducts(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if c.IsArchived {
@@ -1590,7 +1616,7 @@ func verifyProducts(c *TokenCollection) []StandardViolation {
 	hasVotingChallenges := false
 
 	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || !listIdMayIncludeMint(a.FromListId) {
+		if !isApprovalActive(a) || !cache.listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
 		if a.FromListId == MintAddress {
@@ -1644,7 +1670,7 @@ func verifyProducts(c *TokenCollection) []StandardViolation {
 // at least one active backing approval (AllowBackedMinting && MustPrioritize matching
 // backing address); EVERY active AllowBackedMinting approval must set MustPrioritize == true;
 // no active unbacked FromListId == "Mint" (or Mint-matching) approval; at least one valid AliasPath.
-func verifySmartToken(c *TokenCollection) []StandardViolation {
+func verifySmartToken(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !hasValidBackedPath(c) {
@@ -1664,7 +1690,7 @@ func verifySmartToken(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		if listIdMayIncludeMint(a.FromListId) {
+		if cache.listIdMayIncludeMint(a.FromListId) {
 			hasUnbackedMint = true
 		}
 		if a.ApprovalCriteria != nil && a.ApprovalCriteria.AllowBackedMinting {
@@ -1831,7 +1857,7 @@ func verifySpendableCredit(c *TokenCollection) []StandardViolation {
 //     OR (recurringOwnershipTimes.intervalLength > 0) (mutually exclusive!)
 //   - if coinTransfers present: every transfer has !overrideFromWithApproverAddress,
 //     !overrideToWithInitiator, positive coins, and a single shared denom.
-func verifySubscriptions(c *TokenCollection) []StandardViolation {
+func verifySubscriptions(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if len(c.ValidTokenIds) != 1 ||
@@ -1865,7 +1891,7 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 	hasInvalidCoinTransfers := false
 
 	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || !listIdMayIncludeMint(a.FromListId) {
+		if !isApprovalActive(a) || !cache.listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
 		if a.FromListId == MintAddress {
@@ -2033,7 +2059,7 @@ func verifySubscriptions(c *TokenCollection) []StandardViolation {
 // MustPrioritize; EVERY active AllowBackedMinting approval must set MustPrioritize == true;
 // no active unbacked Mint approval; NoForcefulPostMintTransfers == true;
 // frozen canUpdateCollectionApprovals and frozen canArchiveCollection.
-func verifyVault(c *TokenCollection) []StandardViolation {
+func verifyVault(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	backingAddr := ""
@@ -2055,7 +2081,7 @@ func verifyVault(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
-		if listIdMayIncludeMint(a.FromListId) {
+		if cache.listIdMayIncludeMint(a.FromListId) {
 			hasUnbackedMint = true
 		}
 		if a.ApprovalCriteria != nil && a.ApprovalCriteria.AllowBackedMinting {
@@ -2343,8 +2369,7 @@ func resolveStaticAddressList(id string) (whitelist bool, addresses []string, kn
 // listIdIsExactMint returns true iff id statically resolves to a whitelist containing only Mint
 // (e.g., "Mint", "!AllWithoutMint", "!(AllWithoutMint)").
 func listIdIsExactMint(id string) bool {
-	wl, addrs, known := resolveStaticAddressList(id)
-	return known && wl && len(addrs) == 1 && addrs[0] == MintAddress
+	return id == MintAddress || id == "!AllWithoutMint" || id == "!(AllWithoutMint)"
 }
 
 func isConcreteAddressListId(id string) bool {
@@ -2361,7 +2386,15 @@ func isConcreteAddressListId(id string) bool {
 	case "All", "AllWithMint", "None", MintAddress, TotalAddress:
 		return false
 	}
-	for _, part := range strings.Split(id, ":") {
+	rest := id
+	for {
+		idx := strings.IndexByte(rest, ':')
+		var part string
+		if idx < 0 {
+			part = rest
+		} else {
+			part = rest[:idx]
+		}
 		if part == "" || strings.HasPrefix(part, "!") || strings.HasPrefix(part, "AllWithout") {
 			return false
 		}
@@ -2369,8 +2402,56 @@ func isConcreteAddressListId(id string) bool {
 		case "All", "AllWithMint", "None", MintAddress, TotalAddress:
 			return false
 		}
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+1:]
 	}
 	return true
+}
+
+// colonListContainsMint reports in zero allocations whether any colon-separated
+// part of s equals MintAddress.
+func colonListContainsMint(s string) bool {
+	rest := s
+	for {
+		idx := strings.IndexByte(rest, ':')
+		var part string
+		if idx < 0 {
+			part = rest
+		} else {
+			part = rest[:idx]
+		}
+		if part == MintAddress {
+			return true
+		}
+		if idx < 0 {
+			return false
+		}
+		rest = rest[idx+1:]
+	}
+}
+
+// colonListAllValidAddresses validates every colon-separated part of s with
+// ValidateAddress(part, true) without allocating a slice.
+func colonListAllValidAddresses(s string) bool {
+	rest := s
+	for {
+		idx := strings.IndexByte(rest, ':')
+		var part string
+		if idx < 0 {
+			part = rest
+		} else {
+			part = rest[:idx]
+		}
+		if ValidateAddress(part, true) != nil {
+			return false
+		}
+		if idx < 0 {
+			return true
+		}
+		rest = rest[idx+1:]
+	}
 }
 
 // listIdMayIncludeMint returns true when id statically matches the "Mint" address
@@ -2380,22 +2461,38 @@ func listIdMayIncludeMint(id string) bool {
 	if id == "" || listIdIsEmptyOrNone(id) {
 		return false
 	}
-	wl, addrs, known := resolveStaticAddressList(id)
-	if !known {
-		// Custom stored or unresolved list IDs may contain Mint.
+	inverted, cleanedId := parseListIdInversion(id)
+	if cleanedId == "" {
 		return true
 	}
-	hasMint := false
-	for _, addr := range addrs {
-		if addr == MintAddress {
-			hasMint = true
-			break
+
+	switch {
+	case cleanedId == MintAddress:
+		return !inverted
+	case cleanedId == "All", cleanedId == "AllWithMint":
+		return !inverted
+	case cleanedId == "None":
+		return inverted
+	case strings.HasPrefix(cleanedId, "AllWithout"):
+		rest := cleanedId[len("AllWithout"):]
+		if rest == "" {
+			return true
 		}
+		// Post-inversion whitelist is inverted. If wl == hasMint, both known (wl==hasMint => true)
+		// and unknown (!known => true) yield true without bech32 validation.
+		hasMint := colonListContainsMint(rest)
+		if inverted == hasMint {
+			return true
+		}
+		return !colonListAllValidAddresses(rest)
+	default:
+		// Post-inversion whitelist is !inverted.
+		hasMint := colonListContainsMint(cleanedId)
+		if (!inverted) == hasMint {
+			return true
+		}
+		return !colonListAllValidAddresses(cleanedId)
 	}
-	if !wl {
-		return !hasMint
-	}
-	return hasMint
 }
 
 func isApprovalActive(a *CollectionApproval) bool {
@@ -2424,40 +2521,68 @@ func hasActiveMintMissingOutgoingOverride(approvals []*CollectionApproval) bool 
 	return false
 }
 
+// specialPathAddressCache lazily precomputes valid backing and wrapper path addresses
+// for a single collection so checking A approvals against P wrapper paths is O(A + P)
+// instead of O(A * P) bech32 validations.
+type specialPathAddressCache struct {
+	backingInit       bool
+	hasValidBacking   bool
+	backingAddr       string
+	wrapperInit       bool
+	validWrapperAddrs map[string]struct{}
+}
+
+func (s *specialPathAddressCache) isScopedSpecialPathApproval(c *TokenCollection, a *CollectionApproval) bool {
+	if c == nil || a == nil || a.ApprovalCriteria == nil || !a.ApprovalCriteria.MustPrioritize {
+		return false
+	}
+	crit := a.ApprovalCriteria
+	if crit.AllowBackedMinting {
+		if !s.backingInit {
+			s.backingInit = true
+			if hasValidBackedPath(c) {
+				addr := c.Invariants.CosmosCoinBackedPath.Address
+				if ValidateAddress(addr, false) == nil {
+					s.hasValidBacking = true
+					s.backingAddr = addr
+				}
+			}
+		}
+		if s.hasValidBacking && (a.FromListId == s.backingAddr) != (a.ToListId == s.backingAddr) {
+			return true
+		}
+	}
+	if crit.AllowSpecialWrapping && len(c.CosmosCoinWrapperPaths) > 0 {
+		if !s.wrapperInit {
+			s.wrapperInit = true
+			for _, p := range c.CosmosCoinWrapperPaths {
+				if p == nil || p.Address == "" || ValidateAddress(p.Address, false) != nil {
+					continue
+				}
+				if s.validWrapperAddrs == nil {
+					s.validWrapperAddrs = make(map[string]struct{}, len(c.CosmosCoinWrapperPaths))
+				}
+				s.validWrapperAddrs[p.Address] = struct{}{}
+			}
+		}
+		if len(s.validWrapperAddrs) > 0 {
+			_, fromIsWrapper := s.validWrapperAddrs[a.FromListId]
+			_, toIsWrapper := s.validWrapperAddrs[a.ToListId]
+			if fromIsWrapper != toIsWrapper {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isScopedSpecialPathApproval returns true only when an approval with AllowBackedMinting
 // or AllowSpecialWrapping is prioritized and strictly scoped to an actual configured
 // backing or wrapper path address on exactly one side (from XOR to), so it cannot match
 // arbitrary peer-to-peer transfers.
 func isScopedSpecialPathApproval(c *TokenCollection, a *CollectionApproval) bool {
-	if c == nil || a == nil || a.ApprovalCriteria == nil || !a.ApprovalCriteria.MustPrioritize {
-		return false
-	}
-	crit := a.ApprovalCriteria
-	if crit.AllowBackedMinting && hasValidBackedPath(c) {
-		backingAddr := c.Invariants.CosmosCoinBackedPath.Address
-		if ValidateAddress(backingAddr, false) == nil && (a.FromListId == backingAddr) != (a.ToListId == backingAddr) {
-			return true
-		}
-	}
-	if crit.AllowSpecialWrapping && len(c.CosmosCoinWrapperPaths) > 0 {
-		fromIsWrapper := false
-		toIsWrapper := false
-		for _, p := range c.CosmosCoinWrapperPaths {
-			if p == nil || p.Address == "" || ValidateAddress(p.Address, false) != nil {
-				continue
-			}
-			if a.FromListId == p.Address {
-				fromIsWrapper = true
-			}
-			if a.ToListId == p.Address {
-				toIsWrapper = true
-			}
-		}
-		if fromIsWrapper != toIsWrapper {
-			return true
-		}
-	}
-	return false
+	var cache specialPathAddressCache
+	return cache.isScopedSpecialPathApproval(c, a)
 }
 
 func hasPositiveCoins(coins []*sdk.Coin) bool {
@@ -2922,44 +3047,60 @@ func hasPaymentRequestV2CustomDataKind(customData string, expectedKind string) b
 		len(env.PaymentRequest.Obligations) > 0
 }
 
+type burnAddrCacheEntry struct {
+	prefix   string
+	zeroAddr string
+	deadAddr string
+}
+
+var cachedBurnAddrs atomic.Pointer[burnAddrCacheEntry]
+
+func getUnspendableBurnAddresses(prefix string) (zeroAddr, deadAddr string, ok bool) {
+	if prefix == "" {
+		return "", "", false
+	}
+	if entry := cachedBurnAddrs.Load(); entry != nil && entry.prefix == prefix {
+		return entry.zeroAddr, entry.deadAddr, entry.zeroAddr != ""
+	}
+	// Legacy bech32.DecodeAndConvert always yields a lowercase HRP, so an uppercase
+	// expectedPrefix can never match.
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] >= 'A' && prefix[i] <= 'Z' {
+			return "", "", false
+		}
+	}
+
+	var zero20 [20]byte
+	var dead20 [20]byte
+	dead20[18] = 0xde
+	dead20[19] = 0xad
+	z, err1 := bech32.ConvertAndEncode(prefix, zero20[:])
+	d, err2 := bech32.ConvertAndEncode(prefix, dead20[:])
+	if err1 != nil || err2 != nil {
+		return "", "", false
+	}
+	cachedBurnAddrs.Store(&burnAddrCacheEntry{
+		prefix:   prefix,
+		zeroAddr: z,
+		deadAddr: d,
+	})
+	return z, d, true
+}
+
 // isUnspendableBurnAddress checks whether toListId is a single canonical bech32
 // address with the chain's configured account prefix encoding a well-known
 // unspendable burn address (20-byte zero address 0x0000...0000 or 20-byte dead
 // address 0x0000...0000dEaD).
 func isUnspendableBurnAddress(toListId string) bool {
-	if toListId == "" || strings.ContainsAny(toListId, ":!()") {
-		return false
-	}
-	if toListId != strings.ToLower(toListId) {
-		return false
-	}
-	hrp, bz, err := bech32.DecodeAndConvert(toListId)
-	if err != nil || len(bz) != 20 {
+	if toListId == "" {
 		return false
 	}
 	expectedPrefix := sdk.GetConfig().GetBech32AccountAddrPrefix()
-	if expectedPrefix == "" || hrp != expectedPrefix {
+	zeroAddr, deadAddr, ok := getUnspendableBurnAddresses(expectedPrefix)
+	if !ok {
 		return false
 	}
-
-	allZero := true
-	for _, b := range bz {
-		if b != 0 {
-			allZero = false
-			break
-		}
-	}
-	if allZero {
-		return true
-	}
-
-	// 0x000000000000000000000000000000000000dEaD
-	for i := 0; i < 18; i++ {
-		if bz[i] != 0 {
-			return false
-		}
-	}
-	return bz[18] == 0xde && bz[19] == 0xad
+	return toListId == zeroAddr || toListId == deadAddr
 }
 
 // isLegitimateBurnApproval returns true when a post-mint approval is strictly a
