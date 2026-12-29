@@ -85,7 +85,7 @@ func (s *KeeperTestSuite) TestSwapExactAmountIn_Events() {
 
 	for name, tc := range testcases {
 		s.Run(name, func() {
-			s.Setup()
+			s.Reset()
 			ctx := s.Ctx
 
 			poolManagerParams := s.App.PoolManagerKeeper.GetParams(ctx)

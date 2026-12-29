@@ -8,18 +8,21 @@ import (
 	sdkmath "cosmossdk.io/math"
 )
 
-func AssertUintsEqual(suite *TestSuite, expected sdkmath.Uint, actual sdkmath.Uint) {
+func AssertUintsEqual(s testSuiteProvider, expected sdkmath.Uint, actual sdkmath.Uint) {
+	suite := s.baseSuite()
 	suite.Require().Equal(expected.Equal(actual), true, "Uints not equal %s %s", expected.String(), actual.String())
 }
 
-func AssertUintRangesEqual(suite *TestSuite, expected []*types.UintRange, actual []*types.UintRange) {
+func AssertUintRangesEqual(s testSuiteProvider, expected []*types.UintRange, actual []*types.UintRange) {
+	suite := s.baseSuite()
 	remainingOne, _ := types.RemoveUintRangesFromUintRanges(actual, expected)
 	remainingTwo, _ := types.RemoveUintRangesFromUintRanges(expected, actual)
 	suite.Require().Equal(len(remainingOne), 0, "UintRanges not equal %s %s", expected, actual)
 	suite.Require().Equal(len(remainingTwo), 0, "UintRanges not equal %s %s", expected, actual)
 }
 
-func AssertBalancesEqual(suite *TestSuite, expected []*types.Balance, actual []*types.Balance) {
+func AssertBalancesEqual(s testSuiteProvider, expected []*types.Balance, actual []*types.Balance) {
+	suite := s.baseSuite()
 	// suite.Require().Equal(len(expected), len(actual), "Balances length not equal %d %d", len(expected), len(actual))
 
 	err := *new(error)

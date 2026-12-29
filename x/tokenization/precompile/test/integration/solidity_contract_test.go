@@ -5,27 +5,16 @@ import (
 	"math"
 	"math/big"
 	"testing"
-	"time"
 
 	sdkmath "cosmossdk.io/math"
-	abci "github.com/cometbft/cometbft/abci/types"
-	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
-	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
-	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 	evmkeeper "github.com/cosmos/evm/x/vm/keeper"
 	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/cometbft/cometbft/crypto/ed25519"
-	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
-	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
-
 	"github.com/bitbadges/bitbadgeschain/app"
-	gammprecompile "github.com/bitbadges/bitbadgeschain/x/gamm/precompile"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	tokenization "github.com/bitbadges/bitbadgeschain/x/tokenization/precompile"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/precompile/test/helpers"
@@ -108,141 +97,12 @@ func (suite *SolidityContractTestSuite) SetupTest() {
 	}
 }
 
-// setupAppWithEVM creates a full app instance with EVM keeper and precompile registered
+// setupAppWithEVM attaches the shared EVM-enabled app with an isolated CacheContext.
 func (suite *SolidityContractTestSuite) setupAppWithEVM() {
-	suite.App = app.Setup(false)
-	suite.Ctx = suite.App.BaseApp.NewContext(false)
-
-	// Set up block context for EVM transactions
-	suite.Ctx = suite.Ctx.WithBlockHeight(1).WithBlockTime(time.Now())
-
-	// Set up a validator for block proposer (required for EVM transactions)
-	// Since staking genesis is commented out in test helpers, we need to create one manually
-	var firstValidator stakingtypes.ValidatorI
-	suite.App.StakingKeeper.IterateValidators(suite.Ctx, func(_ int64, val stakingtypes.ValidatorI) (stop bool) {
-		firstValidator = val
-		return true // Stop after first validator
-	})
-
-	// If no validators exist, create one manually for EVM transactions
-	if firstValidator == nil {
-		// Create a validator manually for testing
-		suite.createTestValidator()
-		// Re-check for validator
-		suite.App.StakingKeeper.IterateValidators(suite.Ctx, func(_ int64, val stakingtypes.ValidatorI) (stop bool) {
-			firstValidator = val
-			return true
-		})
-	}
-
-	// Ensure we have a validator before proceeding
-	suite.Require().NotNil(firstValidator, "Validator must be created for EVM transactions")
-
-	valConsAddr, err := firstValidator.GetConsAddr()
-	require.NoError(suite.T(), err, "Failed to get validator consensus address")
-
-	// Set vote infos with validator as proposer
-	voteInfos := []abci.VoteInfo{{
-		Validator:   abci.Validator{Address: valConsAddr, Power: 1000},
-		BlockIdFlag: cmtproto.BlockIDFlagCommit,
-	}}
-	suite.Ctx = suite.Ctx.WithVoteInfos(voteInfos)
-
-	// Set block proposer explicitly in header
-	header := suite.Ctx.BlockHeader()
-	header.ProposerAddress = valConsAddr
-	suite.Ctx = suite.Ctx.WithBlockHeader(header)
-
-	// Fund fee collector account (required for gas refunds)
-	// Workaround: Ensure test accounts have enough balance to cover gas costs
-	// The fee collector will accumulate fees during transactions
-
-	// Begin block to set up proposer for EVM transactions
-	_, err = suite.App.BeginBlocker(suite.Ctx)
-	require.NoError(suite.T(), err, "BeginBlocker should succeed")
-
+	suite.App, suite.Ctx, suite.Precompile = newSharedIntegrationEVM(suite.T())
 	suite.EVMKeeper = suite.App.EVMKeeper
 	suite.BankKeeper = suite.App.BankKeeper
 	suite.TokenizationKeeper = suite.App.TokenizationKeeper
-
-	// Create precompile instances
-	suite.Precompile = tokenization.NewPrecompile(suite.TokenizationKeeper, suite.App.PreciseBankKeeper)
-	tokenizationPrecompileAddr := common.HexToAddress(tokenization.TokenizationPrecompileAddress)
-
-	// Register and ENABLE the precompile - both steps are required!
-	suite.EVMKeeper.RegisterStaticPrecompile(tokenizationPrecompileAddr, suite.Precompile)
-	err = suite.EVMKeeper.EnableStaticPrecompiles(suite.Ctx, tokenizationPrecompileAddr)
-	require.NoError(suite.T(), err, "Failed to enable tokenization precompile")
-	require.Equal(suite.T(), tokenization.TokenizationPrecompileAddress, suite.Precompile.ContractAddress.Hex())
-
-	// Also register and enable gamm precompile for consistency
-	gammPrecompile := gammprecompile.NewPrecompile(suite.App.GammKeeper, suite.App.PreciseBankKeeper)
-	gammPrecompileAddr := common.HexToAddress(gammprecompile.GammPrecompileAddress)
-	suite.EVMKeeper.RegisterStaticPrecompile(gammPrecompileAddr, gammPrecompile)
-	err = suite.EVMKeeper.EnableStaticPrecompiles(suite.Ctx, gammPrecompileAddr)
-	require.NoError(suite.T(), err, "Failed to enable gamm precompile")
-}
-
-// createTestValidator creates a validator manually for testing
-func (suite *SolidityContractTestSuite) createTestValidator() {
-	// Generate validator key pair
-	privKey := ed25519.GenPrivKey()
-	pubKey := privKey.PubKey()
-
-	// Convert to Cosmos SDK pubkey
-	cosmosPubKey, err := cryptocodec.FromTmPubKeyInterface(pubKey)
-	require.NoError(suite.T(), err)
-
-	pkAny, err := codectypes.NewAnyWithValue(cosmosPubKey)
-	require.NoError(suite.T(), err)
-
-	// Create validator address
-	valAddr := sdk.ValAddress(pubKey.Address())
-
-	// Create validator object
-	bondAmt := sdk.DefaultPowerReduction
-	validator := stakingtypes.Validator{
-		OperatorAddress:   valAddr.String(),
-		ConsensusPubkey:   pkAny,
-		Jailed:            false,
-		Status:            stakingtypes.Bonded,
-		Tokens:            bondAmt,
-		DelegatorShares:   sdkmath.LegacyOneDec(),
-		Description:       stakingtypes.Description{Moniker: "test-validator"},
-		UnbondingHeight:   int64(0),
-		UnbondingTime:     time.Unix(0, 0).UTC(),
-		Commission:        stakingtypes.NewCommission(sdkmath.LegacyZeroDec(), sdkmath.LegacyZeroDec(), sdkmath.LegacyZeroDec()),
-		MinSelfDelegation: sdkmath.ZeroInt(),
-	}
-
-	// Set validator in staking keeper
-	err = suite.App.StakingKeeper.SetValidator(suite.Ctx, validator)
-	require.NoError(suite.T(), err, "Failed to set validator")
-
-	// Set validator by power index
-	suite.App.StakingKeeper.SetValidatorByConsAddr(suite.Ctx, validator)
-
-	// Set validator by power index
-	suite.App.StakingKeeper.SetNewValidatorByPowerIndex(suite.Ctx, validator)
-
-	// Set validator signing info (required for BeginBlocker)
-	valConsAddr, err := validator.GetConsAddr()
-	require.NoError(suite.T(), err)
-
-	signingInfo := slashingtypes.ValidatorSigningInfo{
-		Address:             sdk.ConsAddress(valConsAddr).String(),
-		StartHeight:         0,
-		IndexOffset:         0,
-		JailedUntil:         time.Unix(0, 0).UTC(),
-		Tombstoned:          false,
-		MissedBlocksCounter: 0,
-	}
-	err = suite.App.SlashingKeeper.SetValidatorSigningInfo(suite.Ctx, sdk.ConsAddress(valConsAddr), signingInfo)
-	require.NoError(suite.T(), err, "Failed to set validator signing info")
-
-	// Apply validator set updates to ensure validator is properly registered
-	_, err = suite.App.StakingKeeper.ApplyAndReturnValidatorSetUpdates(suite.Ctx)
-	require.NoError(suite.T(), err, "Failed to apply validator set updates")
 }
 
 // createTestCollection creates a test collection and mints tokens to Alice

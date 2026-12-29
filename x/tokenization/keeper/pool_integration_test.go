@@ -11,7 +11,7 @@ import (
 )
 
 type PoolIntegrationTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestPoolIntegrationTestSuite(t *testing.T) {
@@ -19,7 +19,7 @@ func TestPoolIntegrationTestSuite(t *testing.T) {
 }
 
 func (suite *PoolIntegrationTestSuite) SetupTest() {
-	suite.TestSuite.SetupTest()
+	suite.BaseTestSuite.SetupTest()
 }
 
 // Helper to create a collection with alias paths for pool integration testing
@@ -62,12 +62,12 @@ func (suite *PoolIntegrationTestSuite) createCollectionWithAliasPath(creator str
 		},
 	})
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	if err != nil {
 		return nil, "", err
 	}
 
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	if err != nil {
 		return nil, "", err
 	}
@@ -121,10 +121,10 @@ func (suite *PoolIntegrationTestSuite) TestGetBalancesToTransferWithAlias_NonDiv
 		},
 	})
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	wrapperDenom := keeper.AliasDenomPrefix + collection.CollectionId.String() + ":divisibletest"
 
@@ -152,7 +152,7 @@ func (suite *PoolIntegrationTestSuite) TestSendNativeTokensViaAliasDenom_Success
 	suite.Require().NoError(err)
 
 	// Mint tokens to bob
-	err = TransferTokens(&suite.TestSuite, wctx, &types.MsgTransferTokens{
+	err = TransferTokens(&suite.BaseTestSuite, wctx, &types.MsgTransferTokens{
 		Creator:      bob,
 		CollectionId: sdkmath.NewUint(1),
 		Transfers: []*types.Transfer{
@@ -190,7 +190,7 @@ func (suite *PoolIntegrationTestSuite) TestSendNativeTokensViaAliasDenom_Success
 	suite.Require().NoError(err)
 
 	// Verify alice received tokens
-	aliceBalance, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, alice)
+	aliceBalance, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, alice)
 	suite.Require().NoError(err)
 	suite.Require().True(len(aliceBalance.Balances) > 0, "Alice should have received tokens")
 }
@@ -207,7 +207,7 @@ func (suite *PoolIntegrationTestSuite) TestFundCommunityPoolViaAliasDenom_Succes
 	suite.Require().NoError(err)
 
 	// Mint tokens to bob
-	err = TransferTokens(&suite.TestSuite, wctx, &types.MsgTransferTokens{
+	err = TransferTokens(&suite.BaseTestSuite, wctx, &types.MsgTransferTokens{
 		Creator:      bob,
 		CollectionId: sdkmath.NewUint(1),
 		Transfers: []*types.Transfer{
@@ -248,7 +248,7 @@ func (suite *PoolIntegrationTestSuite) TestFundCommunityPoolViaAliasDenom_Succes
 	suite.Require().NoError(err)
 
 	// Verify community pool received tokens
-	poolBalance, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, communityPoolAddr)
+	poolBalance, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, communityPoolAddr)
 	suite.Require().NoError(err)
 	suite.Require().True(len(poolBalance.Balances) > 0, "Community pool should have received tokens")
 }
@@ -276,7 +276,7 @@ func (suite *PoolIntegrationTestSuite) TestSetAllAutoApprovalFlagsForPoolAddress
 	suite.Require().NoError(err)
 
 	// Verify the flags were set
-	poolBalance, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, poolAddr)
+	poolBalance, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, poolAddr)
 	suite.Require().NoError(err)
 	suite.Require().True(poolBalance.AutoApproveAllIncomingTransfers, "AutoApproveAllIncomingTransfers should be true")
 	suite.Require().True(poolBalance.AutoApproveSelfInitiatedOutgoingTransfers, "AutoApproveSelfInitiatedOutgoingTransfers should be true")
@@ -310,7 +310,7 @@ func (suite *PoolIntegrationTestSuite) TestSetAllAutoApprovalFlagsForPoolAddress
 	suite.Require().NoError(err)
 
 	// Verify the flags are still set
-	poolBalance, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, poolAddr)
+	poolBalance, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, poolAddr)
 	suite.Require().NoError(err)
 	suite.Require().True(poolBalance.AutoApproveAllIncomingTransfers)
 }
@@ -382,11 +382,11 @@ func (suite *PoolIntegrationTestSuite) createCollectionWithAliasPathNoIncomingOv
 		},
 	})
 
-	if err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate); err != nil {
+	if err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate); err != nil {
 		return nil, "", err
 	}
 
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	if err != nil {
 		return nil, "", err
 	}
@@ -411,7 +411,7 @@ func (suite *PoolIntegrationTestSuite) TestSendNativeTokensFromAddressWithPoolAp
 	suite.Require().NoError(err)
 
 	// Mint tokens to bob (stand-in for the pool's pre-funded source).
-	err = TransferTokens(&suite.TestSuite, wctx, &types.MsgTransferTokens{
+	err = TransferTokens(&suite.BaseTestSuite, wctx, &types.MsgTransferTokens{
 		Creator:      bob,
 		CollectionId: sdkmath.NewUint(1),
 		Transfers: []*types.Transfer{
@@ -440,7 +440,7 @@ func (suite *PoolIntegrationTestSuite) TestSendNativeTokensFromAddressWithPoolAp
 
 	// Recipient = alice, standing in for the IBC-derived intermediate swap address.
 	// Simulate swap-and-action-hooks flagging the intermediate for auto-approve.
-	err = UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err = UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                               alice,
 		CollectionId:                          sdkmath.NewUint(1),
 		UpdateAutoApproveAllIncomingTransfers: true,
@@ -448,7 +448,7 @@ func (suite *PoolIntegrationTestSuite) TestSendNativeTokensFromAddressWithPoolAp
 	})
 	suite.Require().NoError(err)
 
-	aliceBalanceBefore, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, alice)
+	aliceBalanceBefore, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, alice)
 	suite.Require().NoError(err)
 	suite.Require().True(aliceBalanceBefore.AutoApproveAllIncomingTransfers)
 
@@ -464,11 +464,11 @@ func (suite *PoolIntegrationTestSuite) TestSendNativeTokensFromAddressWithPoolAp
 	suite.Require().NoError(err, "pool->intermediate transfer must succeed when recipient has AutoApproveAllIncomingTransfers")
 
 	// Sanity: alice received the tokens and the one-time outgoing approval was cleaned up on bob.
-	aliceBalanceAfter, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, alice)
+	aliceBalanceAfter, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, alice)
 	suite.Require().NoError(err)
 	suite.Require().True(len(aliceBalanceAfter.Balances) > 0, "recipient should have received tokens")
 
-	bobBalanceAfter, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, bob)
+	bobBalanceAfter, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, bob)
 	suite.Require().NoError(err)
 	for _, ap := range bobBalanceAfter.OutgoingApprovals {
 		suite.Require().NotContains(ap.ApprovalId, "one-time-outgoing-", "one-time approval must be deleted after transfer")

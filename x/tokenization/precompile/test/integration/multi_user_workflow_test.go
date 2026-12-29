@@ -13,7 +13,7 @@ import (
 
 // MultiUserWorkflowTestSuite is a test suite for multi-user workflow testing
 type MultiUserWorkflowTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestMultiUserWorkflowTestSuite(t *testing.T) {
@@ -22,7 +22,7 @@ func TestMultiUserWorkflowTestSuite(t *testing.T) {
 
 // SetupTest sets up the test suite
 func (suite *MultiUserWorkflowTestSuite) SetupTest() {
-	suite.EVMKeeperIntegrationTestSuite.SetupTest()
+	suite.EVMKeeperIntegrationBaseSuite.SetupTest()
 }
 
 // TestMultiUser_ComplexApprovalWorkflow tests complex approval workflows with multiple users

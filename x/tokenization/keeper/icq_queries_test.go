@@ -10,7 +10,7 @@ import (
 )
 
 type ICQTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestICQTestSuite(t *testing.T) {
@@ -18,7 +18,7 @@ func TestICQTestSuite(t *testing.T) {
 }
 
 func (suite *ICQTestSuite) SetupTest() {
-	suite.TestSuite.SetupTest()
+	suite.BaseTestSuite.SetupTest()
 }
 
 // =============================================================================
@@ -173,7 +173,7 @@ func (suite *ICQTestSuite) TestProcessOwnershipQuery_UserHasNoBalance() {
 
 	// Create a collection
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query for alice who doesn't own any tokens
@@ -199,7 +199,7 @@ func (suite *ICQTestSuite) TestProcessOwnershipQuery_UserOwnsTokens() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query for bob who should own tokens
@@ -244,7 +244,7 @@ func (suite *ICQTestSuite) TestProcessBulkOwnershipQuery_Success() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Create bulk query with multiple addresses
@@ -451,7 +451,7 @@ func (suite *ICQTestSuite) TestProcessFullBalanceQuery_Success() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query for bob's full balance
@@ -520,7 +520,7 @@ func (suite *ICQTestSuite) TestOwnershipQuery_TokenIdNotInRange() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query for token ID that bob doesn't own (0 is outside the minted range [1, MaxUint64])
@@ -546,7 +546,7 @@ func (suite *ICQTestSuite) TestOwnershipQuery_OwnershipTimeNotInRange() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query for ownership time that's outside the valid range
@@ -571,7 +571,7 @@ func (suite *ICQTestSuite) TestOwnershipQuery_EVMHexAddress() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query using EVM hex address format (0x prefix)
@@ -597,7 +597,7 @@ func (suite *ICQTestSuite) TestFullBalanceQuery_UserWithApprovals() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query for bob's full balance
@@ -628,7 +628,7 @@ func (suite *ICQTestSuite) TestFullBalanceQuery_UserWithNoBalance() {
 
 	// Create a collection
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query for alice who doesn't own any tokens

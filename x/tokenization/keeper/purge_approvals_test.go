@@ -11,7 +11,7 @@ import (
 )
 
 type PurgeApprovalsTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestPurgeApprovalsTestSuite(t *testing.T) {
@@ -19,7 +19,7 @@ func TestPurgeApprovalsTestSuite(t *testing.T) {
 }
 
 func (suite *PurgeApprovalsTestSuite) SetupTest() {
-	suite.TestSuite.SetupTest()
+	suite.BaseTestSuite.SetupTest()
 }
 
 func (suite *PurgeApprovalsTestSuite) TestPurgeOwnExpiredApprovals() {
@@ -27,7 +27,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeOwnExpiredApprovals() {
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create a collection first
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -50,7 +50,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeOwnExpiredApprovals() {
 
 	suite.T().Logf("Creating approval: %+v", approval)
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 bob,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval},
@@ -58,7 +58,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeOwnExpiredApprovals() {
 	})
 	suite.Require().NoError(err)
 
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.T().Logf("Bob's balance after creation: %+v", balance)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
@@ -79,7 +79,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeOwnExpiredApprovals() {
 	_, err = suite.msgServer.PurgeApprovals(wctx, msg)
 	suite.Require().NoError(err)
 
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 0)
 }
@@ -88,7 +88,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsNotAll
 	ctx := suite.ctx
 	wctx := sdk.WrapSDKContext(ctx)
 
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        alice,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -109,7 +109,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsNotAll
 		},
 	}
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 alice,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval},
@@ -117,7 +117,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsNotAll
 	})
 	suite.Require().NoError(err)
 
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), alice)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), alice)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
 
@@ -139,7 +139,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsNotAll
 	suite.Require().Error(err)
 	suite.Require().Contains(err.Error(), "PurgeCounterpartyApprovals")
 
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), alice)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), alice)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1) // Approval should remain
 }
@@ -148,7 +148,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsAllowe
 	ctx := suite.ctx
 	wctx := sdk.WrapSDKContext(ctx)
 
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        alice,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -169,7 +169,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsAllowe
 		},
 	}
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 alice,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval},
@@ -177,7 +177,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsAllowe
 	})
 	suite.Require().NoError(err)
 
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), alice)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), alice)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
 
@@ -197,7 +197,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeAnotherUserExpiredApprovalsAllowe
 	_, err = suite.msgServer.PurgeApprovals(wctx, msg)
 	suite.Require().NoError(err)
 
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), alice)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), alice)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 0)
 }
@@ -207,7 +207,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeCounterpartyApprovalsAllowed() {
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create address list with alice BEFORE setting the approval
-	err := CreateAddressLists(&suite.TestSuite, wctx, &types.MsgCreateAddressLists{
+	err := CreateAddressLists(&suite.BaseTestSuite, wctx, &types.MsgCreateAddressLists{
 		Creator: bob,
 		AddressLists: []*types.AddressListInput{{
 			ListId:    "bobonly",
@@ -218,7 +218,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeCounterpartyApprovalsAllowed() {
 	suite.Require().NoError(err)
 
 	// Fetch the address list to ensure it exists
-	list, err := GetAddressList(&suite.TestSuite, wctx, "bobonly")
+	list, err := GetAddressList(&suite.BaseTestSuite, wctx, "bobonly")
 	suite.Require().NoError(err, "Address list 'bobonly' should exist after creation")
 	suite.Require().Equal("bobonly", list.ListId)
 
@@ -226,7 +226,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeCounterpartyApprovalsAllowed() {
 	suite.ctx = suite.ctx.WithBlockTime(suite.ctx.BlockTime().Add(1 * time.Second))
 	wctx = sdk.WrapSDKContext(suite.ctx)
 
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -247,7 +247,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeCounterpartyApprovalsAllowed() {
 		},
 	}
 
-	err = UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err = UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 bob,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval},
@@ -255,7 +255,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeCounterpartyApprovalsAllowed() {
 	})
 	suite.Require().NoError(err)
 
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
 
@@ -275,7 +275,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeCounterpartyApprovalsAllowed() {
 	_, err = suite.msgServer.PurgeApprovals(wctx, msg)
 	suite.Require().NoError(err)
 
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 0)
 }
@@ -284,7 +284,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeNonExpiredApprovals() {
 	ctx := suite.ctx
 	wctx := sdk.WrapSDKContext(ctx)
 
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -305,7 +305,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeNonExpiredApprovals() {
 		},
 	}
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 bob,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval},
@@ -313,7 +313,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeNonExpiredApprovals() {
 	})
 	suite.Require().NoError(err)
 
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
 
@@ -333,7 +333,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeNonExpiredApprovals() {
 	_, err = suite.msgServer.PurgeApprovals(wctx, msg)
 	suite.Require().NoError(err)
 
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
 }

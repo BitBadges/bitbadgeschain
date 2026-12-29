@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"sync"
 	"testing"
 
 	"cosmossdk.io/log/v2"
@@ -27,83 +28,107 @@ import (
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
+var (
+	sharedTokenizationKeeperOnce sync.Once
+	sharedTokenizationKeeperBase keeper.Keeper
+	sharedTokenizationCtxBase    sdk.Context
+)
+
+func initSharedTokenizationKeeper(t testing.TB) {
+	sharedTokenizationKeeperOnce.Do(func() {
+		storeKey := storetypes.NewKVStoreKey(types.StoreKey)
+		memStoreKey := storetypes.NewMemoryStoreKey(types.MemStoreKey)
+		// Add transient store for custom-hooks module (needed for deterministic error handling)
+		transientStoreKey := customhookstypes.TransientStoreKey
+
+		db := dbm.NewMemDB()
+		stateStore := store.NewCommitMultiStore(db, log.NewNopLogger())
+		stateStore.MountStoreWithDB(storeKey, storetypes.StoreTypeIAVL, db)
+		stateStore.MountStoreWithDB(memStoreKey, storetypes.StoreTypeMemory, nil)
+		stateStore.MountStoreWithDB(transientStoreKey, storetypes.StoreTypeTransient, db)
+		if t != nil {
+			require.NoError(t, stateStore.LoadLatestVersion())
+		} else if err := stateStore.LoadLatestVersion(); err != nil {
+			panic(err)
+		}
+
+		registry := codectypes.NewInterfaceRegistry()
+		// Without the auth interfaces registered, the account keeper below cannot
+		// encode a BaseAccount, so any code path that creates an account (e.g. the
+		// EVM query caller bootstrap in ExecuteEVMQueryWithCaller) panics on write.
+		authtypes.RegisterInterfaces(registry)
+		appCodec := codec.NewProtoCodec(registry)
+
+		// Ensure SDK config is initialized with "bb" prefix before it gets sealed
+		// This must be called before any address validation happens
+		params.InitSDKConfigWithoutSeal()
+
+		// Use bech32 codec with "bb" prefix
+		bech32Codec := address.NewBech32Codec("bb")
+
+		authorityAddr := authtypes.NewModuleAddress(govtypes.ModuleName)
+
+		// Convert authority to "bb" prefix to match account keeper setup
+		authorityStr, err := bech32Codec.BytesToString(authorityAddr)
+		if err != nil {
+			panic(err)
+		}
+
+		ak := accountkeeper.NewAccountKeeper(appCodec, runtime.NewKVStoreService(storeKey), func() sdk.AccountI { return &authtypes.BaseAccount{} }, map[string][]string{}, bech32Codec, "bb", authorityStr)
+
+		bankKeeper := bankkeeper.NewBaseKeeper(appCodec, runtime.NewKVStoreService(storeKey), ak, map[string]bool{}, authorityStr, log.NewNopLogger())
+
+		dk := distributionkeeper.Keeper{}
+
+		// Create a mock SendManagerKeeper to avoid nil pointer panics
+		mockSendManagerKeeper := &mockSendManagerKeeper{
+			bankKeeper: bankKeeper,
+		}
+
+		k := keeper.NewKeeper(
+			appCodec,
+			runtime.NewKVStoreService(storeKey),
+			log.NewNopLogger(),
+			authorityStr,
+			bankKeeper,
+			ak,
+			dk,                    // DistributionKeeper
+			mockSendManagerKeeper, // SendManagerKeeper
+			nil,                   // IBCKeeperFn (IBC v10: capabilities removed)
+		)
+
+		ctx := sdk.NewContext(stateStore, cmtproto.Header{}, false, log.NewNopLogger())
+
+		// Initialize params
+		if err := k.SetParams(ctx, types.DefaultParams()); err != nil {
+			panic(err)
+		}
+
+		// Initialize next collection ID to 1 (first collection will get ID 1)
+		// This matches the behavior in InitGenesis
+		k.SetNextCollectionId(ctx, math.NewUint(1))
+
+		// Initialize next dynamic store ID to 1
+		// This matches the behavior in InitGenesis
+		k.SetNextDynamicStoreId(ctx, math.NewUint(1))
+
+		// Initialize default IBC port ID
+		// This matches the behavior in InitGenesis
+		k.SetPort(ctx, types.PortID)
+
+		sharedTokenizationKeeperBase = k
+		sharedTokenizationCtxBase = ctx
+	})
+}
+
 func TokenizationKeeper(t testing.TB) (*keeper.Keeper, sdk.Context) {
-	storeKey := storetypes.NewKVStoreKey(types.StoreKey)
-	memStoreKey := storetypes.NewMemoryStoreKey(types.MemStoreKey)
-	// Add transient store for custom-hooks module (needed for deterministic error handling)
-	transientStoreKey := customhookstypes.TransientStoreKey
+	initSharedTokenizationKeeper(t)
 
-	db := dbm.NewMemDB()
-	stateStore := store.NewCommitMultiStore(db, log.NewNopLogger())
-	stateStore.MountStoreWithDB(storeKey, storetypes.StoreTypeIAVL, db)
-	stateStore.MountStoreWithDB(memStoreKey, storetypes.StoreTypeMemory, nil)
-	stateStore.MountStoreWithDB(transientStoreKey, storetypes.StoreTypeTransient, db)
-	require.NoError(t, stateStore.LoadLatestVersion())
-
-	registry := codectypes.NewInterfaceRegistry()
-	// Without the auth interfaces registered, the account keeper below cannot
-	// encode a BaseAccount, so any code path that creates an account (e.g. the
-	// EVM query caller bootstrap in ExecuteEVMQueryWithCaller) panics on write.
-	authtypes.RegisterInterfaces(registry)
-	appCodec := codec.NewProtoCodec(registry)
-
-	// Ensure SDK config is initialized with "bb" prefix before it gets sealed
-	// This must be called before any address validation happens
-	params.InitSDKConfigWithoutSeal()
-
-	// Use bech32 codec with "bb" prefix
-	bech32Codec := address.NewBech32Codec("bb")
-
-	authorityAddr := authtypes.NewModuleAddress(govtypes.ModuleName)
-
-	// Convert authority to "bb" prefix to match account keeper setup
-	authorityStr, err := bech32Codec.BytesToString(authorityAddr)
-	if err != nil {
-		panic(err)
-	}
-
-	ak := accountkeeper.NewAccountKeeper(appCodec, runtime.NewKVStoreService(storeKey), func() sdk.AccountI { return &authtypes.BaseAccount{} }, map[string][]string{}, bech32Codec, "bb", authorityStr)
-
-	bankKeeper := bankkeeper.NewBaseKeeper(appCodec, runtime.NewKVStoreService(storeKey), ak, map[string]bool{}, authorityStr, log.NewNopLogger())
-
-	dk := distributionkeeper.Keeper{}
-
-	// Create a mock SendManagerKeeper to avoid nil pointer panics
-	mockSendManagerKeeper := &mockSendManagerKeeper{
-		bankKeeper: bankKeeper,
-	}
-
-	k := keeper.NewKeeper(
-		appCodec,
-		runtime.NewKVStoreService(storeKey),
-		log.NewNopLogger(),
-		authorityStr,
-		bankKeeper,
-		ak,
-		dk,                    // DistributionKeeper
-		mockSendManagerKeeper, // SendManagerKeeper
-		nil,                   // IBCKeeperFn (IBC v10: capabilities removed)
-	)
-
-	ctx := sdk.NewContext(stateStore, cmtproto.Header{}, false, log.NewNopLogger())
-
-	// Initialize params
-	if err := k.SetParams(ctx, types.DefaultParams()); err != nil {
-		panic(err)
-	}
-
-	// Initialize next collection ID to 1 (first collection will get ID 1)
-	// This matches the behavior in InitGenesis
-	k.SetNextCollectionId(ctx, math.NewUint(1))
-
-	// Initialize next dynamic store ID to 1
-	// This matches the behavior in InitGenesis
-	k.SetNextDynamicStoreId(ctx, math.NewUint(1))
-
-	// Initialize default IBC port ID
-	// This matches the behavior in InitGenesis
-	k.SetPort(ctx, types.PortID)
-
+	k := sharedTokenizationKeeperBase
+	ctx, _ := sharedTokenizationCtxBase.CacheContext()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithBlockGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithEventManager(sdk.NewEventManager())
 	return &k, ctx
 }
 

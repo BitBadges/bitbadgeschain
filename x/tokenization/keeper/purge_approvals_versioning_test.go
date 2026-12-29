@@ -28,7 +28,7 @@ func purgeTestOutgoingApproval(id string, start, end sdkmath.Uint, purgeable boo
 // their stored version even when their stored form predates mustPrioritize normalisation.
 func (suite *PurgeApprovalsTestSuite) TestPurgeDoesNotReversionUntouchedApprovals() {
 	wctx := sdk.WrapSDKContext(suite.ctx)
-	suite.Require().Nil(CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	suite.Require().Nil(CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}}))
@@ -40,12 +40,12 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeDoesNotReversionUntouchedApproval
 	live.ApprovalCriteria.CoinTransfers = []*types.CoinTransfer{{To: alice, Coins: []*sdk.Coin{{Denom: "ubadge", Amount: sdkmath.NewInt(1)}}}}
 	live.ApprovalCriteria.MaxNumTransfers = &types.MaxNumTransfers{OverallMaxNumTransfers: sdkmath.NewUint(1), AmountTrackerId: "live-tracker"}
 
-	suite.Require().Nil(UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	suite.Require().Nil(UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator: bob, CollectionId: sdkmath.NewUint(1),
 		OutgoingApprovals: []*types.UserOutgoingApproval{expired, live}, UpdateOutgoingApprovals: true,
 	}))
 
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().Nil(err)
 	suite.Require().Len(balance.OutgoingApprovals, 2)
 	for _, approval := range balance.OutgoingApprovals {
@@ -62,7 +62,7 @@ func (suite *PurgeApprovalsTestSuite) TestPurgeDoesNotReversionUntouchedApproval
 	})
 	suite.Require().Nil(err)
 
-	after, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	after, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().Nil(err)
 	suite.Require().Len(after.OutgoingApprovals, 1)
 	suite.Require().Equal("live", after.OutgoingApprovals[0].ApprovalId)

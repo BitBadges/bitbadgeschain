@@ -79,7 +79,7 @@ func (s *KeeperTestSuite) TestSplitRouteSwapExactAmountIn() {
 
 	for name, tc := range testcases {
 		s.Run(name, func() {
-			s.Setup()
+			s.Reset()
 			ctx := s.Ctx
 
 			poolManagerParams := s.App.PoolManagerKeeper.GetParams(ctx)
@@ -169,7 +169,7 @@ func (s *KeeperTestSuite) TestSplitRouteSwapExactAmountOut() {
 
 	for name, tc := range testcases {
 		s.Run(name, func() {
-			s.Setup()
+			s.Reset()
 			ctx := s.Ctx
 
 			poolManagerParams := s.App.PoolManagerKeeper.GetParams(ctx)
@@ -314,7 +314,7 @@ func (s *KeeperTestSuite) TestSetDenomPairTakerFee() {
 
 	for name, tc := range testcases {
 		s.Run(name, func() {
-			s.Setup()
+			s.Reset()
 			msgServer := poolmanagerKeeper.NewMsgServerImpl(&s.App.PoolManagerKeeper)
 
 			// Add the admin address to the pool manager params.
@@ -370,7 +370,7 @@ func (s *KeeperTestSuite) TestSetTakerFeeShareAgreementForDenomMsg() {
 
 	for name, tc := range testcases {
 		s.Run(name, func() {
-			s.Setup()
+			s.Reset()
 
 			msgServer := poolmanagerKeeper.NewMsgServerImpl(&s.App.PoolManagerKeeper)
 

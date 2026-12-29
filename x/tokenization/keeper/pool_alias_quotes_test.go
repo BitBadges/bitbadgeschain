@@ -15,7 +15,7 @@ func (suite *PoolIntegrationTestSuite) setupAliasQuotePools() (string, uint64, u
 	suite.Require().NoError(err)
 	collection.CollectionApprovals[0].ApprovalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount = sdkmath.NewUint(5_000_000)
 	suite.Require().NoError(suite.app.TokenizationKeeper.SetCollectionInStore(suite.ctx, collection, false))
-	suite.Require().NoError(TransferTokens(&suite.TestSuite, sdk.WrapSDKContext(suite.ctx), &types.MsgTransferTokens{
+	suite.Require().NoError(TransferTokens(&suite.BaseTestSuite, sdk.WrapSDKContext(suite.ctx), &types.MsgTransferTokens{
 		Creator: bob, CollectionId: collection.CollectionId,
 		Transfers: []*types.Transfer{{From: "Mint", ToAddresses: []string{bob},
 			Balances:             []*types.Balance{{Amount: sdkmath.NewUint(4_000_000), TokenIds: GetOneUintRange(), OwnershipTimes: GetFullUintRanges()}},

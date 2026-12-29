@@ -21,7 +21,7 @@ import (
 
 // ConcurrencyTestSuite is a test suite for concurrency and race condition testing
 type ConcurrencyTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestConcurrencyTestSuite(t *testing.T) {
@@ -30,7 +30,7 @@ func TestConcurrencyTestSuite(t *testing.T) {
 
 // SetupTest sets up the test suite
 func (suite *ConcurrencyTestSuite) SetupTest() {
-	suite.EVMKeeperIntegrationTestSuite.SetupTest()
+	suite.EVMKeeperIntegrationBaseSuite.SetupTest()
 }
 
 // TestConcurrency_ParallelTransfers_SameCollection tests parallel transfers to the same collection

@@ -12,7 +12,7 @@ import (
 
 // GRPCQueryHandlersTestSuite tests all GRPC query handlers
 type GRPCQueryHandlersTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestGRPCQueryHandlersTestSuite(t *testing.T) {
@@ -28,7 +28,7 @@ func (suite *GRPCQueryHandlersTestSuite) TestGetCollection_Success() {
 
 	// Create a collection
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query the collection
@@ -67,7 +67,7 @@ func (suite *GRPCQueryHandlersTestSuite) TestGetBalance_Success() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query bob's balance
@@ -104,7 +104,7 @@ func (suite *GRPCQueryHandlersTestSuite) TestGetBalance_AddressWithNoTokens() {
 
 	// Create a collection
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query alice's balance (she has no tokens)
@@ -152,7 +152,7 @@ func (suite *GRPCQueryHandlersTestSuite) TestGetCollectionStats_Success() {
 	wctx := sdk.WrapSDKContext(suite.ctx)
 
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	response, err := suite.app.TokenizationKeeper.GetCollectionStats(wctx, &types.QueryGetCollectionStatsRequest{

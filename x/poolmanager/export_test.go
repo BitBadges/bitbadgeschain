@@ -21,11 +21,29 @@ func (k *Keeper) SetPoolRoutesUnsafe(routes map[types.PoolType]types.PoolModuleI
 	k.routes = routes
 }
 
+// GetPoolRoutesUnsafe returns a shallow copy of the poolmanager keeper's in-memory routes map.
+// Only exposed for testing so suites reusing a cached app can restore default routes.
+func (k *Keeper) GetPoolRoutesUnsafe() map[types.PoolType]types.PoolModuleI {
+	cp := make(map[types.PoolType]types.PoolModuleI, len(k.routes))
+	for pt, mod := range k.routes {
+		cp[pt] = mod
+	}
+	return cp
+}
+
 // SetPoolModulesUnsafe sets the given modules to the poolmanager keeper.
 // This utility function is only exposed for testing and should not be moved
 // outside of the _test.go files.
 func (k *Keeper) SetPoolModulesUnsafe(poolModules []types.PoolModuleI) {
 	k.poolModules = poolModules
+}
+
+// GetPoolModulesUnsafe returns a copy of the poolmanager keeper's in-memory poolModules slice.
+// Only exposed for testing so suites reusing a cached app can restore default pool modules.
+func (k *Keeper) GetPoolModulesUnsafe() []types.PoolModuleI {
+	cp := make([]types.PoolModuleI, len(k.poolModules))
+	copy(cp, k.poolModules)
+	return cp
 }
 
 func (k Keeper) GetAllPoolRoutes(ctx sdk.Context) []types.ModuleRoute {

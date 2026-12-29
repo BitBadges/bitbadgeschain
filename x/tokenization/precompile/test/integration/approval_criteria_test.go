@@ -20,7 +20,7 @@ import (
 
 // ApprovalCriteriaTestSuite is a test suite for comprehensive ApprovalCriteria testing
 type ApprovalCriteriaTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestApprovalCriteriaTestSuite(t *testing.T) {
@@ -29,7 +29,7 @@ func TestApprovalCriteriaTestSuite(t *testing.T) {
 
 // SetupTest sets up the test suite
 func (suite *ApprovalCriteriaTestSuite) SetupTest() {
-	suite.EVMKeeperIntegrationTestSuite.SetupTest()
+	suite.EVMKeeperIntegrationBaseSuite.SetupTest()
 }
 
 // TestApprovalCriteria_MerkleChallenge_TransferThroughPrecompile tests merkle challenge approval criteria

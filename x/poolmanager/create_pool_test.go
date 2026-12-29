@@ -290,7 +290,7 @@ func (s *KeeperTestSuite) TestSetAndGetAllPoolRoutes() {
 
 	for _, tc := range tests {
 		s.Run(tc.name, func() {
-			s.Setup()
+			s.Reset()
 			poolManagerKeeper := s.App.PoolManagerKeeper
 
 			for _, preSetRoute := range tc.preSetRoutes {
@@ -323,7 +323,7 @@ func (s *KeeperTestSuite) TestGetNextPoolIdAndIncrement() {
 
 	for _, tc := range tests {
 		s.Run(tc.name, func() {
-			s.Setup()
+			s.Reset()
 
 			s.App.PoolManagerKeeper.SetNextPoolId(s.Ctx, tc.expectedNextPoolId)
 			nextPoolId := s.App.PoolManagerKeeper.GetNextPoolId(s.Ctx)
@@ -373,7 +373,7 @@ func (s *KeeperTestSuite) TestValidateCreatedPool() {
 
 	for _, tc := range tests {
 		s.Run(tc.name, func() {
-			s.Setup()
+			s.Reset()
 
 			// System under test.
 			err := s.App.PoolManagerKeeper.ValidateCreatedPool(s.Ctx, tc.poolId, tc.pool)
@@ -390,7 +390,7 @@ func (s *KeeperTestSuite) TestValidateCreatedPool() {
 // TestCreatePoolWithBadgesDisablePoolCreationInvariant tests that pool creation fails when
 // a badges collection has disablePoolCreation set to true.
 func (s *KeeperTestSuite) TestCreatePoolWithBadgesDisablePoolCreationInvariant() {
-	s.Setup()
+	s.Reset()
 
 	ctx := s.Ctx
 	tokenizationKeeper := s.App.TokenizationKeeper

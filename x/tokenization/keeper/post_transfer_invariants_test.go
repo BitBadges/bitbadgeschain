@@ -10,7 +10,7 @@ import (
 )
 
 type PostTransferInvariantsTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestPostTransferInvariantsTestSuite(t *testing.T) {
@@ -18,7 +18,7 @@ func TestPostTransferInvariantsTestSuite(t *testing.T) {
 }
 
 func (suite *PostTransferInvariantsTestSuite) SetupTest() {
-	suite.TestSuite.SetupTest()
+	suite.BaseTestSuite.SetupTest()
 }
 
 // =============================================================================
@@ -66,11 +66,11 @@ func (suite *PostTransferInvariantsTestSuite) TestMaxSupplyPerId_EnforcedOnMint(
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created with the correct invariants
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection.Invariants)
 	suite.Require().Equal(sdkmath.NewUint(5), collection.Invariants.MaxSupplyPerId)
@@ -117,7 +117,7 @@ func (suite *PostTransferInvariantsTestSuite) TestMaxSupplyPerId_BlocksExcessive
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().Error(err)
 	suite.Require().Contains(err.Error(), "maxSupplyPerId")
 }
@@ -163,11 +163,11 @@ func (suite *PostTransferInvariantsTestSuite) TestMaxSupplyPerId_AllowsExactLimi
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection)
 }
@@ -215,7 +215,7 @@ func (suite *PostTransferInvariantsTestSuite) TestMaxSupplyPerId_ZeroMeansUnlimi
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 }
 
@@ -241,7 +241,7 @@ func (suite *PostTransferInvariantsTestSuite) TestMaxSupplyPerId_WithMultipleTok
 	}
 
 	collectionsToCreate[0].Transfers[0].Balances[0].TokenIds = types.DeepCopyRanges(collectionsToCreate[0].TokensToCreate[0].TokenIds)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 }
 
@@ -291,11 +291,11 @@ func (suite *PostTransferInvariantsTestSuite) TestPostTransferInvariants_Transfe
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created with the correct invariants
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection.Invariants)
 	suite.Require().Equal(sdkmath.NewUint(10), collection.Invariants.MaxSupplyPerId)
@@ -325,11 +325,11 @@ func (suite *PostTransferInvariantsTestSuite) TestPostTransferInvariants_Combine
 	}
 
 	collectionsToCreate[0].Transfers[0].Balances[0].TokenIds = types.DeepCopyRanges(collectionsToCreate[0].TokensToCreate[0].TokenIds)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify both invariants are set
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().True(collection.Invariants.NoCustomOwnershipTimes)
 	suite.Require().Equal(sdkmath.NewUint(100), collection.Invariants.MaxSupplyPerId)
@@ -349,11 +349,11 @@ func (suite *PostTransferInvariantsTestSuite) TestPlaceholderReplacement_Collect
 
 	// Create a simple collection to get a collection ID
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created with ID 1
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().Equal(sdkmath.NewUint(1), collection.CollectionId)
 }
@@ -381,12 +381,12 @@ func (suite *PostTransferInvariantsTestSuite) TestPostTransferInvariants_CannotB
 	}
 
 	collectionsToCreate[0].Transfers[0].Balances[0].TokenIds = types.DeepCopyRanges(collectionsToCreate[0].TokensToCreate[0].TokenIds)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Try to update the invariants (should not be possible via update - invariants are set-once)
 	// This test verifies that UpdateCollection does not allow modifying invariants
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection.Invariants)
 
@@ -407,11 +407,11 @@ func (suite *PostTransferInvariantsTestSuite) TestPostTransferInvariants_NilInva
 	collectionsToCreate := GetCollectionsToCreate()
 	collectionsToCreate[0].Invariants = nil
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created and invariants is nil
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().Nil(collection.Invariants)
 }
@@ -427,11 +427,11 @@ func (suite *PostTransferInvariantsTestSuite) TestPostTransferInvariants_EmptyIn
 		// All defaults - no maxSupplyPerId, no EVM challenges
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection)
 }
@@ -456,11 +456,11 @@ func (suite *PostTransferInvariantsTestSuite) TestPostTransferInvariants_LargeMa
 	}
 
 	collectionsToCreate[0].Transfers[0].Balances[0].TokenIds = types.DeepCopyRanges(collectionsToCreate[0].TokensToCreate[0].TokenIds)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created with the large supply limit
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().Equal(largeSupply, collection.Invariants.MaxSupplyPerId)
 }
@@ -509,17 +509,17 @@ func (suite *PostTransferInvariantsTestSuite) TestPostTransferInvariants_MultiRe
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify collection was created with the correct invariants
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection.Invariants)
 	suite.Require().Equal(sdkmath.NewUint(100), collection.Invariants.MaxSupplyPerId)
 
 	// Verify bob received the tokens
-	bobBalance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	bobBalance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().NotNil(bobBalance)
 }

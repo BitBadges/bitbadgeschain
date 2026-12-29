@@ -25,8 +25,8 @@ func TestV35MigrationsAgainstCapturedMainnetStores(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &fixture))
 	require.Equal(t, int64(11979578), fixture.Height)
 	require.Greater(t, len(fixture.Stores["tokenization"]), 900, "a zero-row rehearsal cannot exercise migrations")
-	app := Setup(false)
-	ctx := app.NewContext(false).WithBlockHeight(fixture.Height).WithBlockTime(time.Unix(1788739200, 0))
+	app, ctx := setupSharedTestAppCtx()
+	ctx = ctx.WithBlockHeight(fixture.Height).WithBlockTime(time.Unix(1788739200, 0))
 	for module, rows := range fixture.Stores {
 		store := ctx.KVStore(app.GetKey(module))
 		for _, row := range rows {

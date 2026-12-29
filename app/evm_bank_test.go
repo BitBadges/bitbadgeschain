@@ -23,8 +23,7 @@ const farFutureUnix = int64(4102444800)
 // extended units, a balance write only moves spendable funds, and a write
 // that would reach into the locked portion is refused.
 func TestEVMBankKeeperRespectsLockedCoins(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	bk := newEVMBankKeeper(app.PreciseBankKeeper)
 
 	integerDenom := appparams.BaseCoinUnit
@@ -68,8 +67,7 @@ func TestEVMBankKeeperRespectsLockedCoins(t *testing.T) {
 // SELFDESTRUCT / BurnDestroyedBalance) mints/burns directly on evmtypes.ModuleName
 // without failing on BlockedAddr, while strictly conserving total supply.
 func TestEVMBankKeeperUncheckedSetBalanceOnEVMModuleAccount(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	bk := newEVMBankKeeper(app.PreciseBankKeeper)
 
 	integerDenom := appparams.BaseCoinUnit

@@ -17,13 +17,13 @@ func (suite *PoolIntegrationTestSuite) TestSendCoinsToPoolSetsPoolFlagsNotSender
 	suite.Require().Nil(err)
 
 	// bob opts out of incoming transfers
-	suite.Require().Nil(UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	suite.Require().Nil(UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                               bob,
 		CollectionId:                          collection.CollectionId,
 		UpdateAutoApproveAllIncomingTransfers: true,
 		AutoApproveAllIncomingTransfers:       false,
 	}))
-	before, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, bob)
+	before, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, bob)
 	suite.Require().Nil(err)
 	suite.Require().False(before.AutoApproveAllIncomingTransfers)
 
@@ -36,16 +36,16 @@ func (suite *PoolIntegrationTestSuite) TestSendCoinsToPoolSetsPoolFlagsNotSender
 		balancer.NewMsgCreateBalancerPool(bobAcc, balancer.NewPoolParams(osmomath.ZeroDec(), osmomath.ZeroDec()), poolAssets))
 	suite.Require().Nil(err)
 
-	after, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, bob)
+	after, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, bob)
 	suite.Require().Nil(err)
 	suite.Require().False(after.AutoApproveAllIncomingTransfers, "sender opt-out must survive a pool deposit")
 
 	pool, err := suite.app.GammKeeper.GetPool(suite.ctx, poolId)
 	suite.Require().Nil(err)
-	poolBalance, err := GetUserBalance(&suite.TestSuite, wctx, collection.CollectionId, pool.GetAddress().String())
+	poolBalance, err := GetUserBalance(&suite.BaseTestSuite, wctx, collection.CollectionId, pool.GetAddress().String())
 	suite.Require().Nil(err)
 	suite.Require().True(poolBalance.AutoApproveAllIncomingTransfers)
 	suite.Require().True(poolBalance.AutoApproveSelfInitiatedOutgoingTransfers)
 	suite.Require().True(poolBalance.AutoApproveSelfInitiatedIncomingTransfers)
-	AssertBalancesEqual(&suite.TestSuite, []*types.Balance{{Amount: sdkmath.NewUint(1), TokenIds: GetOneUintRange(), OwnershipTimes: GetFullUintRanges()}}, poolBalance.Balances)
+	AssertBalancesEqual(&suite.BaseTestSuite, []*types.Balance{{Amount: sdkmath.NewUint(1), TokenIds: GetOneUintRange(), OwnershipTimes: GetFullUintRanges()}}, poolBalance.Balances)
 }

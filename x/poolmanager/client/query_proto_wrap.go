@@ -75,14 +75,12 @@ func (q Querier) EstimateSwapExactAmountInWithPrimitiveTypes(ctx sdk.Context, re
 		return nil, status.Errorf(codes.InvalidArgument, "invalid token: %s", err.Error())
 	}
 
-	var routes []types.SwapAmountInRoute
-
+	routes := make([]types.SwapAmountInRoute, len(req.RoutesPoolId))
 	for idx, poolId := range req.RoutesPoolId {
-		var route types.SwapAmountInRoute
-		route.PoolId = poolId
-		route.TokenOutDenom = req.RoutesTokenOutDenom[idx]
-
-		routes = append(routes, route)
+		routes[idx] = types.SwapAmountInRoute{
+			PoolId:        poolId,
+			TokenOutDenom: req.RoutesTokenOutDenom[idx],
+		}
 	}
 
 	tokenOutAmount, err := q.K.MultihopEstimateOutGivenExactAmountIn(ctx, routes, tokenIn)
@@ -129,13 +127,12 @@ func (q Querier) EstimateSwapExactAmountOutWithPrimitiveTypes(ctx sdk.Context, r
 		return nil, status.Error(codes.InvalidArgument, "invalid token")
 	}
 
-	var routes []types.SwapAmountOutRoute
-
+	routes := make([]types.SwapAmountOutRoute, len(req.RoutesPoolId))
 	for idx, poolId := range req.RoutesPoolId {
-		var route types.SwapAmountOutRoute
-		route.PoolId = poolId
-		route.TokenInDenom = req.RoutesTokenInDenom[idx]
-		routes = append(routes, route)
+		routes[idx] = types.SwapAmountOutRoute{
+			PoolId:       poolId,
+			TokenInDenom: req.RoutesTokenInDenom[idx],
+		}
 	}
 
 	if err := types.SwapAmountOutRoutes(routes).Validate(); err != nil {
@@ -205,12 +202,15 @@ func (q Querier) AllPools(ctx sdk.Context, req queryproto.AllPoolsRequest) (*que
 	}
 
 	var anyPools []*codectypes.Any
-	for _, pool := range pools {
-		any, err := codectypes.NewAnyWithValue(pool.AsSerializablePool())
-		if err != nil {
-			return nil, err
+	if len(pools) > 0 {
+		anyPools = make([]*codectypes.Any, 0, len(pools))
+		for _, pool := range pools {
+			any, err := codectypes.NewAnyWithValue(pool.AsSerializablePool())
+			if err != nil {
+				return nil, err
+			}
+			anyPools = append(anyPools, any)
 		}
-		anyPools = append(anyPools, any)
 	}
 
 	return &queryproto.AllPoolsResponse{
@@ -229,12 +229,15 @@ func (q Querier) ListPoolsByDenom(ctx sdk.Context, req queryproto.ListPoolsByDen
 	}
 
 	var anyPools []*codectypes.Any
-	for _, pool := range pools {
-		any, err := codectypes.NewAnyWithValue(pool.AsSerializablePool())
-		if err != nil {
-			return nil, err
+	if len(pools) > 0 {
+		anyPools = make([]*codectypes.Any, 0, len(pools))
+		for _, pool := range pools {
+			any, err := codectypes.NewAnyWithValue(pool.AsSerializablePool())
+			if err != nil {
+				return nil, err
+			}
+			anyPools = append(anyPools, any)
 		}
-		anyPools = append(anyPools, any)
 	}
 
 	return &queryproto.ListPoolsByDenomResponse{
@@ -291,12 +294,7 @@ func (q Querier) TotalPoolLiquidity(ctx sdk.Context, req queryproto.TotalPoolLiq
 		return nil, status.Error(codes.InvalidArgument, "Invalid Pool Id")
 	}
 
-	poolI, err := q.K.GetPool(ctx, req.PoolId)
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-
-	coins, err := q.K.GetTotalPoolLiquidity(ctx, poolI.GetId())
+	coins, err := q.K.GetTotalPoolLiquidity(ctx, req.PoolId)
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}

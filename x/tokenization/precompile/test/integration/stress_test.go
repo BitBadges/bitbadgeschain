@@ -18,7 +18,7 @@ import (
 
 // StressTestSuite is a test suite for stress and performance testing
 type StressTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestStressTestSuite(t *testing.T) {
@@ -27,7 +27,7 @@ func TestStressTestSuite(t *testing.T) {
 
 // SetupTest sets up the test suite
 func (suite *StressTestSuite) SetupTest() {
-	suite.EVMKeeperIntegrationTestSuite.SetupTest()
+	suite.EVMKeeperIntegrationBaseSuite.SetupTest()
 }
 
 // TestStress_MaxRecipients tests transfers with maximum number of recipients

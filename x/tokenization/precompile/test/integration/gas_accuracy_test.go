@@ -17,7 +17,7 @@ import (
 
 // GasAccuracyTestSuite is a test suite for gas accuracy testing
 type GasAccuracyTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestGasAccuracyTestSuite(t *testing.T) {
@@ -26,7 +26,7 @@ func TestGasAccuracyTestSuite(t *testing.T) {
 
 // SetupTest sets up the test suite
 func (suite *GasAccuracyTestSuite) SetupTest() {
-	suite.EVMKeeperIntegrationTestSuite.SetupTest()
+	suite.EVMKeeperIntegrationBaseSuite.SetupTest()
 }
 
 // TestGasAccuracy_TransferTokens_EstimateVsActual tests gas estimation vs actual usage

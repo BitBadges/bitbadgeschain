@@ -34,8 +34,7 @@ func deployLargeStopContract(t *testing.T, app *bitbadgesapp.App, ctx sdk.Contex
 }
 
 func TestExecuteEVMQuery_IsolatedGasLimitReturnsErrorAndBillsParent(t *testing.T) {
-	app := bitbadgesapp.Setup(false)
-	ctx := app.BaseApp.NewContext(false)
+	app, ctx := newSharedBaseTestEnv()
 
 	contractAddr := common.HexToAddress("0x000000000000000000000000000000000000beef")
 	// 24 KiB contract: reading bytecode consumes >73,000 Cosmos KV gas, exceeding the 50,000 query limit.
@@ -65,8 +64,7 @@ func TestExecuteEVMQuery_IsolatedGasLimitReturnsErrorAndBillsParent(t *testing.T
 }
 
 func TestExecuteEVMQuery_IsolatedGasLimitAllowsApprovalFallback(t *testing.T) {
-	app := bitbadgesapp.Setup(false)
-	ctx := app.BaseApp.NewContext(false)
+	app, ctx := newSharedBaseTestEnv()
 
 	contractAddr := common.HexToAddress("0x000000000000000000000000000000000000cafe")
 	deployLargeStopContract(t, app, ctx, contractAddr, 24*1024)

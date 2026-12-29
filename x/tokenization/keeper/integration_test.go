@@ -12,6 +12,7 @@ import (
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
 	"github.com/cosmos/cosmos-sdk/baseapp"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	bitbadgesapp "github.com/bitbadges/bitbadgeschain/app"
@@ -28,13 +29,27 @@ const (
 	signer = "bb15cftznlenkhfl0ykzwl525mczzrvt7y87thrwx"
 )
 
-type TestSuite struct {
+// BaseTestSuite holds shared keeper test state and setup/teardown hooks without defining
+// any Test* methods, so child suites can embed it without re-running TestSuite's methods.
+type BaseTestSuite struct {
 	suite.Suite
 
 	app         *bitbadgesapp.App
 	ctx         sdk.Context
 	queryClient types.QueryClient
 	msgServer   types.MsgServer
+}
+
+type testSuiteProvider interface {
+	baseSuite() *BaseTestSuite
+}
+
+func (suite *BaseTestSuite) baseSuite() *BaseTestSuite {
+	return suite
+}
+
+type TestSuite struct {
+	BaseTestSuite
 }
 
 var (
@@ -76,27 +91,33 @@ func initSharedBase() {
 	})
 }
 
-func (suite *TestSuite) SetupSuite() {
+// newSharedBaseTestEnv returns the shared test app with a fresh isolated CacheContext
+// and clean TokenizationKeeper state for standalone tests that do not commit blocks.
+func newSharedBaseTestEnv() (*bitbadgesapp.App, sdk.Context) {
+	initSharedBase()
+	*sharedBaseApp.TokenizationKeeper = keeper.CloneKeeperForTest(&sharedBaseKeeper)
+	ctx, _ := sharedBaseCtx.CacheContext()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithBlockGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithBlockTime(time.Now()).
+		WithEventManager(sdk.NewEventManager())
+	return sharedBaseApp, ctx
+}
+
+func (suite *BaseTestSuite) SetupSuite() {
 	initSharedBase()
 }
 
 // SetupTest forks an isolated CacheContext off the shared base app state.
-func (suite *TestSuite) SetupTest() {
-	initSharedBase()
+func (suite *BaseTestSuite) SetupTest() {
+	app, ctx := newSharedBaseTestEnv()
 
-	// Restore clean TokenizationKeeper state so tests mutating keeper pointers or
-	// custom checkers/verifiers cannot affect subsequent tests.
-	*sharedBaseApp.TokenizationKeeper = keeper.CloneKeeperForTest(&sharedBaseKeeper)
-
-	ctx, _ := sharedBaseCtx.CacheContext()
-	ctx = ctx.WithBlockTime(time.Now()).WithEventManager(sdk.NewEventManager())
-
-	queryHelper := baseapp.NewQueryServerTestHelper(ctx, sharedBaseApp.AppCodec().InterfaceRegistry())
+	queryHelper := baseapp.NewQueryServerTestHelper(ctx, app.AppCodec().InterfaceRegistry())
 	queryClient := types.NewQueryClient(queryHelper)
 
-	suite.app = sharedBaseApp
+	suite.app = app
 	suite.ctx = ctx
-	suite.msgServer = keeper.NewMsgServerImpl(sharedBaseApp.TokenizationKeeper)
+	suite.msgServer = keeper.NewMsgServerImpl(app.TokenizationKeeper)
 	suite.queryClient = queryClient
 }
 

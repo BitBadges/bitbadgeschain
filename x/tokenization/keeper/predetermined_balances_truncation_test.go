@@ -27,8 +27,8 @@ func fundAccountCoins(t *testing.T, app *bitbadgesapp.App, ctx sdk.Context, addr
 
 func TestPredeterminedBalances_TruncatedApprovalAmountsSkipsCleanly(t *testing.T) {
 	t.Run("fallback_handles_full_transfer_without_coin_transfer", func(t *testing.T) {
-		app := bitbadgesapp.Setup(false)
-		ctx := app.BaseApp.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+		app, baseCtx := newSharedBaseTestEnv()
+		ctx := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		msgServer := keeper.NewMsgServerImpl(app.TokenizationKeeper)
 
 		fundAccountCoins(t, app, ctx, bob, 1_000)
@@ -147,8 +147,8 @@ func TestPredeterminedBalances_TruncatedApprovalAmountsSkipsCleanly(t *testing.T
 	})
 
 	t.Run("no_fallback_fails_cleanly_without_partial_state", func(t *testing.T) {
-		app := bitbadgesapp.Setup(false)
-		ctx := app.BaseApp.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+		app, baseCtx := newSharedBaseTestEnv()
+		ctx := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		msgServer := keeper.NewMsgServerImpl(app.TokenizationKeeper)
 
 		fundAccountCoins(t, app, ctx, bob, 1_000)
@@ -246,8 +246,8 @@ func TestPredeterminedBalances_TruncatedApprovalAmountsSkipsCleanly(t *testing.T
 	})
 
 	t.Run("scaled_predetermined_truncated_by_approval_amounts_rolls_back", func(t *testing.T) {
-		app := bitbadgesapp.Setup(false)
-		ctx := app.BaseApp.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+		app, baseCtx := newSharedBaseTestEnv()
+		ctx := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		msgServer := keeper.NewMsgServerImpl(app.TokenizationKeeper)
 
 		fundAccountCoins(t, app, ctx, bob, 1_000)

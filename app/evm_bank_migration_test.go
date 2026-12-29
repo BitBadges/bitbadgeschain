@@ -15,8 +15,7 @@ import (
 // account has on chain today — created with an empty permission list — and
 // checks the migration lets precisebank grow its reserve.
 func TestMigrateV35PreciseBankModulePermissions(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 
 	existing := app.AccountKeeper.GetModuleAccount(ctx, precisebanktypes.ModuleName)
 	require.NotNil(t, existing)
@@ -50,8 +49,7 @@ func TestMigrateV35PreciseBankModulePermissions(t *testing.T) {
 }
 
 func TestMigrateV35EVMModulePermissions(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	existing := app.AccountKeeper.GetModuleAccount(ctx, "evm")
 	base := authtypes.NewBaseAccount(existing.GetAddress(), nil, existing.GetAccountNumber(), 7)
 	app.AccountKeeper.SetModuleAccount(ctx, authtypes.NewModuleAccount(base, "evm"))
@@ -64,8 +62,7 @@ func TestMigrateV35EVMModulePermissions(t *testing.T) {
 }
 
 func TestMigrateV35PreciseBankConvertsPreExistingBaseAccount(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 
 	for i, moduleName := range []string{precisebanktypes.ModuleName, "evm"} {
 		addr := app.AccountKeeper.GetModuleAddress(moduleName)

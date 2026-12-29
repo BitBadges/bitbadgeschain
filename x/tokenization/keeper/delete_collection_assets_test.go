@@ -31,9 +31,9 @@ func (suite *PoolIntegrationTestSuite) TestDeleteCollectionRefusesAliasSupply() 
 	coins := sdk.NewCoins(sdk.NewInt64Coin(denom, 1))
 	suite.Require().NoError(suite.app.BankKeeper.MintCoins(suite.ctx, "tokenization", coins))
 	msg := &types.MsgDeleteCollection{Creator: bob, CollectionId: collection.CollectionId}
-	suite.Require().ErrorContains(DeleteCollection(&suite.TestSuite, suite.ctx, msg), "alias")
+	suite.Require().ErrorContains(DeleteCollection(&suite.BaseTestSuite, suite.ctx, msg), "alias")
 	suite.Require().NoError(suite.app.BankKeeper.BurnCoins(suite.ctx, "tokenization", coins))
-	suite.Require().NoError(DeleteCollection(&suite.TestSuite, suite.ctx, msg))
+	suite.Require().NoError(DeleteCollection(&suite.BaseTestSuite, suite.ctx, msg))
 }
 
 func (suite *PoolIntegrationTestSuite) TestDeleteCollectionRefusesRegisteredAliasPoolWithNoBankSupply() {
@@ -46,7 +46,7 @@ func (suite *PoolIntegrationTestSuite) TestDeleteCollectionRefusesRegisteredAlia
 	suite.Require().NoError(err)
 	suite.Require().NoError(suite.app.GammKeeper.OverwritePoolV15MigrationUnsafe(suite.ctx, &pool))
 	suite.Require().True(suite.app.BankKeeper.GetSupply(suite.ctx, denom).IsZero())
-	suite.Require().ErrorContains(DeleteCollection(&suite.TestSuite, suite.ctx, &types.MsgDeleteCollection{Creator: bob, CollectionId: collection.CollectionId}), "pool")
+	suite.Require().ErrorContains(DeleteCollection(&suite.BaseTestSuite, suite.ctx, &types.MsgDeleteCollection{Creator: bob, CollectionId: collection.CollectionId}), "pool")
 	_, found := suite.app.TokenizationKeeper.GetCollectionFromStore(suite.ctx, collection.CollectionId)
 	suite.Require().True(found)
 }
@@ -76,9 +76,9 @@ func (suite *PoolIntegrationTestSuite) TestDeleteCollectionRefusesDynamicWrapper
 
 			// Create collection 1 with dynamic wrapper path and collection 2 with the same template.
 			col1, _ := placeholderTestCollection(tc.templateDenom, true)
-			suite.Require().NoError(CreateCollections(&suite.TestSuite, wctx, col1))
+			suite.Require().NoError(CreateCollections(&suite.BaseTestSuite, wctx, col1))
 			col2, _ := placeholderTestCollection(tc.templateDenom, true)
-			suite.Require().NoError(CreateCollections(&suite.TestSuite, wctx, col2))
+			suite.Require().NoError(CreateCollections(&suite.BaseTestSuite, wctx, col2))
 
 			// Register a GAMM pool referencing collection 1's concrete dynamic wrapped denom.
 			concreteDenom := "badges:1:" + tc.concreteSuffix
@@ -93,7 +93,7 @@ func (suite *PoolIntegrationTestSuite) TestDeleteCollectionRefusesDynamicWrapper
 			suite.Require().NoError(suite.app.GammKeeper.OverwritePoolV15MigrationUnsafe(suite.ctx, &pool))
 
 			// Deleting collection 1 must fail because a pool exists for its dynamic wrapper prefix.
-			err = DeleteCollection(&suite.TestSuite, wctx, &types.MsgDeleteCollection{
+			err = DeleteCollection(&suite.BaseTestSuite, wctx, &types.MsgDeleteCollection{
 				Creator:      bob,
 				CollectionId: sdkmath.NewUint(1),
 			})
@@ -102,7 +102,7 @@ func (suite *PoolIntegrationTestSuite) TestDeleteCollectionRefusesDynamicWrapper
 			suite.Require().True(found, "collection 1 must not be deleted while dynamic wrapper pool exists")
 
 			// Deleting collection 2 must succeed because the pool belongs to collection 1, not collection 2.
-			suite.Require().NoError(DeleteCollection(&suite.TestSuite, wctx, &types.MsgDeleteCollection{
+			suite.Require().NoError(DeleteCollection(&suite.BaseTestSuite, wctx, &types.MsgDeleteCollection{
 				Creator:      bob,
 				CollectionId: sdkmath.NewUint(2),
 			}))

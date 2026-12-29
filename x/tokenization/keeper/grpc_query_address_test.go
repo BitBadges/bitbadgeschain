@@ -14,7 +14,7 @@ import (
 
 // BalanceQueryAddressTestSuite covers the address handling of the balance queries.
 type BalanceQueryAddressTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestBalanceQueryAddressTestSuite(t *testing.T) {
@@ -23,7 +23,7 @@ func TestBalanceQueryAddressTestSuite(t *testing.T) {
 
 func (suite *BalanceQueryAddressTestSuite) TestBalanceQueriesResolveHexAndRejectInvalidAddresses() {
 	wctx := sdk.WrapSDKContext(suite.ctx)
-	suite.Require().NoError(CreateCollections(&suite.TestSuite, wctx, GetTransferableCollectionToCreateAllMintedToCreator(bob)))
+	suite.Require().NoError(CreateCollections(&suite.BaseTestSuite, wctx, GetTransferableCollectionToCreateAllMintedToCreator(bob)))
 
 	bobHex := common.BytesToAddress(sdk.MustAccAddressFromBech32(bob).Bytes()).Hex()
 

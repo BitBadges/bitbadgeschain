@@ -15,7 +15,7 @@ import (
 
 // ReentrancyTestSuite is a test suite for reentrancy protection testing
 type ReentrancyTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestReentrancyTestSuite(t *testing.T) {
@@ -24,7 +24,7 @@ func TestReentrancyTestSuite(t *testing.T) {
 
 // SetupTest sets up the test suite
 func (suite *ReentrancyTestSuite) SetupTest() {
-	suite.EVMKeeperIntegrationTestSuite.SetupTest()
+	suite.EVMKeeperIntegrationBaseSuite.SetupTest()
 }
 
 // TestReentrancy_TransferReentrancy tests that transfer operations are protected against reentrancy
