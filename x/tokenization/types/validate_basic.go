@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
 	sdkerrors "cosmossdk.io/errors"
@@ -120,8 +122,11 @@ func ValidateApprovalId(approvalId string) error {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "approval id cannot be empty")
 	}
 
-	if !reApprovalId.MatchString(approvalId) {
-		return sdkerrors.Wrapf(ErrInvalidRequest, "approval id contains invalid characters (only alphanumeric, hyphens, and underscores allowed): %s", approvalId)
+	for i := 0; i < len(approvalId); i++ {
+		c := approvalId[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "approval id contains invalid characters (only alphanumeric, hyphens, and underscores allowed): %s", approvalId)
+		}
 	}
 
 	return nil
@@ -147,24 +152,101 @@ func ValidateAddress(address string, alowMint bool) error {
 }
 
 func DoRangesOverlap(ids []*UintRange) bool {
+	n := len(ids)
+	if n <= 1 {
+		return false
+	}
+
+	// Zero-allocation O(n) fast path when ranges are valid, strictly sorted, and disjoint.
+	strictlyDisjoint := !ids[0].Start.GT(ids[0].End)
+	if strictlyDisjoint {
+		for i := 1; i < n; i++ {
+			if ids[i].Start.GT(ids[i].End) || !ids[i-1].End.LT(ids[i].Start) {
+				strictlyDisjoint = false
+				break
+			}
+		}
+		if strictlyDisjoint {
+			return false
+		}
+	}
+
 	// Create a copy to avoid modifying the input slice
-	idsCopy := make([]*UintRange, len(ids))
+	idsCopy := make([]*UintRange, n)
 	copy(idsCopy, ids)
 
 	sortUintRanges(idsCopy)
-	n := len(idsCopy)
 
 	// Check if any overlap
 	for i := 1; i < n; i++ {
-		prevInsertedRange := idsCopy[i-1]
-		currRange := idsCopy[i]
-
-		if currRange.Start.LTE(prevInsertedRange.End) {
+		if idsCopy[i].Start.LTE(idsCopy[i-1].End) {
 			return true
 		}
 	}
 
 	return false
+}
+
+type indexedUintRange struct {
+	idx   int
+	start sdkmath.Uint
+	end   sdkmath.Uint
+}
+
+// findFirstOverlappingRangePair returns the exact lexicographically smallest (i, j) with i < j
+// whose ranges overlap in O(n log n) time, or (-1, -1) if no ranges overlap.
+// Precondition: every element in ranges is non-nil with non-nil Start <= End.
+func findFirstOverlappingRangePair(ranges []*UintRange) (int, int) {
+	n := len(ranges)
+	indexed := make([]indexedUintRange, n)
+	for i, r := range ranges {
+		indexed[i] = indexedUintRange{idx: i, start: r.Start, end: r.End}
+	}
+	slices.SortFunc(indexed, func(a, b indexedUintRange) int {
+		if a.start.LT(b.start) {
+			return -1
+		}
+		if a.start.GT(b.start) {
+			return 1
+		}
+		if a.idx < b.idx {
+			return -1
+		}
+		if a.idx > b.idx {
+			return 1
+		}
+		return 0
+	})
+
+	// An interval indexed[p] overlaps at least one other interval iff either:
+	//   (1) p > 0 && indexed[p].start <= max_{t < p} indexed[t].end, or
+	//   (2) p+1 < n && indexed[p+1].start <= indexed[p].end.
+	// The minimum original index among all overlapping intervals is therefore
+	// guaranteed to be the exact smallest i in the lexicographically first pair (i, j).
+	minI := math.MaxInt
+	maxEnd := indexed[0].end
+	for p := 0; p < n; p++ {
+		overlaps := (p > 0 && indexed[p].start.LTE(maxEnd)) ||
+			(p+1 < n && indexed[p+1].start.LTE(indexed[p].end))
+		if overlaps && indexed[p].idx < minI {
+			minI = indexed[p].idx
+		}
+		if indexed[p].end.GT(maxEnd) {
+			maxEnd = indexed[p].end
+		}
+	}
+	if minI == math.MaxInt {
+		return -1, -1
+	}
+
+	ri := ranges[minI]
+	for j := minI + 1; j < n; j++ {
+		rj := ranges[j]
+		if ri.Start.LTE(rj.End) && rj.Start.LTE(ri.End) {
+			return minI, j
+		}
+	}
+	return -1, -1
 }
 
 // Validates ranges are valid. If end.IsZero(), we assume end == start.
@@ -173,8 +255,11 @@ func ValidateRangesAreValid(tokenUintRanges []*UintRange, allowAllUints bool, er
 		if errorOnEmpty {
 			return sdkerrors.Wrapf(ErrInvalidUintRangeSpecified, "ID ranges cannot be empty (length == 0)")
 		}
+		return nil
 	}
 
+	strictlyDisjoint := true
+	var prevEnd sdkmath.Uint
 	for i, tokenUintRange := range tokenUintRanges {
 		if tokenUintRange == nil {
 			return sdkerrors.Wrapf(ErrRangesIsNil, "range at index %d is nil", i)
@@ -193,30 +278,26 @@ func ValidateRangesAreValid(tokenUintRanges []*UintRange, allowAllUints bool, er
 				return sdkerrors.Wrapf(ErrUintUnititialized, "ID range at index %d has zero start and/or end", i)
 			}
 
-			if tokenUintRange.Start.GT(sdkmath.NewUint(MaxUint64Value)) || tokenUintRange.End.GT(sdkmath.NewUint(MaxUint64Value)) {
-				maxValue := sdkmath.NewUint(MaxUint64Value)
-				if tokenUintRange.Start.GT(maxValue) {
-					return sdkerrors.Wrapf(ErrUintGreaterThanMax, "range at index %d has start %s greater than max %s", i, tokenUintRange.Start.String(), maxValue.String())
-				}
-				return sdkerrors.Wrapf(ErrUintGreaterThanMax, "range at index %d has end %s greater than max %s", i, tokenUintRange.End.String(), maxValue.String())
+			if !tokenUintRange.Start.BigIntMut().IsUint64() {
+				return sdkerrors.Wrapf(ErrUintGreaterThanMax, "range at index %d has start %s greater than max %s", i, tokenUintRange.Start.String(), maxUint64DefaultVal.String())
+			}
+			if !tokenUintRange.End.BigIntMut().IsUint64() {
+				return sdkerrors.Wrapf(ErrUintGreaterThanMax, "range at index %d has end %s greater than max %s", i, tokenUintRange.End.String(), maxUint64DefaultVal.String())
 			}
 		}
+
+		if i > 0 && strictlyDisjoint && !prevEnd.LT(tokenUintRange.Start) {
+			strictlyDisjoint = false
+		}
+		prevEnd = tokenUintRange.End
 	}
 
-	overlap := DoRangesOverlap(tokenUintRanges)
-	if overlap {
-		// Find and report which ranges overlap
-		for i := 0; i < len(tokenUintRanges); i++ {
-			for j := i + 1; j < len(tokenUintRanges); j++ {
-				if tokenUintRanges[i] != nil && tokenUintRanges[j] != nil {
-					if tokenUintRanges[i].Start.LTE(tokenUintRanges[j].End) && tokenUintRanges[j].Start.LTE(tokenUintRanges[i].End) {
-						return sdkerrors.Wrapf(ErrRangesOverlap, "ranges at indices %d [%s-%s] and %d [%s-%s] overlap", i, tokenUintRanges[i].Start.String(), tokenUintRanges[i].End.String(), j, tokenUintRanges[j].Start.String(), tokenUintRanges[j].End.String())
-					}
-				}
-			}
-		}
-		// Fallback if we couldn't identify specific overlapping ranges (shouldn't happen, but safety check)
-		return sdkerrors.Wrapf(ErrRangesOverlap, "ranges overlap but could not identify specific overlapping pair")
+	if strictlyDisjoint {
+		return nil
+	}
+
+	if i, j := findFirstOverlappingRangePair(tokenUintRanges); i >= 0 {
+		return sdkerrors.Wrapf(ErrRangesOverlap, "ranges at indices %d [%s-%s] and %d [%s-%s] overlap", i, tokenUintRanges[i].Start.String(), tokenUintRanges[i].End.String(), j, tokenUintRanges[j].Start.String(), tokenUintRanges[j].End.String())
 	}
 
 	return nil
@@ -608,6 +689,18 @@ func EnforceMustPrioritizeForOutgoing(ac *OutgoingApprovalCriteria) {
 	ac.MustPrioritize = casted.MustPrioritize
 }
 
+func isReservedApprovalId(id string) bool {
+	switch id {
+	case "None", "All", "AllWithMint", "Mint", "Total", "Manager",
+		"default-outgoing", "default-incoming", "self-initiated-outgoing",
+		"self-initiated-incoming", "all-incoming", "all-incoming-transfers",
+		"one-time-outgoing":
+		return true
+	default:
+		return false
+	}
+}
+
 func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*CollectionApproval, canChangeValues bool) error {
 	for i, collectionApproval := range collectionApprovals {
 		if collectionApproval == nil {
@@ -615,33 +708,49 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 		}
 	}
 
-	for i := 0; i < len(collectionApprovals); i++ {
-		if collectionApprovals[i].ApprovalId == "" {
+	n := len(collectionApprovals)
+	var nextSameIdx []int
+	if n > 8 {
+		// Precompute the exact smallest index j > i sharing ApprovalId in O(n)
+		// so the validation loop below preserves 100% identical error priority and (i, j) reporting.
+		nextSameIdx = make([]int, n)
+		earliestAfter := make(map[string]int, n)
+		for k := n - 1; k >= 0; k-- {
+			id := collectionApprovals[k].ApprovalId
+			if j, exists := earliestAfter[id]; exists {
+				nextSameIdx[k] = j
+			}
+			earliestAfter[id] = k
+		}
+	}
+
+	for i := 0; i < n; i++ {
+		approvalId := collectionApprovals[i].ApprovalId
+		if approvalId == "" {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "approval id is uninitialized at index %d", i)
 		}
 
-		if err := ValidateApprovalId(collectionApprovals[i].ApprovalId); err != nil {
+		if err := ValidateApprovalId(approvalId); err != nil {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "invalid approval id at index %d: %s", i, err.Error())
 		}
 
-		reservedApprovalIds := []string{
-			"None", "All", "AllWithMint", "Mint", "Total", "Manager",
-			"default-outgoing", "default-incoming", "self-initiated-outgoing", "self-initiated-incoming", "all-incoming", "all-incoming-transfers", "one-time-outgoing",
+		if isReservedApprovalId(approvalId) {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "approval id can not be %s at index %d", approvalId, i)
 		}
 
-		for _, reservedApprovalId := range reservedApprovalIds {
-			if collectionApprovals[i].ApprovalId == reservedApprovalId {
-				return sdkerrors.Wrapf(ErrInvalidRequest, "approval id can not be %s at index %d", reservedApprovalId, i)
+		if strings.HasPrefix(approvalId, "AllWithout") {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "approval id can not start with AllWithout at index %d: %s", i, approvalId)
+		}
+
+		if nextSameIdx != nil {
+			if j := nextSameIdx[i]; j > 0 {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate approval ids at indices %d and %d: %s", i, j, approvalId)
 			}
-		}
-
-		if strings.HasPrefix(collectionApprovals[i].ApprovalId, "AllWithout") {
-			return sdkerrors.Wrapf(ErrInvalidRequest, "approval id can not start with AllWithout at index %d: %s", i, collectionApprovals[i].ApprovalId)
-		}
-
-		for j := i + 1; j < len(collectionApprovals); j++ {
-			if collectionApprovals[i].ApprovalId == collectionApprovals[j].ApprovalId {
-				return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate approval ids at indices %d and %d: %s", i, j, collectionApprovals[i].ApprovalId)
+		} else {
+			for j := i + 1; j < n; j++ {
+				if approvalId == collectionApprovals[j].ApprovalId {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate approval ids at indices %d and %d: %s", i, j, approvalId)
+				}
 			}
 		}
 	}
@@ -1467,34 +1576,216 @@ func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool)
 	return nil
 }
 
+type rangeAVLNode struct {
+	start  sdkmath.Uint
+	end    sdkmath.Uint
+	left   *rangeAVLNode
+	right  *rangeAVLNode
+	height int
+}
+
+func rangeAVLHeight(n *rangeAVLNode) int {
+	if n == nil {
+		return 0
+	}
+	return n.height
+}
+
+func rangeAVLUpdateHeight(n *rangeAVLNode) {
+	lh := rangeAVLHeight(n.left)
+	rh := rangeAVLHeight(n.right)
+	if lh > rh {
+		n.height = lh + 1
+	} else {
+		n.height = rh + 1
+	}
+}
+
+func rangeAVLRotateRight(y *rangeAVLNode) *rangeAVLNode {
+	x := y.left
+	t2 := x.right
+	x.right = y
+	y.left = t2
+	rangeAVLUpdateHeight(y)
+	rangeAVLUpdateHeight(x)
+	return x
+}
+
+func rangeAVLRotateLeft(x *rangeAVLNode) *rangeAVLNode {
+	y := x.right
+	t2 := y.left
+	y.left = x
+	x.right = t2
+	rangeAVLUpdateHeight(x)
+	rangeAVLUpdateHeight(y)
+	return y
+}
+
+func rangeAVLInsert(n *rangeAVLNode, start, end sdkmath.Uint) *rangeAVLNode {
+	if n == nil {
+		return &rangeAVLNode{start: start, end: end, height: 1}
+	}
+	if start.LT(n.start) {
+		n.left = rangeAVLInsert(n.left, start, end)
+	} else {
+		n.right = rangeAVLInsert(n.right, start, end)
+	}
+	rangeAVLUpdateHeight(n)
+	balance := rangeAVLHeight(n.left) - rangeAVLHeight(n.right)
+	if balance > 1 {
+		if start.GT(n.left.start) {
+			n.left = rangeAVLRotateLeft(n.left)
+		}
+		return rangeAVLRotateRight(n)
+	}
+	if balance < -1 {
+		if start.LT(n.right.start) {
+			n.right = rangeAVLRotateRight(n.right)
+		}
+		return rangeAVLRotateLeft(n)
+	}
+	return n
+}
+
+func rangeAVLBuildFromSorted(spans []uintSpan) *rangeAVLNode {
+	if len(spans) == 0 {
+		return nil
+	}
+	mid := len(spans) / 2
+	node := &rangeAVLNode{
+		start: spans[mid].start,
+		end:   spans[mid].end,
+		left:  rangeAVLBuildFromSorted(spans[:mid]),
+		right: rangeAVLBuildFromSorted(spans[mid+1:]),
+	}
+	rangeAVLUpdateHeight(node)
+	return node
+}
+
+func rangeAVLOverlaps(n *rangeAVLNode, start, end sdkmath.Uint) bool {
+	for n != nil {
+		if end.LT(n.start) {
+			n = n.left
+		} else if start.GT(n.end) {
+			n = n.right
+		} else {
+			return true
+		}
+	}
+	return false
+}
+
+// disjointRangeTracker tracks previously seen disjoint valid UintRanges with an O(1)
+// fast path for ascending ranges and an O(log M) deterministic AVL tree fallback for
+// arbitrarily ordered ranges.
+type disjointRangeTracker struct {
+	sorted []uintSpan
+	hasMax bool
+	maxEnd sdkmath.Uint
+	root   *rangeAVLNode
+}
+
+func (t *disjointRangeTracker) overlapsAny(ranges []*UintRange) bool {
+	if len(ranges) == 0 || (!t.hasMax && t.root == nil) {
+		return false
+	}
+	if t.root == nil {
+		for _, r := range ranges {
+			if r.Start.GT(t.maxEnd) {
+				continue
+			}
+			idx := sort.Search(len(t.sorted), func(i int) bool {
+				return t.sorted[i].end.GTE(r.Start)
+			})
+			if idx < len(t.sorted) && t.sorted[idx].start.LTE(r.End) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, r := range ranges {
+		if rangeAVLOverlaps(t.root, r.Start, r.End) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *disjointRangeTracker) addAll(ranges []*UintRange) {
+	if len(ranges) == 0 {
+		return
+	}
+	if t.root == nil {
+		// Stay in zero-tree flat mode while ranges remain strictly ascending.
+		ascending := !t.hasMax || ranges[0].Start.GT(t.maxEnd)
+		if ascending {
+			for i := 1; i < len(ranges); i++ {
+				if !ranges[i].Start.GT(ranges[i-1].End) {
+					ascending = false
+					break
+				}
+			}
+		}
+		if ascending {
+			for _, r := range ranges {
+				t.sorted = append(t.sorted, uintSpan{start: r.Start, end: r.End})
+			}
+			t.maxEnd = ranges[len(ranges)-1].End
+			t.hasMax = true
+			return
+		}
+		// Promote accumulated sorted spans to a balanced AVL tree in O(M).
+		t.root = rangeAVLBuildFromSorted(t.sorted)
+		t.sorted = nil
+	}
+	for _, r := range ranges {
+		t.root = rangeAVLInsert(t.root, r.Start, r.End)
+	}
+}
+
 func ValidateTokenMetadata(tokenMetadata []*TokenMetadata, canChangeValues bool) error {
-	var err error
+	if len(tokenMetadata) == 0 {
+		return nil
+	}
 
-	handledTokenIds := []*UintRange{}
-	if len(tokenMetadata) > 0 {
-		for _, tokenMetadata := range tokenMetadata {
-			if tokenMetadata == nil {
-				return sdkerrors.Wrapf(ErrInvalidRequest, "token metadata is nil")
-			}
-			// Validate well-formedness of the message entries
-			if err := ValidateURI(tokenMetadata.Uri); err != nil {
-				return err
-			}
+	var tracker disjointRangeTracker
+	for _, tm := range tokenMetadata {
+		if tm == nil {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "token metadata is nil")
+		}
+		// Validate well-formedness of the message entries
+		if err := ValidateURI(tm.Uri); err != nil {
+			return err
+		}
 
-			err = ValidateRangesAreValid(tokenMetadata.TokenIds, false, false)
-			if err != nil {
-				return sdkerrors.Wrapf(ErrInvalidRequest, "invalid IDIds")
-			}
+		if err := ValidateRangesAreValid(tm.TokenIds, false, false); err != nil {
+			return sdkerrors.Wrapf(ErrInvalidRequest, "invalid IDIds")
+		}
 
-			if err := AssertRangesDoNotOverlapAtAll(handledTokenIds, tokenMetadata.TokenIds); err != nil {
-				return sdkerrors.Wrapf(err, "token metadata has duplicate token ids")
-			}
+		if tracker.overlapsAny(tm.TokenIds) {
+			return sdkerrors.Wrapf(ErrRangesOverlap, "token metadata has duplicate token ids")
+		}
 
-			handledTokenIds = append(handledTokenIds, SortUintRangesAndMergeAdjacentAndIntersecting(tokenMetadata.TokenIds)...)
-
-			if canChangeValues {
-				tokenMetadata.TokenIds = SortUintRangesAndMergeAdjacentAndIntersecting(tokenMetadata.TokenIds)
+		if canChangeValues {
+			merged := SortUintRangesAndMergeAdjacentAndIntersecting(tm.TokenIds)
+			tm.TokenIds = merged
+			tracker.addAll(merged)
+		} else {
+			// Preserve exact legacy in-place sort side-effect on tm.TokenIds when unsorted.
+			if len(tm.TokenIds) > 1 {
+				sorted := true
+				for i := 1; i < len(tm.TokenIds); i++ {
+					prev, curr := tm.TokenIds[i-1], tm.TokenIds[i]
+					if curr.Start.LT(prev.Start) || (curr.Start.Equal(prev.Start) && curr.End.LT(prev.End)) {
+						sorted = false
+						break
+					}
+				}
+				if !sorted {
+					sortUintRanges(tm.TokenIds)
+				}
 			}
+			tracker.addAll(tm.TokenIds)
 		}
 	}
 

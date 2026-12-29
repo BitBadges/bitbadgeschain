@@ -1,6 +1,8 @@
 package types
 
 import (
+	"encoding/binary"
+	"math"
 	"math/big"
 	"math/bits"
 	"sort"
@@ -431,14 +433,26 @@ func SetBalances(newBalancesToSet []*Balance, balances []*Balance) ([]*Balance, 
 		return compareBalancesOrder(balances[i], balances[j]) < 0
 	})
 
-	// See if we can merge on a cross-balance level
-	newBalances := []*Balance{}
-	for i := 0; i < len(balances); i++ {
-		currBalance := balances[i]
+	// See if we can merge on a cross-balance level.
+	// Because balances is sorted ascending by Amount, newBalances[0].Amount is always
+	// the minimum Amount in balances. Any entry with currBalance.Amount > minAmount
+	// immediately breaks on newBalances[0] in the canonical loop and is appended as-is.
+	// Within the minAmount prefix, maintain deterministic key -> sorted-indices maps so
+	// cross-balance lookup is O(R) instead of O(n * R) while picking the exact smallest
+	// matching index in newBalances.
+	minAmount := balances[0].Amount
+	sameAmountEnd := 1
+	for sameAmountEnd < len(balances) && balances[sameAmountEnd].Amount.Equal(minAmount) {
+		sameAmountEnd++
+	}
 
-		merged := false
-		for _, existingBalance := range newBalances {
-			if currBalance.Amount.Equal(existingBalance.Amount) {
+	newBalances := make([]*Balance, 0, len(balances))
+	if sameAmountEnd <= 8 {
+		for i := 0; i < sameAmountEnd; i++ {
+			currBalance := balances[i]
+
+			merged := false
+			for _, existingBalance := range newBalances {
 				if compareSlices(currBalance.TokenIds, existingBalance.TokenIds) {
 					existingBalance.OwnershipTimes = mergeNormalizedUintRanges(existingBalance.OwnershipTimes, currBalance.OwnershipTimes)
 					merged = true
@@ -448,18 +462,336 @@ func SetBalances(newBalancesToSet []*Balance, balances []*Balance) ([]*Balance, 
 					merged = true
 					break
 				}
-			} else if currBalance.Amount.GT(existingBalance.Amount) {
-				// We can't merge if the current balance has a greater amount (arr is sorted by amount)
-				break
+			}
+
+			if !merged {
+				newBalances = append(newBalances, currBalance)
 			}
 		}
+	} else {
+		byTokenIds := newRangeIndex(sameAmountEnd)
+		byOwnershipTimes := newRangeIndex(sameAmountEnd)
+		tokRefs := make([]rangeKeyRef, 0, sameAmountEnd)
+		ownRefs := make([]rangeKeyRef, 0, sameAmountEnd)
+		tokBuf := make([]byte, 0, 64)
+		ownBuf := make([]byte, 0, 64)
 
-		if !merged {
-			newBalances = append(newBalances, currBalance)
+		for i := 0; i < sameAmountEnd; i++ {
+			currBalance := balances[i]
+
+			tokSingle, tokIsSingle := trySingleUint64RangeKey(currBalance.TokenIds)
+			var idxT int
+			if tokIsSingle {
+				idxT = byTokenIds.minSingle(tokSingle)
+			} else {
+				tokBuf = encodeUintRangesKey(tokBuf[:0], currBalance.TokenIds)
+				idxT = byTokenIds.minEncoded(tokBuf)
+			}
+
+			ownSingle, ownIsSingle := trySingleUint64RangeKey(currBalance.OwnershipTimes)
+			var idxO int
+			if ownIsSingle {
+				idxO = byOwnershipTimes.minSingle(ownSingle)
+			} else {
+				ownBuf = encodeUintRangesKey(ownBuf[:0], currBalance.OwnershipTimes)
+				idxO = byOwnershipTimes.minEncoded(ownBuf)
+			}
+
+			if idxT == math.MaxInt && idxO == math.MaxInt {
+				newIdx := len(newBalances)
+				newBalances = append(newBalances, currBalance)
+
+				var tRef rangeKeyRef
+				if tokIsSingle {
+					tRef = rangeKeyRef{isSingle: true, single: tokSingle}
+					byTokenIds.addSingle(tokSingle, newIdx)
+				} else {
+					tk := string(tokBuf)
+					tRef = rangeKeyRef{encoded: tk}
+					byTokenIds.addEncoded(tk, newIdx)
+				}
+				tokRefs = append(tokRefs, tRef)
+
+				var oRef rangeKeyRef
+				if ownIsSingle {
+					oRef = rangeKeyRef{isSingle: true, single: ownSingle}
+					byOwnershipTimes.addSingle(ownSingle, newIdx)
+				} else {
+					ok := string(ownBuf)
+					oRef = rangeKeyRef{encoded: ok}
+					byOwnershipTimes.addEncoded(ok, newIdx)
+				}
+				ownRefs = append(ownRefs, oRef)
+			} else if idxT <= idxO {
+				existingBalance := newBalances[idxT]
+				existingBalance.OwnershipTimes = mergeNormalizedUintRanges(existingBalance.OwnershipTimes, currBalance.OwnershipTimes)
+				oldRef := ownRefs[idxT]
+				if newSingle, ok := trySingleUint64RangeKey(existingBalance.OwnershipTimes); ok {
+					if !oldRef.isSingle || oldRef.single != newSingle {
+						byOwnershipTimes.removeRef(oldRef, idxT)
+						newRef := rangeKeyRef{isSingle: true, single: newSingle}
+						ownRefs[idxT] = newRef
+						byOwnershipTimes.addSingle(newSingle, idxT)
+					}
+				} else {
+					ownBuf = encodeUintRangesKey(ownBuf[:0], existingBalance.OwnershipTimes)
+					if oldRef.isSingle || string(ownBuf) != oldRef.encoded {
+						byOwnershipTimes.removeRef(oldRef, idxT)
+						newKey := string(ownBuf)
+						ownRefs[idxT] = rangeKeyRef{encoded: newKey}
+						byOwnershipTimes.addEncoded(newKey, idxT)
+					}
+				}
+			} else {
+				existingBalance := newBalances[idxO]
+				existingBalance.TokenIds = mergeNormalizedUintRanges(existingBalance.TokenIds, currBalance.TokenIds)
+				oldRef := tokRefs[idxO]
+				if newSingle, ok := trySingleUint64RangeKey(existingBalance.TokenIds); ok {
+					if !oldRef.isSingle || oldRef.single != newSingle {
+						byTokenIds.removeRef(oldRef, idxO)
+						newRef := rangeKeyRef{isSingle: true, single: newSingle}
+						tokRefs[idxO] = newRef
+						byTokenIds.addSingle(newSingle, idxO)
+					}
+				} else {
+					tokBuf = encodeUintRangesKey(tokBuf[:0], existingBalance.TokenIds)
+					if oldRef.isSingle || string(tokBuf) != oldRef.encoded {
+						byTokenIds.removeRef(oldRef, idxO)
+						newKey := string(tokBuf)
+						tokRefs[idxO] = rangeKeyRef{encoded: newKey}
+						byTokenIds.addEncoded(newKey, idxO)
+					}
+				}
+			}
 		}
 	}
 
+	if sameAmountEnd < len(balances) {
+		newBalances = append(newBalances, balances[sameAmountEnd:]...)
+	}
+
 	return newBalances, err
+}
+
+type singleRangeKey struct {
+	start uint64
+	end   uint64
+}
+
+type rangeKeyRef struct {
+	isSingle bool
+	single   singleRangeKey
+	encoded  string
+}
+
+func trySingleUint64RangeKey(ranges []*UintRange) (singleRangeKey, bool) {
+	if len(ranges) != 1 || ranges[0] == nil || ranges[0].Start.IsNil() || ranges[0].End.IsNil() {
+		return singleRangeKey{}, false
+	}
+	sBI := ranges[0].Start.BigIntMut()
+	eBI := ranges[0].End.BigIntMut()
+	if !sBI.IsUint64() || !eBI.IsUint64() {
+		return singleRangeKey{}, false
+	}
+	return singleRangeKey{start: sBI.Uint64(), end: eBI.Uint64()}, true
+}
+
+// rangeIndex maps canonical UintRange slice keys to their smallest index in newBalances,
+// avoiding string and bucket-slice allocations for the common single-range uint64 case.
+type rangeIndex struct {
+	singleMin      map[singleRangeKey]int
+	singleOverflow map[singleRangeKey][]int
+	strMin         map[string]int
+	strOverflow    map[string][]int
+}
+
+func newRangeIndex(hint int) rangeIndex {
+	return rangeIndex{
+		singleMin: make(map[singleRangeKey]int, hint),
+	}
+}
+
+func (ri *rangeIndex) minSingle(k singleRangeKey) int {
+	if idx, ok := ri.singleMin[k]; ok {
+		return idx
+	}
+	return math.MaxInt
+}
+
+func (ri *rangeIndex) minEncoded(buf []byte) int {
+	if ri.strMin == nil {
+		return math.MaxInt
+	}
+	if idx, ok := ri.strMin[string(buf)]; ok {
+		return idx
+	}
+	return math.MaxInt
+}
+
+func (ri *rangeIndex) addSingle(k singleRangeKey, idx int) {
+	cur, ok := ri.singleMin[k]
+	if !ok {
+		ri.singleMin[k] = idx
+		return
+	}
+	if ri.singleOverflow == nil {
+		ri.singleOverflow = make(map[singleRangeKey][]int)
+	}
+	if idx < cur {
+		ri.singleMin[k] = idx
+		ri.singleOverflow[k] = insertSortedIdx(ri.singleOverflow[k], cur)
+	} else {
+		ri.singleOverflow[k] = insertSortedIdx(ri.singleOverflow[k], idx)
+	}
+}
+
+func (ri *rangeIndex) addEncoded(k string, idx int) {
+	if ri.strMin == nil {
+		ri.strMin = make(map[string]int)
+	}
+	cur, ok := ri.strMin[k]
+	if !ok {
+		ri.strMin[k] = idx
+		return
+	}
+	if ri.strOverflow == nil {
+		ri.strOverflow = make(map[string][]int)
+	}
+	if idx < cur {
+		ri.strMin[k] = idx
+		ri.strOverflow[k] = insertSortedIdx(ri.strOverflow[k], cur)
+	} else {
+		ri.strOverflow[k] = insertSortedIdx(ri.strOverflow[k], idx)
+	}
+}
+
+func (ri *rangeIndex) removeRef(ref rangeKeyRef, idx int) {
+	if ref.isSingle {
+		cur, ok := ri.singleMin[ref.single]
+		if !ok {
+			return
+		}
+		if cur == idx {
+			ov := ri.singleOverflow[ref.single]
+			if len(ov) == 0 {
+				delete(ri.singleMin, ref.single)
+			} else {
+				ri.singleMin[ref.single] = ov[0]
+				if len(ov) == 1 {
+					delete(ri.singleOverflow, ref.single)
+				} else {
+					ri.singleOverflow[ref.single] = ov[1:]
+				}
+			}
+			return
+		}
+		if ri.singleOverflow != nil {
+			removeIdxFromSingleBucket(ri.singleOverflow, ref.single, idx)
+		}
+		return
+	}
+	if ri.strMin == nil {
+		return
+	}
+	cur, ok := ri.strMin[ref.encoded]
+	if !ok {
+		return
+	}
+	if cur == idx {
+		ov := ri.strOverflow[ref.encoded]
+		if len(ov) == 0 {
+			delete(ri.strMin, ref.encoded)
+		} else {
+			ri.strMin[ref.encoded] = ov[0]
+			if len(ov) == 1 {
+				delete(ri.strOverflow, ref.encoded)
+			} else {
+				ri.strOverflow[ref.encoded] = ov[1:]
+			}
+		}
+		return
+	}
+	if ri.strOverflow != nil {
+		removeIdxFromBucket(ri.strOverflow, ref.encoded, idx)
+	}
+}
+
+func insertSortedIdx(bucket []int, idx int) []int {
+	pos := len(bucket)
+	for pos > 0 && bucket[pos-1] > idx {
+		pos--
+	}
+	bucket = append(bucket, 0)
+	copy(bucket[pos+1:], bucket[pos:])
+	bucket[pos] = idx
+	return bucket
+}
+
+func removeIdxFromSingleBucket(index map[singleRangeKey][]int, key singleRangeKey, idx int) {
+	bucket := index[key]
+	for i, v := range bucket {
+		if v == idx {
+			copy(bucket[i:], bucket[i+1:])
+			bucket = bucket[:len(bucket)-1]
+			if len(bucket) == 0 {
+				delete(index, key)
+			} else {
+				index[key] = bucket
+			}
+			return
+		}
+	}
+}
+
+func removeIdxFromBucket(index map[string][]int, key string, idx int) {
+	bucket := index[key]
+	for i, v := range bucket {
+		if v == idx {
+			copy(bucket[i:], bucket[i+1:])
+			bucket = bucket[:len(bucket)-1]
+			if len(bucket) == 0 {
+				delete(index, key)
+			} else {
+				index[key] = bucket
+			}
+			return
+		}
+	}
+}
+
+// encodeUintRangesKey writes a canonical, collision-free binary representation of ranges
+// into buf, preserving nil-vs-empty slice distinction to match compareSlices exactly.
+func encodeUintRangesKey(buf []byte, ranges []*UintRange) []byte {
+	if ranges == nil {
+		return append(buf, 0)
+	}
+	buf = append(buf, 1)
+	buf = binary.LittleEndian.AppendUint64(buf, uint64(len(ranges)))
+	for _, r := range ranges {
+		if r == nil {
+			buf = append(buf, 0)
+			continue
+		}
+		buf = append(buf, 1)
+		buf = encodeUintKey(buf, r.Start)
+		buf = encodeUintKey(buf, r.End)
+	}
+	return buf
+}
+
+func encodeUintKey(buf []byte, u sdkmath.Uint) []byte {
+	if u.IsNil() {
+		return append(buf, 0)
+	}
+	bi := u.BigIntMut()
+	if bi.IsUint64() {
+		buf = append(buf, 1)
+		return binary.LittleEndian.AppendUint64(buf, bi.Uint64())
+	}
+	buf = append(buf, 2)
+	b := bi.Bytes()
+	buf = binary.LittleEndian.AppendUint16(buf, uint16(len(b)))
+	return append(buf, b...)
 }
 
 // mergeNormalizedUintRanges merges two already-normalized (sorted, non-overlapping,
