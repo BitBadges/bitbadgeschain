@@ -63,7 +63,8 @@ func (k Keeper) DeductAndGetUserApprovals(
 	if len(remainingBalances) == 0 {
 		return []*UserApprovalsToCheck{}, sdkerrors.Wrapf(types.ErrInvalidTransfers, "transfer balances cannot be empty")
 	}
-	approvals, err := FilterApprovalsWithPrioritizedHandling(_approvals, transfer, approvalLevel, approverAddress)
+	prioritizedByID := buildPrioritizedApprovalsMap(transfer.PrioritizedApprovals, approvalLevel, approverAddress)
+	approvals, err := filterApprovalsWithPrioritizedMap(_approvals, transfer, approvalLevel, approverAddress, prioritizedByID)
 	if err != nil {
 		return []*UserApprovalsToCheck{}, err
 	}
@@ -90,19 +91,18 @@ func (k Keeper) DeductAndGetUserApprovals(
 
 	potentialErrors := []string{}
 	errorsWithIdx := []ErrorWithIdx{}
+	var errorsWithIdxPos map[int]int
 
 	addToPotentialErrors := func(errorMsg string, idx int) {
-		exists := false
-		for i := range errorsWithIdx {
-			if errorsWithIdx[i].Idx == idx {
-				errorsWithIdx[i].ErrorMsgs = append(errorsWithIdx[i].ErrorMsgs, errorMsg)
-				exists = true
-				break
-			}
+		if pos, exists := errorsWithIdxPos[idx]; exists {
+			errorsWithIdx[pos].ErrorMsgs = append(errorsWithIdx[pos].ErrorMsgs, errorMsg)
+			return
 		}
-		if !exists {
-			errorsWithIdx = append(errorsWithIdx, ErrorWithIdx{ErrorMsgs: []string{errorMsg}, Idx: idx})
+		if errorsWithIdxPos == nil {
+			errorsWithIdxPos = make(map[int]int)
 		}
+		errorsWithIdxPos[idx] = len(errorsWithIdx)
+		errorsWithIdx = append(errorsWithIdx, ErrorWithIdx{ErrorMsgs: []string{errorMsg}, Idx: idx})
 	}
 
 	// Helper function to add potential errors for prioritized approvals
@@ -120,6 +120,12 @@ func (k Keeper) DeductAndGetUserApprovals(
 	// 1: If transfer meets all criteria, we deduct, get user approvals to check, and continue (if there are any remaining balances)
 	// 2. If transfer does not meet all criteria, we continue and do not mark anything as handled
 	// 3. At the end, if there are any unhandled transfers, we throw (not enough approvals = transfer disallowed)
+	var (
+		checkedSpecialPaths bool
+		isBackingTransfer   bool
+		isWrappingTransfer  bool
+	)
+
 	userApprovalsToCheck := []*UserApprovalsToCheck{}
 	for idx, approval := range approvals {
 		remainingBalances = types.FilterZeroBalances(remainingBalances)
@@ -132,13 +138,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 			approvalUserSettings = approval.ApprovalCriteria.UserApprovalSettings
 		}
 
-		isExplicitlyPrioritized := false
-		for _, prioritizedApproval := range transfer.PrioritizedApprovals {
-			if prioritizedApproval.ApprovalId == approval.ApprovalId && prioritizedApproval.ApprovalLevel == approvalLevel && prioritizedApproval.ApproverAddress == approverAddress {
-				isExplicitlyPrioritized = true
-				break
-			}
-		}
+		_, isExplicitlyPrioritized := prioritizedByID[approval.ApprovalId]
 
 		// Initial checks: Make sure (from, to, initiatedBy) match the approval's collection list IDs
 		doAddressesMatch := k.CheckIfAddressesMatchCollectionListIds(ctx, approval, fromAddress, toAddress, initiatedBy)
@@ -152,10 +152,12 @@ func (k Keeper) DeductAndGetUserApprovals(
 		// If approvalCriteria is nil, we assume allowBackedMinting and allowSpecialWrapping are false
 		// Note: Wrapping and backing are bidirectional operations, so we check both from and to addresses
 		if approvalLevel == "collection" {
-			// Check if either from or to address is a backing path address (bidirectional: backing/unbacking)
-			isBackingTransfer := k.IsBackingPathAddress(ctx, collection, fromAddress) || k.IsBackingPathAddress(ctx, collection, toAddress)
-			// Check if either from or to address is a wrapping path address (bidirectional: wrapping/unwrapping)
-			isWrappingTransfer := k.IsWrappingPathAddress(ctx, collection, fromAddress) || k.IsWrappingPathAddress(ctx, collection, toAddress)
+			if !checkedSpecialPaths {
+				// Pure in-memory checks over loop-invariant collection paths; compute at most once per call.
+				isBackingTransfer = k.IsBackingPathAddress(ctx, collection, fromAddress) || k.IsBackingPathAddress(ctx, collection, toAddress)
+				isWrappingTransfer = k.IsWrappingPathAddress(ctx, collection, fromAddress) || k.IsWrappingPathAddress(ctx, collection, toAddress)
+				checkedSpecialPaths = true
+			}
 
 			if isBackingTransfer {
 				// If approvalCriteria is nil, AllowBackedMinting defaults to false

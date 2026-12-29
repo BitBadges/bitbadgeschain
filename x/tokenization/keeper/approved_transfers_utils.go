@@ -118,34 +118,61 @@ func onlyCheckPrioritizedApprovals(transfer *types.Transfer, approvalLevel strin
 	return onlyCheckPrioritized
 }
 
+// buildPrioritizedApprovalsMap indexes transfer.PrioritizedApprovals entries matching
+// (approvalLevel, approverAddress) by ApprovalId, preserving exact first-match
+// precedence when duplicate ApprovalIds are present.
+func buildPrioritizedApprovalsMap(
+	prioritizedApprovals []*types.ApprovalIdentifierDetails,
+	approvalLevel string,
+	approverAddress string,
+) map[string]*types.ApprovalIdentifierDetails {
+	if len(prioritizedApprovals) == 0 {
+		return nil
+	}
+	var m map[string]*types.ApprovalIdentifierDetails
+	for _, pa := range prioritizedApprovals {
+		if pa == nil {
+			continue
+		}
+		if pa.ApprovalLevel != approvalLevel || pa.ApproverAddress != approverAddress {
+			continue
+		}
+		if m == nil {
+			m = make(map[string]*types.ApprovalIdentifierDetails, len(prioritizedApprovals))
+		}
+		if _, exists := m[pa.ApprovalId]; !exists {
+			m[pa.ApprovalId] = pa
+		}
+	}
+	return m
+}
+
 func FilterApprovalsWithPrioritizedHandling(
 	_approvals []*types.CollectionApproval,
 	transfer *types.Transfer,
 	approvalLevel string,
 	approverAddress string,
 ) ([]*types.CollectionApproval, error) {
-	prioritizedApprovals := transfer.PrioritizedApprovals
+	prioritizedByID := buildPrioritizedApprovalsMap(transfer.PrioritizedApprovals, approvalLevel, approverAddress)
+	return filterApprovalsWithPrioritizedMap(_approvals, transfer, approvalLevel, approverAddress, prioritizedByID)
+}
+
+func filterApprovalsWithPrioritizedMap(
+	_approvals []*types.CollectionApproval,
+	transfer *types.Transfer,
+	approvalLevel string,
+	approverAddress string,
+	prioritizedByID map[string]*types.ApprovalIdentifierDetails,
+) ([]*types.CollectionApproval, error) {
 	onlyCheckPrioritized := onlyCheckPrioritizedApprovals(transfer, approvalLevel)
 
 	// Reorder approvals based on prioritized approvals
 	// We want to check prioritized approvals first
 	// If onlyCheckPrioritized is true, we only check prioritized approvals and ignore the rest
-	approvals := []*types.CollectionApproval{}
-	prioritizedTransfers := []*types.CollectionApproval{}
+	approvals := make([]*types.CollectionApproval, 0, len(_approvals))
+	prioritizedTransfers := make([]*types.CollectionApproval, 0, len(prioritizedByID))
 	for _, approval := range _approvals {
-		prioritized := false
-
-		for _, prioritizedApproval := range prioritizedApprovals {
-			if prioritizedApproval == nil {
-				continue
-			}
-			if approval.ApprovalId == prioritizedApproval.ApprovalId && prioritizedApproval.ApprovalLevel == approvalLevel && approverAddress == prioritizedApproval.ApproverAddress {
-				prioritized = true
-				break
-			}
-		}
-
-		if prioritized {
+		if _, prioritized := prioritizedByID[approval.ApprovalId]; prioritized {
 			prioritizedTransfers = append(prioritizedTransfers, approval)
 		} else {
 			approvals = append(approvals, approval)
@@ -159,26 +186,20 @@ func FilterApprovalsWithPrioritizedHandling(
 	}
 
 	// Filter approvals where approvalCriteria != nil and not in prioritizedApprovals
-	filteredApprovals := []*types.CollectionApproval{}
+	filteredApprovals := make([]*types.CollectionApproval, 0, len(approvals))
 	for _, approval := range approvals {
 		// Check if this approval is explicitly prioritized and version is correct
 		prioritizedAndVersionCorrect := false
-		for _, prioritizedApproval := range prioritizedApprovals {
-			if prioritizedApproval == nil {
-				continue
+		if prioritizedApproval, ok := prioritizedByID[approval.ApprovalId]; ok {
+			if prioritizedApproval.Version.IsNil() {
+				return nil, sdkerrors.Wrapf(types.ErrUintUnititialized, "version is uninitialized")
 			}
-			if approval.ApprovalId == prioritizedApproval.ApprovalId && prioritizedApproval.ApprovalLevel == approvalLevel && approverAddress == prioritizedApproval.ApproverAddress {
-				if prioritizedApproval.Version.IsNil() {
-					return nil, sdkerrors.Wrapf(types.ErrUintUnititialized, "version is uninitialized")
-				}
 
-				if !prioritizedApproval.Version.Equal(approval.Version) {
-					return nil, sdkerrors.Wrapf(types.ErrMismatchedVersions, "versions are mismatched for a prioritized approval %s %s %s", prioritizedApproval.ApprovalId, prioritizedApproval.ApproverAddress, prioritizedApproval.ApprovalLevel)
-				}
-
-				prioritizedAndVersionCorrect = true
-				break
+			if !prioritizedApproval.Version.Equal(approval.Version) {
+				return nil, sdkerrors.Wrapf(types.ErrMismatchedVersions, "versions are mismatched for a prioritized approval %s %s %s", prioritizedApproval.ApprovalId, prioritizedApproval.ApproverAddress, prioritizedApproval.ApprovalLevel)
 			}
+
+			prioritizedAndVersionCorrect = true
 		}
 
 		if types.CollectionApprovalIsAutoScannable(approval.ApprovalCriteria) {
