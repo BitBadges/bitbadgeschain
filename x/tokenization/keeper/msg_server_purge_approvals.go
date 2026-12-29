@@ -152,6 +152,9 @@ func (k msgServer) filterApprovalsToPurge(ctx sdk.Context, approvals interface{}
 	// Create a map for quick lookup with version
 	approvalsToPurgeMap := make(map[string]sdkmath.Uint)
 	for _, approval := range approvalsToPurge {
+		if approval == nil || approval.Version.IsNil() {
+			continue
+		}
 		key := fmt.Sprintf("%s:%s", approval.ApprovalId, targetAddress)
 		approvalsToPurgeMap[key] = approval.Version
 	}
@@ -163,7 +166,7 @@ func (k msgServer) filterApprovalsToPurge(ctx sdk.Context, approvals interface{}
 			key := fmt.Sprintf("%s:%s", approval.ApprovalId, targetAddress)
 			if expectedVersion, exists := approvalsToPurgeMap[key]; exists {
 				// Check if version matches
-				if approval.Version.Equal(expectedVersion) {
+				if !expectedVersion.IsNil() && !approval.Version.IsNil() && approval.Version.Equal(expectedVersion) {
 					if k.canPurgeUserApproval(ctx, approval, msg, targetAddress, currentTime) {
 						*numPurged = numPurged.Add(sdkmath.NewUint(1))
 						continue // skip adding to newApprovals
@@ -179,7 +182,7 @@ func (k msgServer) filterApprovalsToPurge(ctx sdk.Context, approvals interface{}
 			key := fmt.Sprintf("%s:%s", approval.ApprovalId, targetAddress)
 			if expectedVersion, exists := approvalsToPurgeMap[key]; exists {
 				// Check if version matches
-				if approval.Version.Equal(expectedVersion) {
+				if !expectedVersion.IsNil() && !approval.Version.IsNil() && approval.Version.Equal(expectedVersion) {
 					if k.canPurgeUserApproval(ctx, approval, msg, targetAddress, currentTime) {
 						*numPurged = numPurged.Add(sdkmath.NewUint(1))
 						continue // skip adding to newApprovals

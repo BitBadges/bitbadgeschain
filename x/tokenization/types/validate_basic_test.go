@@ -1,9 +1,11 @@
 package types
 
 import (
+	"encoding/json"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 )
 
@@ -651,4 +653,264 @@ func TestEnforceMustPrioritizeForOutgoing(t *testing.T) {
 
 	// nil - no panic
 	EnforceMustPrioritizeForOutgoing(nil)
+}
+
+func makeValidTestCollectionApproval() *CollectionApproval {
+	return &CollectionApproval{
+		ApprovalId:        "test-approval",
+		FromListId:        "Mint",
+		ToListId:          "AllWithoutMint",
+		InitiatedByListId: "All",
+		TransferTimes:     []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1000)}},
+		TokenIds:          []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}},
+		OwnershipTimes:    []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1000)}},
+		ApprovalCriteria:  &ApprovalCriteria{},
+	}
+}
+
+func TestValidateCollectionApprovals_CoinTransfersAmountAndDenom(t *testing.T) {
+	ctx := sdk.Context{}
+
+	t.Run("rejects_negative_coin_amount", func(t *testing.T) {
+		a := makeValidTestCollectionApproval()
+		a.ApprovalCriteria.CoinTransfers = []*CoinTransfer{{
+			To:    "Mint",
+			Coins: []*sdk.Coin{{Denom: "ubadge", Amount: sdkmath.NewInt(-10)}},
+		}}
+		err := ValidateCollectionApprovals(ctx, []*CollectionApproval{a}, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be positive")
+	})
+
+	t.Run("rejects_zero_coin_amount", func(t *testing.T) {
+		a := makeValidTestCollectionApproval()
+		a.ApprovalCriteria.CoinTransfers = []*CoinTransfer{{
+			To:    "Mint",
+			Coins: []*sdk.Coin{{Denom: "ubadge", Amount: sdkmath.ZeroInt()}},
+		}}
+		err := ValidateCollectionApprovals(ctx, []*CollectionApproval{a}, false)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be positive")
+	})
+
+	t.Run("rejects_invalid_denoms", func(t *testing.T) {
+		for _, badDenom := range []string{"x", "bad denom", "1invalid"} {
+			a := makeValidTestCollectionApproval()
+			a.ApprovalCriteria.CoinTransfers = []*CoinTransfer{{
+				To:    "Mint",
+				Coins: []*sdk.Coin{{Denom: badDenom, Amount: sdkmath.NewInt(5)}},
+			}}
+			err := ValidateCollectionApprovals(ctx, []*CollectionApproval{a}, false)
+			require.Error(t, err, "denom %q should be rejected", badDenom)
+			require.Contains(t, err.Error(), "invalid coin denom")
+		}
+	})
+
+	t.Run("accepts_valid_positive_coin_and_denom", func(t *testing.T) {
+		for _, goodDenom := range []string{"ubadge", "badgeslp:1:foo"} {
+			a := makeValidTestCollectionApproval()
+			a.ApprovalCriteria.CoinTransfers = []*CoinTransfer{{
+				To:    "Mint",
+				Coins: []*sdk.Coin{{Denom: goodDenom, Amount: sdkmath.NewInt(5)}},
+			}}
+			err := ValidateCollectionApprovals(ctx, []*CollectionApproval{a}, false)
+			require.NoError(t, err, "denom %q should be accepted", goodDenom)
+		}
+	})
+}
+
+func TestMsgPurgeApprovals_RejectsNilVersion(t *testing.T) {
+	addr := sdk.AccAddress(make([]byte, 20)).String()
+	msg := &MsgPurgeApprovals{
+		Creator:      addr,
+		CollectionId: sdkmath.NewUint(1),
+		PurgeExpired: true,
+		ApprovalsToPurge: []*ApprovalIdentifierDetails{
+			{
+				ApprovalId:      "app-1",
+				ApprovalLevel:   "incoming",
+				ApproverAddress: addr,
+				// Version intentionally nil (zero-value sdkmath.Uint)
+			},
+		},
+	}
+	err := msg.ValidateBasic()
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrUintUnititialized)
+
+	// Setting a concrete version passes ValidateBasic.
+	msg.ApprovalsToPurge[0].Version = sdkmath.NewUint(0)
+	require.NoError(t, msg.ValidateBasic())
+}
+
+func TestValidateCollectionApprovals_RecurringOwnershipTimesConsistency(t *testing.T) {
+	ctx := sdk.Context{}
+
+	makeApprovalWithInc := func(inc *IncrementedBalances) *CollectionApproval {
+		a := makeValidTestCollectionApproval()
+		a.ApprovalCriteria.PredeterminedBalances = &PredeterminedBalances{
+			OrderCalculationMethod: &PredeterminedOrderCalculationMethod{UseOverallNumTransfers: true},
+			IncrementedBalances:    inc,
+		}
+		return a
+	}
+
+	baseStartBalances := []*Balance{{
+		Amount:         sdkmath.NewUint(1),
+		TokenIds:       []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}},
+		OwnershipTimes: []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(100)}},
+	}}
+
+	t.Run("rejects_partial_recurring_fields_with_zero_start_time", func(t *testing.T) {
+		cases := []*RecurringOwnershipTimes{
+			{StartTime: sdkmath.NewUint(0), IntervalLength: sdkmath.NewUint(100), ChargePeriodLength: sdkmath.NewUint(10)},
+			{StartTime: sdkmath.NewUint(0), IntervalLength: sdkmath.NewUint(100), ChargePeriodLength: sdkmath.NewUint(0)},
+			{StartTime: sdkmath.NewUint(0), IntervalLength: sdkmath.NewUint(0), ChargePeriodLength: sdkmath.NewUint(10)},
+			{StartTime: sdkmath.NewUint(50), IntervalLength: sdkmath.NewUint(0), ChargePeriodLength: sdkmath.NewUint(10)},
+			{StartTime: sdkmath.NewUint(50), IntervalLength: sdkmath.NewUint(100), ChargePeriodLength: sdkmath.NewUint(0)},
+		}
+		for i, rot := range cases {
+			a := makeApprovalWithInc(&IncrementedBalances{
+				StartBalances:             baseStartBalances,
+				IncrementTokenIdsBy:       sdkmath.NewUint(0),
+				IncrementOwnershipTimesBy: sdkmath.NewUint(0),
+				DurationFromTimestamp:     sdkmath.NewUint(0),
+				RecurringOwnershipTimes:   rot,
+			})
+			err := ValidateCollectionApprovals(ctx, []*CollectionApproval{a}, false)
+			require.Error(t, err, "case %d should be rejected", i)
+		}
+	})
+
+	t.Run("rejects_recurring_combined_with_other_time_modes_or_scaling", func(t *testing.T) {
+		validRot := &RecurringOwnershipTimes{
+			StartTime:          sdkmath.NewUint(100),
+			IntervalLength:     sdkmath.NewUint(1000),
+			ChargePeriodLength: sdkmath.NewUint(100),
+		}
+
+		// Recurring + DurationFromTimestamp
+		a1 := makeApprovalWithInc(&IncrementedBalances{
+			StartBalances:             baseStartBalances,
+			IncrementTokenIdsBy:       sdkmath.NewUint(0),
+			IncrementOwnershipTimesBy: sdkmath.NewUint(0),
+			DurationFromTimestamp:     sdkmath.NewUint(500),
+			RecurringOwnershipTimes:   validRot,
+		})
+		require.Error(t, ValidateCollectionApprovals(ctx, []*CollectionApproval{a1}, false))
+
+		// Recurring + IncrementOwnershipTimesBy
+		a2 := makeApprovalWithInc(&IncrementedBalances{
+			StartBalances:             baseStartBalances,
+			IncrementTokenIdsBy:       sdkmath.NewUint(0),
+			IncrementOwnershipTimesBy: sdkmath.NewUint(500),
+			DurationFromTimestamp:     sdkmath.NewUint(0),
+			RecurringOwnershipTimes:   validRot,
+		})
+		require.Error(t, ValidateCollectionApprovals(ctx, []*CollectionApproval{a2}, false))
+
+		// Recurring + AllowAmountScaling
+		a3 := makeApprovalWithInc(&IncrementedBalances{
+			StartBalances:             baseStartBalances,
+			IncrementTokenIdsBy:       sdkmath.NewUint(0),
+			IncrementOwnershipTimesBy: sdkmath.NewUint(0),
+			DurationFromTimestamp:     sdkmath.NewUint(0),
+			AllowAmountScaling:        true,
+			MaxScalingMultiplier:      sdkmath.NewUint(10),
+			RecurringOwnershipTimes:   validRot,
+		})
+		require.Error(t, ValidateCollectionApprovals(ctx, []*CollectionApproval{a3}, false))
+	})
+
+	t.Run("accepts_all_zero_recurring_with_scaling_and_valid_full_recurring", func(t *testing.T) {
+		zeroRot := &RecurringOwnershipTimes{
+			StartTime:          sdkmath.NewUint(0),
+			IntervalLength:     sdkmath.NewUint(0),
+			ChargePeriodLength: sdkmath.NewUint(0),
+		}
+		aScaled := makeApprovalWithInc(&IncrementedBalances{
+			StartBalances:             baseStartBalances,
+			IncrementTokenIdsBy:       sdkmath.NewUint(0),
+			IncrementOwnershipTimesBy: sdkmath.NewUint(0),
+			DurationFromTimestamp:     sdkmath.NewUint(0),
+			AllowAmountScaling:        true,
+			MaxScalingMultiplier:      sdkmath.NewUint(10),
+			RecurringOwnershipTimes:   zeroRot,
+		})
+		require.NoError(t, ValidateCollectionApprovals(ctx, []*CollectionApproval{aScaled}, false))
+
+		validRot := &RecurringOwnershipTimes{
+			StartTime:          sdkmath.NewUint(100),
+			IntervalLength:     sdkmath.NewUint(1000),
+			ChargePeriodLength: sdkmath.NewUint(100),
+		}
+		aRecurring := makeApprovalWithInc(&IncrementedBalances{
+			StartBalances:             baseStartBalances,
+			IncrementTokenIdsBy:       sdkmath.NewUint(0),
+			IncrementOwnershipTimesBy: sdkmath.NewUint(0),
+			DurationFromTimestamp:     sdkmath.NewUint(0),
+			RecurringOwnershipTimes:   validRot,
+		})
+		require.NoError(t, ValidateCollectionApprovals(ctx, []*CollectionApproval{aRecurring}, false))
+	})
+}
+
+func TestSetBalances_CompareSlicesNilParityAndEquivalence(t *testing.T) {
+	jsonEq := func(a, b []*UintRange) bool {
+		aj, errA := json.Marshal(a)
+		bj, errB := json.Marshal(b)
+		if errA != nil || errB != nil {
+			return false
+		}
+		return string(aj) == string(bj)
+	}
+
+	r1 := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(5)}}
+	r2 := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(5)}}
+	r3 := []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(6)}}
+	rMulti := []*UintRange{
+		{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(5)},
+		{Start: sdkmath.NewUint(10), End: sdkmath.NewUint(20)},
+	}
+	var nilSlice []*UintRange
+	emptySlice := []*UintRange{}
+
+	pairs := [][2][]*UintRange{
+		{nilSlice, nilSlice},
+		{emptySlice, emptySlice},
+		{nilSlice, emptySlice},
+		{emptySlice, nilSlice},
+		{r1, r2},
+		{r1, r3},
+		{r1, rMulti},
+		{rMulti, rMulti},
+		{nilSlice, r1},
+		{emptySlice, r1},
+	}
+
+	for idx, p := range pairs {
+		require.Equal(t, jsonEq(p[0], p[1]), compareSlices(p[0], p[1]), "pair %d mismatch vs JSON equality", idx)
+	}
+}
+
+func BenchmarkSetBalancesMerge(b *testing.B) {
+	makeBatch := func() []*Balance {
+		out := make([]*Balance, 64)
+		for i := 0; i < 64; i++ {
+			tStart := uint64(i*2 + 1)
+			out[i] = &Balance{
+				Amount:         sdkmath.NewUint(uint64(i%4 + 1)),
+				TokenIds:       []*UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(10)}},
+				OwnershipTimes: []*UintRange{{Start: sdkmath.NewUint(tStart), End: sdkmath.NewUint(tStart + 1)}},
+			}
+		}
+		return out
+	}
+
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := SetBalances(makeBatch(), nil); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

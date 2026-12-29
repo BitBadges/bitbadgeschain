@@ -751,7 +751,7 @@ func TestVerifyStandard_Bounty(t *testing.T) {
 					ToListId:          "AllWithoutMint",
 					InitiatedByListId: "judgeList",
 					TransferTimes:     fullRanges(),
-					TokenIds:          fullRanges(),
+					TokenIds:          tokenOneRange(),
 					OwnershipTimes:    fullRanges(),
 					ApprovalCriteria: &types.ApprovalCriteria{
 						OverridesFromOutgoingApprovals: true,
@@ -775,7 +775,7 @@ func TestVerifyStandard_Bounty(t *testing.T) {
 					ToListId:          "AllWithoutMint",
 					InitiatedByListId: "sponsorList",
 					TransferTimes:     fullRanges(),
-					TokenIds:          fullRanges(),
+					TokenIds:          tokenOneRange(),
 					OwnershipTimes:    fullRanges(),
 					ApprovalCriteria: &types.ApprovalCriteria{
 						OverridesFromOutgoingApprovals: true,
@@ -854,9 +854,89 @@ func TestVerifyStandard_Bounty(t *testing.T) {
 	unfrozenArchiveBounty := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
 	unfrozenArchiveBounty.CollectionPermissions = &types.CollectionPermissions{
 		CanUpdateCollectionApprovals: fullFrozenAllPermissions().CanUpdateCollectionApprovals,
+		CanUpdateValidTokenIds:       fullFrozenAllPermissions().CanUpdateValidTokenIds,
 	}
 	v = types.VerifyStandard(unfrozenArchiveBounty, types.StandardBounty)
 	require.True(t, hasViolationCode(v, "BOUNTY_UNFROZEN_ARCHIVE_PERMISSION"))
+
+	// Unfrozen CanUpdateValidTokenIds must fail even when approvals and archiving are frozen.
+	unfrozenValidTokenIdsBounty := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	unfrozenValidTokenIdsBounty.CollectionPermissions = &types.CollectionPermissions{
+		CanUpdateCollectionApprovals: fullFrozenAllPermissions().CanUpdateCollectionApprovals,
+		CanArchiveCollection:         fullFrozenAllPermissions().CanArchiveCollection,
+	}
+	v = types.VerifyStandard(unfrozenValidTokenIdsBounty, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_UNFROZEN_VALID_TOKEN_IDS"))
+
+	// Active Mint outcome approval not scoped to tokenIds == [{1, 1}] must fail.
+	wideOutcomeTokenIds := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	wideOutcomeTokenIds.CollectionApprovals[0].TokenIds = fullRanges()
+	v = types.VerifyStandard(wideOutcomeTokenIds, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_OUTCOME_INVALID_TOKEN_IDS"))
+
+	twoTokenOutcome := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	twoTokenOutcome.CollectionApprovals[1].TokenIds = twoTokenRanges()
+	v = types.VerifyStandard(twoTokenOutcome, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_OUTCOME_INVALID_TOKEN_IDS"))
+
+	// Extra active Mint approval with OverallMaxNumTransfers != 1 must fail.
+	extraMultiMint := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	extraMultiMint.CollectionApprovals = append(extraMultiMint.CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "extra-mint",
+		FromListId:        "Mint",
+		ToListId:          "AllWithoutMint",
+		InitiatedByListId: "bb1manager",
+		TransferTimes:     fullRanges(),
+		TokenIds:          tokenOneRange(),
+		OwnershipTimes:    fullRanges(),
+		ApprovalCriteria: &types.ApprovalCriteria{
+			OverridesFromOutgoingApprovals: true,
+			MaxNumTransfers: &types.MaxNumTransfers{
+				OverallMaxNumTransfers: sdkmath.NewUint(5),
+				AmountTrackerId:        "extra-tracker",
+			},
+		},
+	})
+	v = types.VerifyStandard(extraMultiMint, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_NONCONFORMING_MINT_APPROVAL"))
+
+	// Extra active wildcard approval including Mint must fail.
+	extraWildcardMint := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	extraWildcardMint.CollectionApprovals = append(extraWildcardMint.CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "wildcard-mint",
+		FromListId:        "All",
+		ToListId:          "AllWithoutMint",
+		InitiatedByListId: "bb1manager",
+		TransferTimes:     fullRanges(),
+		TokenIds:          tokenOneRange(),
+		OwnershipTimes:    fullRanges(),
+		ApprovalCriteria:  &types.ApprovalCriteria{OverridesFromOutgoingApprovals: true},
+	})
+	v = types.VerifyStandard(extraWildcardMint, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_NONCONFORMING_MINT_APPROVAL"))
+
+	// Extra active non-Mint approval with escrow-funded CoinTransfers must fail.
+	extraEscrowPostMint := makeBounty("latch-a", "latch-b", nil, true, validInvariants)
+	extraEscrowPostMint.CollectionApprovals = append(extraEscrowPostMint.CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "post-mint-escrow",
+		FromListId:        "AllWithoutMint",
+		ToListId:          "AllWithoutMint",
+		InitiatedByListId: "All",
+		TransferTimes:     fullRanges(),
+		TokenIds:          tokenOneRange(),
+		OwnershipTimes:    fullRanges(),
+		ApprovalCriteria: &types.ApprovalCriteria{
+			CoinTransfers: []*types.CoinTransfer{
+				{
+					To:                              "bb1extra",
+					Coins:                           []*sdk.Coin{&payout},
+					OverrideFromWithApproverAddress: true,
+				},
+			},
+		},
+	})
+	v = types.VerifyStandard(extraEscrowPostMint, types.StandardBounty)
+	require.True(t, hasViolationCode(v, "BOUNTY_NONCONFORMING_ESCROW_APPROVAL"))
 }
 
 // ---------------------------------------------------------------------------

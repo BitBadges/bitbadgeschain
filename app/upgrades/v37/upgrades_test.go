@@ -52,6 +52,39 @@ func TestEnsureMLDSA65AuthParams(t *testing.T) {
 	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
 	preserved := testApp.AccountKeeper.GetParams(ctx)
 	require.Equal(t, customCost, preserved.SigVerifyCostMlDsa65)
+
+	// Missing x/auth params must return an error instead of writing zeroed defaults.
+	require.NoError(t, testApp.AccountKeeper.Params.Remove(ctx))
+	err := v37.EnsureMLDSA65AuthParams(ctx, testApp.AccountKeeper)
+	require.Error(t, err)
+	_, getErr := testApp.AccountKeeper.Params.Get(ctx)
+	require.Error(t, getErr, "missing x/auth params must remain unset on error")
+}
+
+func TestV37UpgradeHandler_RunsEnsureMLDSA65AuthParamsAfterMigrations(t *testing.T) {
+	testApp := app.Setup(false)
+	ctx := testApp.NewContext(false)
+
+	// Simulate pre-v0.55 x/auth state: fromVM["auth"] = 6 and SigVerifyCostMlDsa65 == 0.
+	params := testApp.AccountKeeper.GetParams(ctx)
+	params.SigVerifyCostMlDsa65 = 0
+	require.NoError(t, testApp.AccountKeeper.Params.Set(ctx, params))
+
+	fromVM := testApp.ModuleManager.GetVersionMap()
+	fromVM[authtypes.ModuleName] = 6
+
+	handler := v37.CreateUpgradeHandler(testApp.ModuleManager, testApp.Configurator(), v37.Keepers{
+		Account:      testApp.AccountKeeper,
+		Tokenization: testApp.TokenizationKeeper,
+	})
+	_, err := handler(ctx, upgradetypes.Plan{Name: v37.UpgradeName}, fromVM)
+	require.NoError(t, err)
+
+	updated, err := testApp.AccountKeeper.Params.Get(ctx)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, updated.SigVerifyCostMlDsa65, appparams.MinSigVerifyCostMlDsa65,
+		"EnsureMLDSA65AuthParams must run after mm.RunMigrations so x/auth v6->v7 migration cannot leave SigVerifyCostMlDsa65 below floor")
+	require.NoError(t, updated.Validate())
 }
 
 func TestBackfillVerifiedStandards(t *testing.T) {

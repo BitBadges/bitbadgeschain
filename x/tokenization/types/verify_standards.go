@@ -464,11 +464,13 @@ func verifyAuction(c *TokenCollection) []StandardViolation {
 // Parity with bitbadgesjs validateBountyCollection + ADR-verified-standards.md:
 // Required: not archived; validTokenIds == [{1, 1}]; invariants.maxSupplyPerId == 1
 // and invariants.noCustomOwnershipTimes == true; at least two active single-use Mint
-// outcome approvals (MaxNumTransfers.OverallMaxNumTransfers == 1, ResetTimeIntervals
-// unset/zero); escrow payout via CoinTransfers (OverrideFromWithApproverAddress &&
+// outcome approvals (FromListId == "Mint", TokenIds == [{1, 1}],
+// MaxNumTransfers.OverallMaxNumTransfers == 1, ResetTimeIntervals unset/zero);
+// no other active Mint-capable or escrow-funded approvals outside that outcome group;
+// escrow payout via CoinTransfers (OverrideFromWithApproverAddress &&
 // !OverrideToWithInitiator && valid payout target); all active Mint approvals have
-// OverridesFromOutgoingApprovals == true; frozen canUpdateCollectionApprovals and
-// frozen canArchiveCollection.
+// OverridesFromOutgoingApprovals == true; frozen canUpdateCollectionApprovals,
+// frozen canUpdateValidTokenIds, and frozen canArchiveCollection.
 func verifyBounty(c *TokenCollection) []StandardViolation {
 	var violations []StandardViolation
 
@@ -481,6 +483,8 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 
 	sawResettingLatch := false
 	hasMintMissingOverride := false
+	hasInvalidMintTokenIds := false
+	hasNonConformingMintApproval := false
 	hasNonConformingEscrowApproval := false
 
 	hasMutualExclusionInvariants := isSingleTokenOne(c.ValidTokenIds) &&
@@ -494,24 +498,33 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		if !isApprovalActive(a) {
 			continue
 		}
+		mayIncludeMint := listIdMayIncludeMint(a.FromListId)
 		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
 			hasMintMissingOverride = true
 		}
 
 		isEscrowFunded := hasEscrowFundedCoinTransfer(a.ApprovalCriteria)
 		isSingleUseMintOutcome := false
-		if a.ApprovalCriteria != nil && a.ApprovalCriteria.MaxNumTransfers != nil {
-			mnt := a.ApprovalCriteria.MaxNumTransfers
-			if uintEquals(mnt.OverallMaxNumTransfers, 1) {
-				if isResetTimeIntervalsActive(mnt.ResetTimeIntervals) {
+		if mayIncludeMint {
+			if a.ApprovalCriteria != nil && a.ApprovalCriteria.MaxNumTransfers != nil &&
+				uintEquals(a.ApprovalCriteria.MaxNumTransfers.OverallMaxNumTransfers, 1) {
+				if isResetTimeIntervalsActive(a.ApprovalCriteria.MaxNumTransfers.ResetTimeIntervals) {
 					sawResettingLatch = true
 				} else if a.FromListId == MintAddress {
-					isSingleUseMintOutcome = true
-					mintSingleUseCount++
-					if hasFixedEscrowPayoutCoinTransfer(a.ApprovalCriteria) {
-						mintSingleUseHasEscrow = true
+					if !isSingleTokenOne(a.TokenIds) {
+						hasInvalidMintTokenIds = true
+					} else {
+						isSingleUseMintOutcome = true
+						mintSingleUseCount++
+						if hasFixedEscrowPayoutCoinTransfer(a.ApprovalCriteria) {
+							mintSingleUseHasEscrow = true
+						}
 					}
+				} else {
+					hasNonConformingMintApproval = true
 				}
+			} else {
+				hasNonConformingMintApproval = true
 			}
 		}
 
@@ -532,7 +545,19 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 	if !hasMutualExclusion {
 		violations = append(violations, StandardViolation{
 			Code:    "BOUNTY_MISSING_MUTUAL_EXCLUSION",
-			Message: "must have at least two active single-use Mint outcome approvals (overallMaxNumTransfers == 1, no resetTimeIntervals) with validTokenIds == [{1, 1}], invariants.maxSupplyPerId == 1, and invariants.noCustomOwnershipTimes == true",
+			Message: "must have at least two active single-use Mint outcome approvals (overallMaxNumTransfers == 1, tokenIds == [{1, 1}], no resetTimeIntervals) with validTokenIds == [{1, 1}], invariants.maxSupplyPerId == 1, and invariants.noCustomOwnershipTimes == true",
+		})
+	}
+	if hasInvalidMintTokenIds {
+		violations = append(violations, StandardViolation{
+			Code:    "BOUNTY_OUTCOME_INVALID_TOKEN_IDS",
+			Message: "every active Mint outcome approval must scope tokenIds to [{start: 1, end: 1}]",
+		})
+	}
+	if hasNonConformingMintApproval {
+		violations = append(violations, StandardViolation{
+			Code:    "BOUNTY_NONCONFORMING_MINT_APPROVAL",
+			Message: "every active Mint approval must be a non-resetting single-use outcome approval (fromListId == \"Mint\", overallMaxNumTransfers == 1)",
 		})
 	}
 	if !hasEscrowPayoutInGroup {
@@ -557,6 +582,12 @@ func verifyBounty(c *TokenCollection) []StandardViolation {
 		violations = append(violations, StandardViolation{
 			Code:    "BOUNTY_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
+		})
+	}
+	if c.CollectionPermissions == nil || !isTokenIdsPermFrozen(c.CollectionPermissions.CanUpdateValidTokenIds) {
+		violations = append(violations, StandardViolation{
+			Code:    "BOUNTY_UNFROZEN_VALID_TOKEN_IDS",
+			Message: "canUpdateValidTokenIds must permanently forbid updating valid token IDs across [1, MaxUint64]",
 		})
 	}
 	if c.IsArchived {

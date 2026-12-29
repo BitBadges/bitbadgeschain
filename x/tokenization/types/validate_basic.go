@@ -709,12 +709,16 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 						return sdkerrors.Wrapf(ErrInvalidRequest, "coin amount is uninitialized")
 					}
 
-					if coinToTransfer.Amount.IsZero() {
-						return sdkerrors.Wrapf(ErrInvalidRequest, "coin amount is zero")
+					if !coinToTransfer.Amount.IsPositive() {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "coin amount must be positive")
 					}
 
 					if coinToTransfer.Denom == "" {
 						return sdkerrors.Wrapf(ErrInvalidRequest, "coin denom is uninitialized")
+					}
+
+					if err := sdk.ValidateDenom(coinToTransfer.Denom); err != nil {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "invalid coin denom: %s", err)
 					}
 				}
 			}
@@ -1008,33 +1012,38 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							return sdkerrors.Wrapf(ErrUintUnititialized, "approval duration from now is uninitialized")
 						}
 
+						hasRecurring := false
 						if sequentialTransfer.RecurringOwnershipTimes != nil {
-							startTimeIsPositive := !sequentialTransfer.RecurringOwnershipTimes.StartTime.IsNil() && !sequentialTransfer.RecurringOwnershipTimes.StartTime.IsZero()
-
-							if sequentialTransfer.RecurringOwnershipTimes.IntervalLength.IsNil() {
+							rot := sequentialTransfer.RecurringOwnershipTimes
+							if rot.IntervalLength.IsNil() {
 								return sdkerrors.Wrapf(ErrUintUnititialized, "interval length is uninitialized")
 							}
 
-							if sequentialTransfer.RecurringOwnershipTimes.StartTime.IsNil() {
+							if rot.StartTime.IsNil() {
 								return sdkerrors.Wrapf(ErrUintUnititialized, "start time is uninitialized")
 							}
 
-							if sequentialTransfer.RecurringOwnershipTimes.ChargePeriodLength.IsNil() {
+							if rot.ChargePeriodLength.IsNil() {
 								return sdkerrors.Wrapf(ErrUintUnititialized, "grace period length is uninitialized")
 							}
 
-							if startTimeIsPositive {
-								if sequentialTransfer.RecurringOwnershipTimes.IntervalLength.IsZero() {
-									return sdkerrors.Wrapf(ErrInvalidRequest, "interval length cannot be zero if start time is positive")
+							hasRecurring = !rot.StartTime.IsZero() || !rot.IntervalLength.IsZero() || !rot.ChargePeriodLength.IsZero()
+							if hasRecurring {
+								if rot.StartTime.IsZero() {
+									return sdkerrors.Wrapf(ErrInvalidRequest, "start time must be positive when recurring ownership times is set")
 								}
 
-								if sequentialTransfer.RecurringOwnershipTimes.ChargePeriodLength.IsZero() {
-									return sdkerrors.Wrapf(ErrInvalidRequest, "grace period length cannot be zero if start time is positive")
+								if rot.IntervalLength.IsZero() {
+									return sdkerrors.Wrapf(ErrInvalidRequest, "interval length cannot be zero when recurring ownership times is set")
+								}
+
+								if rot.ChargePeriodLength.IsZero() {
+									return sdkerrors.Wrapf(ErrInvalidRequest, "grace period length cannot be zero when recurring ownership times is set")
 								}
 							}
 
 							// grace period cannot be longer than the interval length
-							if sequentialTransfer.RecurringOwnershipTimes.ChargePeriodLength.GT(sequentialTransfer.RecurringOwnershipTimes.IntervalLength) {
+							if rot.ChargePeriodLength.GT(rot.IntervalLength) {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "grace period length cannot be longer than or equal to the interval length")
 							}
 						}
@@ -1042,9 +1051,6 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 						// Cant use both increment ownership times by and approval duration from now
 						isApprovalDurationZero := sequentialTransfer.DurationFromTimestamp.IsZero() || sequentialTransfer.DurationFromTimestamp.IsNil()
 						isIncrementOwnershipTimesByZero := sequentialTransfer.IncrementOwnershipTimesBy.IsZero() || sequentialTransfer.IncrementOwnershipTimesBy.IsNil()
-						isRecurringOwnershipTimesZero := sequentialTransfer.RecurringOwnershipTimes == nil || ((sequentialTransfer.RecurringOwnershipTimes.IntervalLength.IsZero() || sequentialTransfer.RecurringOwnershipTimes.IntervalLength.IsNil()) ||
-							(sequentialTransfer.RecurringOwnershipTimes.StartTime.IsZero() || sequentialTransfer.RecurringOwnershipTimes.StartTime.IsNil()) ||
-							(sequentialTransfer.RecurringOwnershipTimes.ChargePeriodLength.IsZero() || sequentialTransfer.RecurringOwnershipTimes.ChargePeriodLength.IsNil()))
 
 						count := 0
 						if !isApprovalDurationZero {
@@ -1053,7 +1059,7 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 						if !isIncrementOwnershipTimesByZero {
 							count++
 						}
-						if !isRecurringOwnershipTimesZero {
+						if hasRecurring {
 							count++
 						}
 
@@ -1092,8 +1098,6 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							if sequentialTransfer.AllowOverrideWithAnyValidToken {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires allowOverrideWithAnyValidToken == false")
 							}
-							hasRecurring := sequentialTransfer.RecurringOwnershipTimes != nil &&
-								(!sequentialTransfer.RecurringOwnershipTimes.StartTime.IsNil() && !sequentialTransfer.RecurringOwnershipTimes.StartTime.IsZero())
 							if hasRecurring {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires recurringOwnershipTimes to be nil/zero")
 							}

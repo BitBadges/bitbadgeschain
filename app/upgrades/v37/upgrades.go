@@ -49,11 +49,17 @@ func BackfillVerifiedStandards(ctx sdk.Context, k *tokenizationkeeper.Keeper) (i
 // chains upgrading from pre-ML-DSA-65 state or carrying the lower SDK default.
 // Idempotent: leaves any governance-configured value at or above the floor untouched.
 func EnsureMLDSA65AuthParams(ctx sdk.Context, ak authkeeper.AccountKeeper) error {
-	params := ak.GetParams(ctx)
+	params, err := ak.Params.Get(ctx)
+	if err != nil {
+		return fmt.Errorf("read x/auth params: %w", err)
+	}
 	if params.SigVerifyCostMlDsa65 >= appparams.MinSigVerifyCostMlDsa65 {
 		return nil
 	}
 	params.SigVerifyCostMlDsa65 = appparams.MinSigVerifyCostMlDsa65
+	if err := params.Validate(); err != nil {
+		return fmt.Errorf("validate x/auth params: %w", err)
+	}
 	return ak.Params.Set(ctx, params)
 }
 
@@ -63,9 +69,13 @@ func CreateUpgradeHandler(
 	k Keepers,
 ) func(ctx context.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
 	return func(ctx context.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
+		vm, err := mm.RunMigrations(ctx, configurator, fromVM)
+		if err != nil {
+			return nil, err
+		}
 		if err := CustomUpgradeHandlerLogic(ctx, k); err != nil {
 			return nil, err
 		}
-		return mm.RunMigrations(ctx, configurator, fromVM)
+		return vm, nil
 	}
 }

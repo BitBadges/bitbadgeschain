@@ -2,18 +2,36 @@ package app
 
 import (
 	"fmt"
+	"slices"
 
 	errorsmod "cosmossdk.io/errors"
+	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
+	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	"github.com/cosmos/cosmos-sdk/crypto/types/multisig"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authante "github.com/cosmos/cosmos-sdk/x/auth/ante"
+	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	sdkvesting "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
 	evmante "github.com/cosmos/evm/ante"
+	cosmosante "github.com/cosmos/evm/ante/cosmos"
+	evmantefee "github.com/cosmos/evm/ante/evm"
+	anteinterfaces "github.com/cosmos/evm/ante/interfaces"
+	antetypes "github.com/cosmos/evm/ante/types"
+	evmethsecp256k1 "github.com/cosmos/evm/crypto/ethsecp256k1"
+	evmtypes "github.com/cosmos/evm/x/vm/types"
+	"github.com/cosmos/gogoproto/proto"
+	ibcante "github.com/lfdt-ibc/ibc-go/v11/modules/core/ante"
 
 	appparams "github.com/bitbadges/bitbadgeschain/app/params"
+	bbcodec "github.com/bitbadges/bitbadgeschain/encoding/codec"
 )
 
 const (
@@ -28,9 +46,339 @@ const (
 	// multisigFrameGas is consumed once per multisignature container frame
 	// entered during recursive ante gas metering.
 	multisigFrameGas uint64 = 100
+
+	// simSecp256k1SigSize is the 64-byte placeholder signature size assumed by
+	// Cosmos SDK's ConsumeGasForTxSizeDecorator during simulation.
+	simSecp256k1SigSize = 64
 )
 
 var _ authante.SignatureVerificationGasConsumer = BitBadgesSigVerificationGasConsumer
+
+// NewBitBadgesAnteHandler constructs the chain AnteHandler, routing Ethereum
+// transactions through cosmos/evm's mono EVM ante handler while adding
+// BitBadges-specific pubkey validation and ML-DSA-65 simulation gas accuracy
+// decorators to the Cosmos SDK transaction ante chain.
+func NewBitBadgesAnteHandler(options evmante.HandlerOptions) sdk.AnteHandler {
+	bbcodec.RegisterMultisigEthSecp256k1()
+
+	evmFallback := evmante.NewAnteHandler(options)
+	extensionOptionsEthereumTx := "/" + proto.MessageName(&evmtypes.ExtensionOptionsEthereumTx{})
+	extensionOptionsDynamicFeeTx := "/" + proto.MessageName(&antetypes.ExtensionOptionDynamicFeeTx{})
+
+	return func(ctx sdk.Context, tx sdk.Tx, sim bool) (sdk.Context, error) {
+		if txWithExtensions, ok := tx.(authante.HasExtensionOptionsTx); ok {
+			if opts := txWithExtensions.GetExtensionOptions(); len(opts) > 0 {
+				switch opts[0].GetTypeUrl() {
+				case extensionOptionsEthereumTx:
+					return evmFallback(ctx, tx, sim)
+				case extensionOptionsDynamicFeeTx:
+					return newBitBadgesCosmosAnteHandler(ctx, options)(ctx, tx, sim)
+				default:
+					return evmFallback(ctx, tx, sim)
+				}
+			}
+		}
+
+		return newBitBadgesCosmosAnteHandler(ctx, options)(ctx, tx, sim)
+	}
+}
+
+// newBitBadgesCosmosAnteHandler builds the Cosmos SDK ante decorator chain
+// matching cosmos/evm's default Cosmos chain, inserting ML-DSA-65 simulation
+// tx-size gas adjustment after ConsumeGasForTxSizeDecorator and structural
+// pubkey validation prior to SetPubKeyDecorator.
+func newBitBadgesCosmosAnteHandler(ctx sdk.Context, options evmante.HandlerOptions) sdk.AnteHandler {
+	feemarketParams := options.FeeMarketKeeper.GetParams(ctx)
+	var txFeeChecker authante.TxFeeChecker
+	if options.DynamicFeeChecker {
+		txFeeChecker = evmantefee.NewDynamicFeeChecker(&feemarketParams)
+	}
+
+	return sdk.ChainAnteDecorators(
+		cosmosante.NewRejectMessagesDecorator(),
+		cosmosante.NewAuthzLimiterDecorator(
+			sdk.MsgTypeURL(&evmtypes.MsgEthereumTx{}),
+			sdk.MsgTypeURL(&sdkvesting.MsgCreateVestingAccount{}),
+		),
+		authante.NewSetUpContextDecorator(),
+		authante.NewExtensionOptionsDecorator(options.ExtensionOptionChecker),
+		authante.NewValidateBasicDecorator(),
+		authante.NewTxTimeoutHeightDecorator(),
+		authante.NewValidateMemoDecorator(options.AccountKeeper),
+		cosmosante.NewMinGasPriceDecorator(&feemarketParams),
+		authante.NewConsumeGasForTxSizeDecorator(options.AccountKeeper),
+		NewMLDSA65SimulateTxSizeGasDecorator(options.AccountKeeper),
+		authante.NewDeductFeeDecorator(options.AccountKeeper, options.BankKeeper, options.FeegrantKeeper, txFeeChecker),
+		NewValidatePubKeyDecorator(),
+		authante.NewSetPubKeyDecorator(options.AccountKeeper),
+		authante.NewValidateSigCountDecorator(options.AccountKeeper),
+		authante.NewSigGasConsumeDecorator(options.AccountKeeper, options.SigGasConsumer),
+		authante.NewSigVerificationDecorator(options.AccountKeeper, options.SignModeHandler),
+		authante.NewIncrementSequenceDecorator(options.AccountKeeper),
+		ibcante.NewRedundantRelayDecorator(options.IBCKeeper),
+	)
+}
+
+// ValidatePubKeyDecorator performs lightweight structural validation on all
+// non-nil public keys attached to a transaction prior to SetPubKeyDecorator so
+// malformed keys (e.g. wrong-length ML-DSA-65 keys or nil/malformed multisig
+// subkeys) return ErrInvalidPubKey cleanly instead of panicking in Address().
+type ValidatePubKeyDecorator struct{}
+
+func NewValidatePubKeyDecorator() ValidatePubKeyDecorator {
+	return ValidatePubKeyDecorator{}
+}
+
+func (ValidatePubKeyDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
+	sigTx, ok := tx.(authsigning.SigVerifiableTx)
+	if !ok {
+		return ctx, errorsmod.Wrap(errortypes.ErrTxDecode, "invalid tx type")
+	}
+
+	pubkeys, err := sigTx.GetPubKeys()
+	if err != nil {
+		return ctx, err
+	}
+
+	for i, pk := range pubkeys {
+		if pk == nil {
+			continue
+		}
+		if err := validateAntePubKey(pk, 0); err != nil {
+			return ctx, errorsmod.Wrapf(errortypes.ErrInvalidPubKey, "signer %d: %s", i, err.Error())
+		}
+	}
+
+	return next(ctx, tx, simulate)
+}
+
+func validateAntePubKey(pk cryptotypes.PubKey, depth int) error {
+	if pk == nil {
+		return fmt.Errorf("pubkey is nil")
+	}
+
+	switch k := pk.(type) {
+	case *mldsa65.PubKey:
+		if len(k.Key) != cmtmldsa65.PubKeySize {
+			return fmt.Errorf("invalid ml_dsa_65 pubkey length: got %d, expected %d", len(k.Key), cmtmldsa65.PubKeySize)
+		}
+		return nil
+
+	case *evmethsecp256k1.PubKey:
+		if len(k.Key) != evmethsecp256k1.PubKeySize {
+			return fmt.Errorf("invalid eth_secp256k1 pubkey length: got %d, expected %d", len(k.Key), evmethsecp256k1.PubKeySize)
+		}
+		return nil
+
+	case *secp256k1.PubKey:
+		if len(k.Key) != secp256k1.PubKeySize {
+			return fmt.Errorf("invalid secp256k1 pubkey length: got %d, expected %d", len(k.Key), secp256k1.PubKeySize)
+		}
+		return nil
+
+	case *ed25519.PubKey:
+		if len(k.Key) != ed25519.PubKeySize {
+			return fmt.Errorf("invalid ed25519 pubkey length: got %d, expected %d", len(k.Key), ed25519.PubKeySize)
+		}
+		return nil
+
+	case multisig.PubKey:
+		nextDepth := depth + 1
+		if nextDepth > maxMultisigDepth {
+			return fmt.Errorf("multisig pubkey nesting depth %d exceeds maximum of %d", nextDepth, maxMultisigDepth)
+		}
+		if legacy, ok := pk.(*kmultisig.LegacyAminoPubKey); ok {
+			if len(legacy.PubKeys) == 0 {
+				return fmt.Errorf("multisig pubkey must contain at least one subkey")
+			}
+			if legacy.Threshold == 0 || int(legacy.Threshold) > len(legacy.PubKeys) {
+				return fmt.Errorf("invalid multisig threshold %d for %d pubkeys", legacy.Threshold, len(legacy.PubKeys))
+			}
+			for idx, anyPK := range legacy.PubKeys {
+				if anyPK == nil {
+					return fmt.Errorf("multisig subkey %d: pubkey is nil", idx)
+				}
+				sub, ok := anyPK.GetCachedValue().(cryptotypes.PubKey)
+				if !ok || sub == nil {
+					return fmt.Errorf("multisig subkey %d: pubkey is nil or not unpacked", idx)
+				}
+				if err := validateAntePubKey(sub, nextDepth); err != nil {
+					return fmt.Errorf("multisig subkey %d: %w", idx, err)
+				}
+			}
+			return nil
+		}
+		subkeys := k.GetPubKeys()
+		if len(subkeys) == 0 {
+			return fmt.Errorf("multisig pubkey must contain at least one subkey")
+		}
+		for idx, sub := range subkeys {
+			if err := validateAntePubKey(sub, nextDepth); err != nil {
+				return fmt.Errorf("multisig subkey %d: %w", idx, err)
+			}
+		}
+		return nil
+
+	default:
+		return nil
+	}
+}
+
+// MLDSA65SimulateTxSizeGasDecorator runs exclusively in simulate mode right
+// after ConsumeGasForTxSizeDecorator. Because ConsumeGasForTxSizeDecorator
+// estimates missing signatures using a 64-byte secp256k1 placeholder, ML-DSA-65
+// signatures (3,309 bytes) would otherwise be underestimated by 32,450+ gas per
+// signer under --gas auto.
+type MLDSA65SimulateTxSizeGasDecorator struct {
+	ak anteinterfaces.AccountKeeper
+}
+
+func NewMLDSA65SimulateTxSizeGasDecorator(ak anteinterfaces.AccountKeeper) MLDSA65SimulateTxSizeGasDecorator {
+	return MLDSA65SimulateTxSizeGasDecorator{ak: ak}
+}
+
+func (d MLDSA65SimulateTxSizeGasDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
+	if !simulate {
+		return next(ctx, tx, simulate)
+	}
+
+	sigTx, ok := tx.(authsigning.SigVerifiableTx)
+	if !ok {
+		return ctx, errorsmod.Wrap(errortypes.ErrTxDecode, "invalid tx type")
+	}
+
+	sigs, err := sigTx.GetSignaturesV2()
+	if err != nil {
+		return ctx, err
+	}
+	signers, err := sigTx.GetSigners()
+	if err != nil {
+		return ctx, err
+	}
+
+	params := d.ak.GetParams(ctx)
+	extraBytesPerSig := uint64(cmtmldsa65.SignatureSize - simSecp256k1SigSize)
+
+	for i, signer := range signers {
+		var sigData signing.SignatureData
+		var txPubKey cryptotypes.PubKey
+		if i < len(sigs) {
+			sigData = sigs[i].Data
+			txPubKey = sigs[i].PubKey
+			if !isIncompleteSignatureData(sigData) {
+				continue
+			}
+		}
+
+		var pubKey cryptotypes.PubKey
+		if acc := d.ak.GetAccount(ctx, signer); acc != nil && acc.GetPubKey() != nil {
+			pubKey = acc.GetPubKey()
+		} else {
+			pubKey = txPubKey
+		}
+		if pubKey == nil {
+			continue
+		}
+
+		mlDsaCount := countIncompleteMLDSA65Signers(pubKey, sigData, 0)
+		if mlDsaCount > 0 {
+			extraGas := uint64(mlDsaCount) * extraBytesPerSig * params.TxSizeCostPerByte
+			ctx.GasMeter().ConsumeGas(extraGas, "txSize: ml_dsa_65 simulate")
+		}
+	}
+
+	return next(ctx, tx, simulate)
+}
+
+func isIncompleteSignatureData(data signing.SignatureData) bool {
+	if data == nil {
+		return true
+	}
+	switch d := data.(type) {
+	case *signing.SingleSignatureData:
+		return len(d.Signature) == 0
+	case *signing.MultiSignatureData:
+		if len(d.Signatures) == 0 {
+			return true
+		}
+		return slices.ContainsFunc(d.Signatures, isIncompleteSignatureData)
+	default:
+		return false
+	}
+}
+
+func countIncompleteMLDSA65Signers(pk cryptotypes.PubKey, sigData signing.SignatureData, depth int) int {
+	if pk == nil || depth > maxMultisigDepth {
+		return 0
+	}
+
+	switch k := pk.(type) {
+	case *mldsa65.PubKey:
+		if isIncompleteSignatureData(sigData) {
+			return 1
+		}
+		return 0
+
+	case multisig.PubKey:
+		if depth >= maxMultisigDepth {
+			return 0
+		}
+		var subkeys []cryptotypes.PubKey
+		if legacy, ok := pk.(*kmultisig.LegacyAminoPubKey); ok {
+			subkeys = make([]cryptotypes.PubKey, 0, len(legacy.PubKeys))
+			for _, anyPK := range legacy.PubKeys {
+				if anyPK == nil {
+					return 0
+				}
+				sub, ok := anyPK.GetCachedValue().(cryptotypes.PubKey)
+				if !ok || sub == nil {
+					return 0
+				}
+				subkeys = append(subkeys, sub)
+			}
+		} else {
+			subkeys = k.GetPubKeys()
+		}
+		if multiSig, ok := sigData.(*signing.MultiSignatureData); ok && multiSig != nil &&
+			multiSig.BitArray != nil && multiSig.BitArray.Count() == len(subkeys) {
+			hasSetBits := false
+			for idx := 0; idx < len(subkeys); idx++ {
+				if multiSig.BitArray.GetIndex(idx) {
+					hasSetBits = true
+					break
+				}
+			}
+			if hasSetBits {
+				total := 0
+				sigIdx := 0
+				for idx, sub := range subkeys {
+					if !multiSig.BitArray.GetIndex(idx) {
+						continue
+					}
+					var subSig signing.SignatureData
+					if sigIdx < len(multiSig.Signatures) {
+						subSig = multiSig.Signatures[sigIdx]
+					}
+					sigIdx++
+					total += countIncompleteMLDSA65Signers(sub, subSig, depth+1)
+				}
+				return total
+			}
+		}
+
+		total := 0
+		for _, sub := range subkeys {
+			total += countIncompleteMLDSA65Signers(sub, nil, depth+1)
+		}
+		if legacy, ok := pk.(*kmultisig.LegacyAminoPubKey); ok && legacy.Threshold > 0 && total > int(legacy.Threshold) {
+			total = int(legacy.Threshold)
+		}
+		return total
+
+	default:
+		return 0
+	}
+}
 
 // sigVerifyCostMlDsa65 returns the effective x/auth ML-DSA-65 signature
 // verification gas cost, enforcing the calibrated MinSigVerifyCostMlDsa65 floor

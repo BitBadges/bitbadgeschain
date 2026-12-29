@@ -1,0 +1,87 @@
+package keeper_test
+
+import (
+	"fmt"
+	"testing"
+
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/query"
+	"github.com/stretchr/testify/require"
+
+	bitbadgesapp "github.com/bitbadges/bitbadgeschain/app"
+	"github.com/bitbadges/bitbadgeschain/x/managersplitter/types"
+)
+
+func TestAllManagerSplitters_Pagination(t *testing.T) {
+	app := bitbadgesapp.Setup(false)
+	ctx := app.BaseApp.NewContext(false)
+	wctx := sdk.WrapSDKContext(ctx)
+	k := app.ManagerSplitterKeeper
+
+	// Seed 5 manager splitters with distinct canonical addresses.
+	for i := 1; i <= 5; i++ {
+		bz := make([]byte, 20)
+		bz[19] = byte(i)
+		addr := sdk.AccAddress(bz).String()
+		require.NoError(t, k.SetManagerSplitterInStore(ctx, &types.ManagerSplitter{
+			Address: addr,
+			Admin:   addr,
+		}))
+	}
+
+	// Nil request rejected.
+	_, err := k.AllManagerSplitters(wctx, nil)
+	require.Error(t, err)
+
+	// Paginate with Limit=2 and CountTotal=true across all pages.
+	var collected []string
+	var nextKey []byte
+	pages := 0
+	for {
+		res, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{
+			Pagination: &query.PageRequest{
+				Key:        nextKey,
+				Limit:      2,
+				CountTotal: pages == 0,
+			},
+		})
+		require.NoError(t, err)
+		if pages == 0 {
+			require.Equal(t, uint64(5), res.Pagination.Total)
+		}
+		require.LessOrEqual(t, len(res.ManagerSplitters), 2)
+		for _, ms := range res.ManagerSplitters {
+			collected = append(collected, ms.Address)
+		}
+		pages++
+		if len(res.Pagination.NextKey) == 0 {
+			break
+		}
+		nextKey = res.Pagination.NextKey
+	}
+
+	require.Equal(t, 3, pages)
+	require.Len(t, collected, 5)
+	seen := make(map[string]bool, 5)
+	for _, addr := range collected {
+		require.False(t, seen[addr], fmt.Sprintf("duplicate address %s across pages", addr))
+		seen[addr] = true
+	}
+
+	// Offset + Limit returns the exact slice.
+	offsetRes, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{
+		Pagination: &query.PageRequest{
+			Offset: 2,
+			Limit:  2,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, offsetRes.ManagerSplitters, 2)
+	require.Equal(t, collected[2], offsetRes.ManagerSplitters[0].Address)
+	require.Equal(t, collected[3], offsetRes.ManagerSplitters[1].Address)
+
+	// Nil pagination returns all seeded entries cleanly.
+	allRes, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{})
+	require.NoError(t, err)
+	require.Len(t, allRes.ManagerSplitters, 5)
+}

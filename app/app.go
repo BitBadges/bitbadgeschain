@@ -470,7 +470,7 @@ func New(
 	if err := evmAnteOptions.Validate(); err != nil {
 		panic(fmt.Sprintf("failed to validate EVM ante handler options: %s", err))
 	}
-	app.SetAnteHandler(evmante.NewAnteHandler(evmAnteOptions))
+	app.SetAnteHandler(NewBitBadgesAnteHandler(evmAnteOptions))
 
 	// Configure the EVM mempool. A failure here is fatal, not advisory:
 	// configureEVMMempool documents the silent failure a swallowed error
