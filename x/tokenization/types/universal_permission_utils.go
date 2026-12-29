@@ -9,27 +9,24 @@ import (
 	sdkmath "cosmossdk.io/math"
 )
 
-var (
-	maxUint64DefaultVal   = sdkmath.NewUint(math.MaxUint64)
-	defaultDummyUintRange = &UintRange{
+var maxUint64DefaultVal = sdkmath.NewUint(math.MaxUint64)
+
+// Helper functions to reduce repetition.
+// Reuses the immutable maxUint64DefaultVal while returning fresh struct instances
+// so mutating defaulted fields on a UniversalPermissionDetails can never alias
+// or corrupt global state across callers or goroutines.
+func createDummyUintRange() *UintRange {
+	return &UintRange{
 		Start: maxUint64DefaultVal,
 		End:   maxUint64DefaultVal,
 	}
-	defaultFullAddressList = &AddressList{
-		Addresses: []string{},
-		Whitelist: false,
-	}
-)
-
-// Helper functions to reduce repetition.
-// Callers of AddDefaultsIfNil (UniversalRemoveOverlaps, CheckNotForbiddenForAllOverlaps)
-// treat defaulted UintRange and AddressList fields as read-only.
-func createDummyUintRange() *UintRange {
-	return defaultDummyUintRange
 }
 
 func createFullAddressList() *AddressList {
-	return defaultFullAddressList
+	return &AddressList{
+		Addresses: []string{},
+		Whitelist: false,
+	}
 }
 
 func IsAddressListEmpty(list *AddressList) bool {

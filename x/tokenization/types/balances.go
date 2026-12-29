@@ -507,9 +507,9 @@ func mergeNormalizedUintRanges(existing, incoming []*UintRange) []*UintRange {
 // hasGapBetweenRanges reports whether currStart > tailEnd + 1 without ever
 // computing tailEnd + 1 (avoiding uint64/uint256 overflow at boundary values).
 func hasGapBetweenRanges(tailEnd, currStart sdkmath.Uint) bool {
-	if tailEnd.BigInt().IsUint64() && currStart.BigInt().IsUint64() {
-		te := tailEnd.Uint64()
-		cs := currStart.Uint64()
+	if teBI, csBI := tailEnd.BigIntMut(), currStart.BigIntMut(); teBI.IsUint64() && csBI.IsUint64() {
+		te := teBI.Uint64()
+		cs := csBI.Uint64()
 		return cs > te && cs-1 > te
 	}
 	return currStart.GT(tailEnd) && currStart.SubUint64(1).GT(tailEnd)

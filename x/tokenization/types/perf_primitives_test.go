@@ -567,3 +567,28 @@ func TestTypesPrimitives_GasConsumptionUnchanged(t *testing.T) {
 	_, _ = UniversalRemoveOverlaps(ctx, toRemove, base)
 	require.Equal(t, storetypes.Gas(20), gasMeter.GasConsumed())
 }
+
+func TestAddDefaultsIfNil_NoSharedSingletonAliasing(t *testing.T) {
+	p1 := AddDefaultsIfNil(&UniversalPermissionDetails{})
+	p1.ToList.Whitelist = true
+	p1.ToList.Addresses = append(p1.ToList.Addresses, "bb1mutated")
+	p1.FromList.Whitelist = true
+	p1.InitiatedByList.Whitelist = true
+	p1.ApprovalIdList.Whitelist = true
+	p1.TokenId.End = sdkmath.ZeroUint()
+	p1.TimelineTime.Start = sdkmath.ZeroUint()
+	p1.TransferTime.End = sdkmath.ZeroUint()
+	p1.OwnershipTime.Start = sdkmath.ZeroUint()
+
+	p2 := AddDefaultsIfNil(&UniversalPermissionDetails{})
+	require.False(t, p2.ToList.Whitelist)
+	require.Empty(t, p2.ToList.Addresses)
+	require.False(t, p2.FromList.Whitelist)
+	require.False(t, p2.InitiatedByList.Whitelist)
+	require.False(t, p2.ApprovalIdList.Whitelist)
+	require.Equal(t, sdkmath.NewUint(math.MaxUint64), p2.TokenId.Start)
+	require.Equal(t, sdkmath.NewUint(math.MaxUint64), p2.TokenId.End)
+	require.Equal(t, sdkmath.NewUint(math.MaxUint64), p2.TimelineTime.Start)
+	require.Equal(t, sdkmath.NewUint(math.MaxUint64), p2.TransferTime.End)
+	require.Equal(t, sdkmath.NewUint(math.MaxUint64), p2.OwnershipTime.Start)
+}

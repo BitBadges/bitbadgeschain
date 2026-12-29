@@ -383,7 +383,7 @@ func buildChangedOutgoingApprovalJSONMap(
 			if _, ok := needDeleted[a.ApprovalId]; !ok {
 				continue
 			}
-			if _, already := result[a.ApprovalId]; already {
+			if _, inNew := needNew[a.ApprovalId]; inNew {
 				continue
 			}
 			if jsonBytes, err := json.Marshal(a); err == nil {
@@ -447,7 +447,7 @@ func buildChangedIncomingApprovalJSONMap(
 			if _, ok := needDeleted[a.ApprovalId]; !ok {
 				continue
 			}
-			if _, already := result[a.ApprovalId]; already {
+			if _, inNew := needNew[a.ApprovalId]; inNew {
 				continue
 			}
 			if jsonBytes, err := json.Marshal(a); err == nil {
