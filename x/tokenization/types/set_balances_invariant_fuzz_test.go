@@ -15,10 +15,9 @@ type gridPoint struct {
 }
 
 // materializeBalances expands []*Balance into a pointwise reference map
-// (tokenId, time) -> amount over a finite grid. Assumes positive amounts and
-// disjoint balance entries (matching SetBalances's precondition) or accumulates
-// when accumulate == true.
-func materializeBalances(t *testing.T, balances []*Balance, accumulate bool) map[gridPoint]uint64 {
+// (tokenId, time) -> amount over a finite grid and asserts that all positive
+// balance entries are pairwise disjoint (no duplicate (tokenId, time) coverage).
+func materializeBalances(t *testing.T, balances []*Balance) map[gridPoint]uint64 {
 	t.Helper()
 	grid := make(map[gridPoint]uint64)
 	for _, b := range balances {
@@ -31,11 +30,9 @@ func materializeBalances(t *testing.T, balances []*Balance, accumulate bool) map
 				for _, tR := range b.OwnershipTimes {
 					for tm := tR.Start.Uint64(); tm <= tR.End.Uint64(); tm++ {
 						pt := gridPoint{tokenId: tid, time: tm}
-						if accumulate {
-							grid[pt] += amt
-						} else {
-							grid[pt] = amt
-						}
+						_, exists := grid[pt]
+						require.False(t, exists, "duplicate (tokenId=%d, time=%d) entry in materialized balances", tid, tm)
+						grid[pt] = amt
 					}
 				}
 			}
@@ -192,7 +189,7 @@ func TestSetBalancesMerge_EquivalentToNaiveReference_Randomized(t *testing.T) {
 		if hasPositiveNew {
 			assertNormalizedBalanceRanges(t, got)
 		}
-		require.Equal(t, ref, materializeBalances(t, got, false),
+		require.Equal(t, ref, materializeBalances(t, got),
 			"iter=%d SetBalances pointwise mismatch against naive reference", iter)
 
 		gotPerm, err := SetBalances(newCopy, existingCopy)
@@ -200,7 +197,7 @@ func TestSetBalancesMerge_EquivalentToNaiveReference_Randomized(t *testing.T) {
 		if hasPositiveNew {
 			assertNormalizedBalanceRanges(t, gotPerm)
 		}
-		require.Equal(t, ref, materializeBalances(t, gotPerm, false),
+		require.Equal(t, ref, materializeBalances(t, gotPerm),
 			"iter=%d SetBalances shuffled permutation pointwise mismatch", iter)
 	}
 }
@@ -304,7 +301,7 @@ func TestBalanceOperations_EquivalentToNaiveReference_Randomized(t *testing.T) {
 				}
 			}
 
-			gotGrid := materializeBalances(t, balances, false)
+			gotGrid := materializeBalances(t, balances)
 			require.Equal(t, ref, gotGrid, "seq=%d step=%d balance state diverged from naive reference", seq, step)
 		}
 	}
@@ -379,6 +376,6 @@ func FuzzSetBalancesMerge(f *testing.F) {
 				}
 			}
 		}
-		require.Equal(t, expected, materializeBalances(t, res, false))
+		require.Equal(t, expected, materializeBalances(t, res))
 	})
 }

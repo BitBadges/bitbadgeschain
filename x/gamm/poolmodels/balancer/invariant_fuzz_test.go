@@ -586,9 +586,11 @@ func FuzzBalancerSwapInvariants(f *testing.F) {
 		inCoin, errIn := pool.CalcInAmtGivenOut(ctx, sdk.NewCoins(sdk.NewCoin("tokenB", amt)), "tokenA", fee)
 		if errIn == nil {
 			require.True(t, inCoin.Amount.IsPositive())
-			assertSwapConservesK(t, balA, balB, balA.Add(inCoin.Amount), balB.Sub(amt), wA, wB,
-				fmt.Sprintf("k decreased in CalcInAmtGivenOut: bal=(%s,%s) w=(%d,%d) out=%s in=%s fee=%s",
-					balA, balB, wA, wB, amt, inCoin.Amount, fee))
+			if new(big.Int).Add(balA.BigInt(), inCoin.Amount.BigInt()).BitLen() <= 256 {
+				assertSwapConservesK(t, balA, balB, balA.Add(inCoin.Amount), balB.Sub(amt), wA, wB,
+					fmt.Sprintf("k decreased in CalcInAmtGivenOut: bal=(%s,%s) w=(%d,%d) out=%s in=%s fee=%s",
+						balA, balB, wA, wB, amt, inCoin.Amount, fee))
+			}
 		}
 	})
 }

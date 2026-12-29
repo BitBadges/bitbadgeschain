@@ -167,9 +167,8 @@ func TestPowBigDecCheckedInvariants_Randomized(t *testing.T) {
 
 		lo, errLo := PowBigDecChecked(base, exp, RoundDown)
 		hi, errHi := PowBigDecChecked(base, exp, RoundUp)
-		if errLo != nil || errHi != nil {
-			continue
-		}
+		require.NoError(t, errLo, "iter=%d base=%s exp=%s RoundDown unexpected error", i, base, exp)
+		require.NoError(t, errHi, "iter=%d base=%s exp=%s RoundUp unexpected error", i, base, exp)
 
 		// Directional bracket invariant: RoundDown <= exact <= RoundUp.
 		// Allow a 1e-120 tolerance solely for 512-bit big.Float exp(e*ln(b)) evaluation noise
@@ -211,11 +210,11 @@ func FuzzPowBigDecChecked(f *testing.F) {
 	f.Add(uint64(999_999), uint64(1_000_000), uint64(100), uint64(1))
 	f.Add(uint64(1_999_999), uint64(1_000_000), uint64(1), uint64(2))
 	f.Add(uint64(0), uint64(1), uint64(1), uint64(1))
+	f.Add(uint64(1), uint64(0x6666666666666666), uint64(1), uint64(0x6666666666666666))
 
 	f.Fuzz(func(t *testing.T, baseNum, baseDen, expNum, expDen uint64) {
-		if baseDen == 0 || expDen == 0 {
-			return
-		}
+		baseDen = baseDen%1_000_000_000_000 + 1
+		expDen = expDen%1_000_000_000_000 + 1
 		// Keep base in [0, 2.5] to exercise both valid and out-of-domain error paths.
 		base := NewBigDecFromBigInt(new(big.Int).SetUint64(baseNum % (baseDen*2 + baseDen/2 + 1))).
 			QuoTruncate(NewBigDecFromBigInt(new(big.Int).SetUint64(baseDen)))

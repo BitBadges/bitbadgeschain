@@ -582,11 +582,10 @@ func FuzzRecurringOwnershipTimes(f *testing.F) {
 	f.Add(uint64(0), uint64(100), uint64(50), int64(10))
 	f.Add(uint64(math.MaxUint64), uint64(10), uint64(5), int64(1_000))
 	f.Add(uint64(100), uint64(10), uint64(200), int64(50))
+	f.Add(uint64(10_000), uint64(5_000), uint64(1_000), int64(math.MinInt64))
 
 	f.Fuzz(func(t *testing.T, startTime, intervalLen, chargePeriod uint64, nowMs int64) {
-		if nowMs < 0 {
-			nowMs = -nowMs
-		}
+		nowMs = int64(uint64(nowMs) & math.MaxInt64)
 		ctx := sdk.Context{}.WithBlockTime(time.UnixMilli(nowMs))
 		inc := &IncrementedBalances{
 			StartBalances: []*Balance{{
