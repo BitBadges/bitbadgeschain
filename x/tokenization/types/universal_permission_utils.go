@@ -9,11 +9,16 @@ import (
 	sdkmath "cosmossdk.io/math"
 )
 
-// Helper functions to reduce repetition
+var maxUint64DefaultVal = sdkmath.NewUint(math.MaxUint64)
+
+// Helper functions to reduce repetition.
+// Reuses the immutable maxUint64DefaultVal while returning fresh struct instances
+// so mutating defaulted fields on a UniversalPermissionDetails can never alias
+// or corrupt global state across callers or goroutines.
 func createDummyUintRange() *UintRange {
 	return &UintRange{
-		Start: sdkmath.NewUint(math.MaxUint64),
-		End:   sdkmath.NewUint(math.MaxUint64),
+		Start: maxUint64DefaultVal,
+		End:   maxUint64DefaultVal,
 	}
 }
 

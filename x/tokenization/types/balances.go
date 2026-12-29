@@ -440,13 +440,11 @@ func SetBalances(newBalancesToSet []*Balance, balances []*Balance) ([]*Balance, 
 		for _, existingBalance := range newBalances {
 			if currBalance.Amount.Equal(existingBalance.Amount) {
 				if compareSlices(currBalance.TokenIds, existingBalance.TokenIds) {
-					existingBalance.OwnershipTimes = append(existingBalance.OwnershipTimes, currBalance.OwnershipTimes...)
-					existingBalance.OwnershipTimes = SortUintRangesAndMergeAdjacentAndIntersecting(existingBalance.OwnershipTimes)
+					existingBalance.OwnershipTimes = mergeNormalizedUintRanges(existingBalance.OwnershipTimes, currBalance.OwnershipTimes)
 					merged = true
 					break
 				} else if compareSlices(currBalance.OwnershipTimes, existingBalance.OwnershipTimes) {
-					existingBalance.TokenIds = append(existingBalance.TokenIds, currBalance.TokenIds...)
-					existingBalance.TokenIds = SortUintRangesAndMergeAdjacentAndIntersecting(existingBalance.TokenIds)
+					existingBalance.TokenIds = mergeNormalizedUintRanges(existingBalance.TokenIds, currBalance.TokenIds)
 					merged = true
 					break
 				}
@@ -462,6 +460,59 @@ func SetBalances(newBalancesToSet []*Balance, balances []*Balance) ([]*Balance, 
 	}
 
 	return newBalances, err
+}
+
+// mergeNormalizedUintRanges merges two already-normalized (sorted, non-overlapping,
+// non-adjacent) UintRange slices into the exact canonical result produced by
+// SortUintRangesAndMergeAdjacentAndIntersecting(append(existing, incoming...)).
+// When incoming starts at or after existing's tail (the common case in SetBalances
+// after deterministic sorting), it performs an O(len(incoming)) tail-merge in place
+// instead of re-sorting and cloning the entire slice on every merge step.
+func mergeNormalizedUintRanges(existing, incoming []*UintRange) []*UintRange {
+	if len(incoming) == 0 {
+		return existing
+	}
+	if len(existing) == 0 {
+		return DeepCopyRanges(incoming)
+	}
+
+	tail := existing[len(existing)-1]
+	head := incoming[0]
+	if tail.Start.GT(tail.End) || head.Start.LT(tail.Start) {
+		return SortUintRangesAndMergeAdjacentAndIntersecting(append(existing, incoming...))
+	}
+
+	// Verify incoming has no inverted ranges before mutating tail in place.
+	for _, r := range incoming {
+		if r.Start.GT(r.End) {
+			return SortUintRangesAndMergeAdjacentAndIntersecting(append(existing, incoming...))
+		}
+	}
+
+	for j, curr := range incoming {
+		if curr.End.LTE(tail.End) {
+			continue
+		}
+		if hasGapBetweenRanges(tail.End, curr.Start) {
+			for _, rem := range incoming[j:] {
+				existing = append(existing, CreateUintRange(rem.Start, rem.End))
+			}
+			break
+		}
+		tail.End = curr.End
+	}
+	return existing
+}
+
+// hasGapBetweenRanges reports whether currStart > tailEnd + 1 without ever
+// computing tailEnd + 1 (avoiding uint64/uint256 overflow at boundary values).
+func hasGapBetweenRanges(tailEnd, currStart sdkmath.Uint) bool {
+	if teBI, csBI := tailEnd.BigIntMut(), currStart.BigIntMut(); teBI.IsUint64() && csBI.IsUint64() {
+		te := teBI.Uint64()
+		cs := csBI.Uint64()
+		return cs > te && cs-1 > te
+	}
+	return currStart.GT(tailEnd) && currStart.SubUint64(1).GT(tailEnd)
 }
 
 func compareBalancesOrder(a, b *Balance) int {

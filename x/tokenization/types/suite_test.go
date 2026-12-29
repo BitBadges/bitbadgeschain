@@ -3,20 +3,21 @@ package types_test
 import (
 	"testing"
 
-	bitbadgesapp "github.com/bitbadges/bitbadgeschain/app"
+	"github.com/bitbadges/bitbadgeschain/app/params"
 
 	"github.com/stretchr/testify/suite"
 )
 
-// Bunch of weird config stuff to setup the app. Inherited most from Cosmos SDK tutorials and existing Cosmos SDK modules.
+func init() {
+	params.InitSDKConfigWithoutSeal()
+}
+
 type TestSuite struct {
 	suite.Suite
 }
 
-func (suite *TestSuite) SetupTest() {
-	_ = bitbadgesapp.Setup(
-		false,
-	)
+func (suite *TestSuite) SetupSuite() {
+	params.InitSDKConfigWithoutSeal()
 }
 
 func TestTokenizationTypesTestSuite(t *testing.T) {

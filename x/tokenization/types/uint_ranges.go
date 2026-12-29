@@ -25,6 +25,41 @@ func DeepCopyRanges(ranges []*UintRange) []*UintRange {
 
 // Search ID ranges for a specific ID. Returns [found, err].
 func SearchUintRangesForUint(id sdkmath.Uint, uintRanges []*UintRange) (bool, error) {
+	n := len(uintRanges)
+	if n == 0 {
+		return false, nil
+	}
+	if id.IsNil() {
+		return searchUintRangesForUintSlow(id, uintRanges)
+	}
+
+	// Zero-allocation single-pass fast path for strictly sorted, non-overlapping,
+	// valid ranges. Falls back to DeepCopy + SortUintRangesAndMerge if any range
+	// is nil, inverted, out of order, or overlapping so ErrRangesOverlap and all
+	// edge-case semantics remain 100% identical.
+	found := false
+	checked := false
+	var prevEnd sdkmath.Uint
+	for i := 0; i < n; i++ {
+		r := uintRanges[i]
+		if r == nil || r.Start.IsNil() || r.End.IsNil() || r.Start.GT(r.End) || (i > 0 && !prevEnd.LT(r.Start)) {
+			return searchUintRangesForUintSlow(id, uintRanges)
+		}
+		if !checked {
+			if r.Start.GT(id) {
+				checked = true
+			} else if r.End.GTE(id) {
+				found = true
+				checked = true
+			}
+		}
+		prevEnd = r.End
+	}
+
+	return found, nil
+}
+
+func searchUintRangesForUintSlow(id sdkmath.Uint, uintRanges []*UintRange) (bool, error) {
 	ranges := DeepCopyRanges(uintRanges)
 	ranges, err := SortUintRangesAndMerge(ranges, false)
 	if err != nil {

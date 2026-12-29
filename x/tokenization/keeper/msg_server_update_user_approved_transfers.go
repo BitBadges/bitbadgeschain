@@ -222,26 +222,18 @@ func (k msgServer) UpdateUserApprovals(goCtx context.Context, msg *types.MsgUpda
 
 	if msg.UpdateOutgoingApprovals {
 		outgoingChanges = ComputeOutgoingApprovalChanges(existingOutgoing, userBalance.OutgoingApprovals)
-		outgoingJSON := BuildOutgoingApprovalJSONMap(userBalance.OutgoingApprovals)
-		existingOutJSON := BuildOutgoingApprovalJSONMap(existingOutgoing)
-		for k, v := range existingOutJSON {
-			if _, ok := outgoingJSON[k]; !ok {
-				outgoingJSON[k] = v
-			}
+		if len(outgoingChanges) > 0 {
+			outgoingJSON := buildChangedOutgoingApprovalJSONMap(outgoingChanges, existingOutgoing, userBalance.OutgoingApprovals)
+			EmitApprovalChangeEventsWithJSON(ctx, collectionId, msg.Creator, outgoingChanges, outgoingJSON)
 		}
-		EmitApprovalChangeEventsWithJSON(ctx, collectionId, msg.Creator, outgoingChanges, outgoingJSON)
 	}
 
 	if msg.UpdateIncomingApprovals {
 		incomingChanges = ComputeIncomingApprovalChanges(existingIncoming, userBalance.IncomingApprovals)
-		incomingJSON := BuildIncomingApprovalJSONMap(userBalance.IncomingApprovals)
-		existingInJSON := BuildIncomingApprovalJSONMap(existingIncoming)
-		for k, v := range existingInJSON {
-			if _, ok := incomingJSON[k]; !ok {
-				incomingJSON[k] = v
-			}
+		if len(incomingChanges) > 0 {
+			incomingJSON := buildChangedIncomingApprovalJSONMap(incomingChanges, existingIncoming, userBalance.IncomingApprovals)
+			EmitApprovalChangeEventsWithJSON(ctx, collectionId, msg.Creator, incomingChanges, incomingJSON)
 		}
-		EmitApprovalChangeEventsWithJSON(ctx, collectionId, msg.Creator, incomingChanges, incomingJSON)
 	}
 
 	allChanges := append(outgoingChanges, incomingChanges...)
