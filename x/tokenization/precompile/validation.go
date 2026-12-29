@@ -2,7 +2,9 @@ package tokenization
 
 import (
 	"fmt"
+	"math"
 	"math/big"
+	"slices"
 
 	"github.com/ethereum/go-ethereum/common"
 )
@@ -98,15 +100,85 @@ func ValidateNonOverlappingRanges(ranges []struct {
 	Start *big.Int `json:"start"`
 	End   *big.Int `json:"end"`
 }, fieldName string) error {
-	if len(ranges) <= 1 {
+	n := len(ranges)
+	if n <= 1 {
 		return nil
 	}
 
-	// Using a simple O(n^2) comparison since arrays are typically small
+	// Single-pass validation and O(n) zero-allocation fast path when ranges are
+	// already strictly sorted and non-overlapping. Fall back to the legacy nested
+	// loop if any range is nil or inverted so edge-case behavior stays identical.
+	strictlyDisjoint := true
+	for i, r := range ranges {
+		if r.Start == nil || r.End == nil || r.Start.Cmp(r.End) > 0 {
+			return validateNonOverlappingRangesSlow(ranges, fieldName)
+		}
+		if i > 0 && strictlyDisjoint && ranges[i-1].End.Cmp(r.Start) >= 0 {
+			strictlyDisjoint = false
+		}
+	}
+	if strictlyDisjoint {
+		return nil
+	}
+
+	type indexedBigRange struct {
+		idx   int
+		start *big.Int
+		end   *big.Int
+	}
+	indexed := make([]indexedBigRange, n)
+	for i, r := range ranges {
+		indexed[i] = indexedBigRange{idx: i, start: r.Start, end: r.End}
+	}
+	slices.SortFunc(indexed, func(a, b indexedBigRange) int {
+		if c := a.start.Cmp(b.start); c != 0 {
+			return c
+		}
+		if a.idx < b.idx {
+			return -1
+		}
+		if a.idx > b.idx {
+			return 1
+		}
+		return 0
+	})
+
+	minI := math.MaxInt
+	maxEnd := indexed[0].end
+	for p := 0; p < n; p++ {
+		overlaps := (p > 0 && indexed[p].start.Cmp(maxEnd) <= 0) ||
+			(p+1 < n && indexed[p+1].start.Cmp(indexed[p].end) <= 0)
+		if overlaps && indexed[p].idx < minI {
+			minI = indexed[p].idx
+		}
+		if indexed[p].end.Cmp(maxEnd) > 0 {
+			maxEnd = indexed[p].end
+		}
+	}
+	if minI == math.MaxInt {
+		return nil
+	}
+
+	ri := ranges[minI]
+	for j := minI + 1; j < n; j++ {
+		rj := ranges[j]
+		if ri.Start.Cmp(rj.End) <= 0 && rj.Start.Cmp(ri.End) <= 0 {
+			return ErrInvalidInput(fmt.Sprintf("%s contains overlapping ranges: [%s, %s] and [%s, %s]",
+				fieldName,
+				ri.Start.String(), ri.End.String(),
+				rj.Start.String(), rj.End.String()))
+		}
+	}
+
+	return nil
+}
+
+func validateNonOverlappingRangesSlow(ranges []struct {
+	Start *big.Int `json:"start"`
+	End   *big.Int `json:"end"`
+}, fieldName string) error {
 	for i := 0; i < len(ranges); i++ {
 		for j := i + 1; j < len(ranges); j++ {
-			// Check if ranges[i] and ranges[j] overlap
-			// Ranges overlap if: start_i <= end_j AND start_j <= end_i
 			if ranges[i].Start.Cmp(ranges[j].End) <= 0 && ranges[j].Start.Cmp(ranges[i].End) <= 0 {
 				return ErrInvalidInput(fmt.Sprintf("%s contains overlapping ranges: [%s, %s] and [%s, %s]",
 					fieldName,
@@ -115,7 +187,6 @@ func ValidateNonOverlappingRanges(ranges []struct {
 			}
 		}
 	}
-
 	return nil
 }
 

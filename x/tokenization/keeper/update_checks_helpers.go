@@ -3,6 +3,7 @@ package keeper
 import (
 	"bytes"
 	"math"
+	"slices"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -79,6 +80,8 @@ func GetFirstMatchOnlyWithApprovalCriteria(ctx sdk.Context, permissions []*types
 		initiatedByList := types.GetListWithOptions(permission.InitiatedByList, permission.UsesInitiatedByList)
 		approvalIdList := types.GetListWithOptions(permission.ApprovalIdList, permission.UsesApprovalId)
 
+		// complexity-ok: each Cartesian expansion step invokes types.GetOverlapsAndNonOverlaps,
+		// which meters 20 gas per UniversalRemoveOverlaps call (consensus-gas-locked).
 		for _, tokenId := range tokenIds {
 			for _, timelineTime := range timelineTimes {
 				for _, transferTime := range transferTimes {
@@ -152,19 +155,28 @@ func GetFirstMatchOnlyWithApprovalCriteria(ctx sdk.Context, permissions []*types
 
 	// It is first match only, so we can do this
 	// To help with determinism in comparing later, we sort by token ID
-	returnArr := []*types.UniversalPermissionDetails{}
-	for _, handledItem := range handled {
-		idxToInsert := 0
-		for idxToInsert < len(returnArr) && handledItem.TokenId.Start.GT(returnArr[idxToInsert].TokenId.Start) {
-			idxToInsert++
-		}
+	return sortPermissionDetailsByTokenIDStart(handled), nil
+}
 
-		returnArr = append(returnArr, nil)
-		copy(returnArr[idxToInsert+1:], returnArr[idxToInsert:])
-		returnArr[idxToInsert] = handledItem
+// sortPermissionDetailsByTokenIDStart sorts handled ascending by TokenId.Start in O(n log n)
+// while reversing ties on equal TokenId.Start to match the exact output order of the
+// original strict-GT insertion sort (including non-nil empty slice semantics).
+func sortPermissionDetailsByTokenIDStart(handled []*types.UniversalPermissionDetails) []*types.UniversalPermissionDetails {
+	n := len(handled)
+	returnArr := make([]*types.UniversalPermissionDetails, n)
+	for i, item := range handled {
+		returnArr[n-1-i] = item
 	}
-
-	return returnArr, nil
+	slices.SortStableFunc(returnArr, func(a, b *types.UniversalPermissionDetails) int {
+		if a.TokenId.Start.LT(b.TokenId.Start) {
+			return -1
+		}
+		if a.TokenId.Start.GT(b.TokenId.Start) {
+			return 1
+		}
+		return 0
+	})
+	return returnArr
 }
 
 func (k Keeper) GetDetailsToCheck(ctx sdk.Context, collection *types.TokenCollection, oldApprovals []*types.CollectionApproval, newApprovals []*types.CollectionApproval) ([]*types.UniversalPermissionDetails, error) {
@@ -242,19 +254,11 @@ func (k Keeper) GetDetailsToCheck(ctx sdk.Context, collection *types.TokenCollec
 					different = true
 				} else {
 					for i := 0; i < len(oldVal); i++ {
-						oldApprovalCriteria := oldVal[i].ApprovalCriteria
-						newApprovalCriteria := newVal[i].ApprovalCriteria
-						// Compare approval criteria using deterministic binary marshaling.
-						if !approvalCriteriaEqual(oldApprovalCriteria, newApprovalCriteria) {
+						if oldVal[i].Uri != newVal[i].Uri ||
+							oldVal[i].CustomData != newVal[i].CustomData ||
+							!approvalCriteriaEqual(oldVal[i].ApprovalCriteria, newVal[i].ApprovalCriteria) {
 							different = true
-						}
-						// Check URI changes
-						if oldVal[i].Uri != newVal[i].Uri {
-							different = true
-						}
-						// Check custom data changes
-						if oldVal[i].CustomData != newVal[i].CustomData {
-							different = true
+							break
 						}
 					}
 				}

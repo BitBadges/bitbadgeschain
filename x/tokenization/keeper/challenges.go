@@ -66,6 +66,7 @@ func (k Keeper) HandleMerkleChallenges(
 		}
 	}
 
+	proofLengthsValidated := false
 	for _, challenge := range challenges {
 		if challenge == nil || challenge.Root == "" {
 			detErrMsg := "challenge is nil or has empty root"
@@ -80,15 +81,21 @@ func (k Keeper) HandleMerkleChallenges(
 		}
 
 		// Additional validation: check actual proof lengths before processing to prevent DoS
-		for _, proof := range merkleProofs {
-			if len(proof.Aunts) > MaxMerkleProofLength {
-				detErrMsg := fmt.Sprintf("proof length %d exceeds maximum allowed %d", len(proof.Aunts), MaxMerkleProofLength)
-				return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		if !proofLengthsValidated {
+			for _, proof := range merkleProofs {
+				if len(proof.Aunts) > MaxMerkleProofLength {
+					detErrMsg := fmt.Sprintf("proof length %d exceeds maximum allowed %d", len(proof.Aunts), MaxMerkleProofLength)
+					return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+				}
 			}
+			proofLengthsValidated = true
 		}
 
 		challengeId := challenge.ChallengeTrackerId
 		root := challenge.Root
+		// ExpectedProofLength is already bounded by MaxMerkleProofLength (<= 63), so 2^depth fits in uint64.
+		expectedProofLen := challenge.ExpectedProofLength.Uint64()
+		leftmostLeafIndex := sdkmath.NewUint(uint64(1) << expectedProofLen)
 		hasValidSolution := false
 
 		// Validate algorithm-specific leaf signer configuration once per challenge.
@@ -238,11 +245,6 @@ func (k Keeper) HandleMerkleChallenges(
 
 				// Get leftmost leaf index for layer === challenge.ExpectedProofLength
 				leafIndex := GetLeafIndex(proof.Aunts)
-				leftmostLeafIndex := sdkmath.NewUint(1)
-
-				for i := sdkmath.NewUint(0); i.LT(challenge.ExpectedProofLength); i = i.Add(sdkmath.NewUint(1)) {
-					leftmostLeafIndex = leftmostLeafIndex.Mul(sdkmath.NewUint(2))
-				}
 
 				// Predefined balances challenge tracker = current challenge tracker
 				useLeafIndexForTransferOrder := false
@@ -558,6 +560,24 @@ func CheckMerklePath(ctx sdk.Context, leaf string, expectedRoot string, aunts []
 }
 
 func GetLeafIndex(aunts []*types.MerklePathItem) sdkmath.Uint {
+	// Fast zero-loop-allocation path when the shifted leaf index fits in uint64
+	// (starting from 1, at most 62 left shifts keep the result <= 2^63 - 1).
+	if len(aunts) <= 62 {
+		var leafIdx uint64 = 1
+		for i := len(aunts) - 1; i >= 0; i-- {
+			aunt := aunts[i]
+			if aunt == nil {
+				continue
+			}
+			if aunt.OnRight {
+				leafIdx <<= 1
+			} else {
+				leafIdx = (leafIdx << 1) | 1
+			}
+		}
+		return sdkmath.NewUint(leafIdx)
+	}
+
 	leafIndex := sdkmath.NewUint(1)
 	// iterate through msg.WhitelistProof.Aunts backwards
 	for i := len(aunts) - 1; i >= 0; i-- {

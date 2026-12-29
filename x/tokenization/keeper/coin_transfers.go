@@ -126,13 +126,24 @@ func (k Keeper) ExecuteCoinTransfers(
 	// Enforce UserApprovalSettings allowed denoms from collection-level for user-level coin transfers
 	if userApprovalSettings != nil && (approvalLevel == "incoming" || approvalLevel == "outgoing") {
 		if len(userApprovalSettings.AllowedDenoms) > 0 {
+			var allowedSet map[string]struct{}
+			if len(userApprovalSettings.AllowedDenoms) > 8 {
+				allowedSet = make(map[string]struct{}, len(userApprovalSettings.AllowedDenoms))
+				for _, denom := range userApprovalSettings.AllowedDenoms {
+					allowedSet[denom] = struct{}{}
+				}
+			}
 			for _, ct := range coinTransfers {
 				for _, coin := range ct.Coins {
 					allowed := false
-					for _, denom := range userApprovalSettings.AllowedDenoms {
-						if coin.Denom == denom {
-							allowed = true
-							break
+					if allowedSet != nil {
+						_, allowed = allowedSet[coin.Denom]
+					} else {
+						for _, denom := range userApprovalSettings.AllowedDenoms {
+							if coin.Denom == denom {
+								allowed = true
+								break
+							}
 						}
 					}
 					if !allowed {
