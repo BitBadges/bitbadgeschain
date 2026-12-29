@@ -17,7 +17,7 @@ import (
 // TestLegacyGovRouterKeepsBaseGovRoute pins the gov legacy-content router
 // wiring after x/params removal in Cosmos SDK v0.55.
 func TestLegacyGovRouterKeepsBaseGovRoute(t *testing.T) {
-	app := Setup(false)
+	app, _ := setupSharedTestAppCtx()
 	router := app.GovKeeper.LegacyRouter()
 
 	require.True(t, router.HasRoute(govtypes.RouterKey),
@@ -30,8 +30,7 @@ func TestLegacyGovRouterKeepsBaseGovRoute(t *testing.T) {
 // ParameterChangeProposal entries decode cleanly for queries and genesis export
 // while keeping the params legacy gov route unregistered.
 func TestLegacyParameterChangeProposalDecodeAndExport(t *testing.T) {
-	testApp := Setup(false)
-	ctx := testApp.NewContext(false)
+	testApp, ctx := setupSharedTestAppCtx()
 
 	require.False(t, testApp.GovKeeper.LegacyRouter().HasRoute("params"))
 	require.True(t, testApp.GovKeeper.LegacyRouter().HasRoute(govtypes.RouterKey))

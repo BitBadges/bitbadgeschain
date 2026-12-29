@@ -13,8 +13,7 @@ import (
 )
 
 func TestV36MigratesLegacyPoolManagerParams(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 
 	adminAddr := sdk.AccAddress("poolmanager_admin___").String()
 	whitelistAddr := sdk.AccAddress("poolmanager_wl______").String()
@@ -68,8 +67,7 @@ func TestV36MigratesLegacyPoolManagerParams(t *testing.T) {
 }
 
 func TestV36PoolManagerMigrationFallsBackToDefaults(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 
 	require.NoError(t, v36.CustomUpgradeHandlerLogic(ctx, v36.Keepers{
 		Account:         app.AccountKeeper,
@@ -82,8 +80,7 @@ func TestV36PoolManagerMigrationFallsBackToDefaults(t *testing.T) {
 }
 
 func TestV36KeyRotationFeePoolAccountWired(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 
 	macc := app.AccountKeeper.GetModuleAccount(ctx, stakingtypes.KeyRotationFeePoolName)
 	require.NotNil(t, macc)
@@ -92,8 +89,7 @@ func TestV36KeyRotationFeePoolAccountWired(t *testing.T) {
 }
 
 func TestV36ConvertsExistingBaseAccountAtKeyRotationFeePool(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 
 	addr := app.AccountKeeper.GetModuleAddress(stakingtypes.KeyRotationFeePoolName)
 	require.NotNil(t, addr)

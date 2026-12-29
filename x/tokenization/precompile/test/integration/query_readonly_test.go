@@ -21,7 +21,7 @@ import (
 // from inside a transaction (a plain call to the precompile, or a contract
 // that uses CALL rather than STATICCALL).
 type QueryReadOnlyTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestQueryReadOnlyTestSuite(t *testing.T) {

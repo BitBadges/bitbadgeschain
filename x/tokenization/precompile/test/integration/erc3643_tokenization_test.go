@@ -23,7 +23,7 @@ import (
 // totalSupply through the EVM, so the sample's precompile calls are checked
 // against the real ABI rather than only compiled.
 type ERC3643TokenizationTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestERC3643TokenizationTestSuite(t *testing.T) {

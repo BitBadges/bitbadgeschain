@@ -19,8 +19,7 @@ func TestSendmanagerPublicBankPolicy(t *testing.T) {
 			name = "restricted recipient"
 		}
 		t.Run(name, func(t *testing.T) {
-			app := Setup(false)
-			ctx := app.NewContext(false)
+			app, ctx := setupSharedTestAppCtx()
 			sender := sdk.AccAddress(newEVMAddress(t).Bytes())
 			receiver := sdk.AccAddress(newEVMAddress(t).Bytes())
 			funds := sdk.NewCoins(sdk.NewInt64Coin(appparams.BaseCoinUnit, 10))
@@ -46,8 +45,7 @@ func TestSendmanagerPublicBankPolicy(t *testing.T) {
 }
 
 func TestIBCReceiveRejectsBlockedModuleAccounts(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	for _, name := range []string{"gamm", "tokenization", "evm", "precisebank"} {
 		receiver := authtypes.NewModuleAddress(name)
 		err := app.TransferKeeper.OnRecvPacket(ctx, transfertypes.InternalTransferRepresentation{

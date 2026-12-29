@@ -2,6 +2,7 @@ package client_test
 
 import (
 	"math/big"
+	"sync"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
@@ -29,10 +30,26 @@ func TestPrimitiveRouteLengths(t *testing.T) {
 	}
 }
 
+var (
+	sharedClientHelperOnce sync.Once
+	sharedClientHelper     *apptesting.KeeperTestHelper
+)
+
+func newIsolatedHelper(t *testing.T) *apptesting.KeeperTestHelper {
+	t.Helper()
+	sharedClientHelperOnce.Do(func() {
+		h := new(apptesting.KeeperTestHelper)
+		h.SetT(t)
+		h.Reset()
+		sharedClientHelper = h
+	})
+	sharedClientHelper.SetT(t)
+	sharedClientHelper.Reset()
+	return sharedClientHelper
+}
+
 func TestPrimitiveExactOutMatchesStructuredRoutes(t *testing.T) {
-	s := new(apptesting.KeeperTestHelper)
-	s.SetT(t)
-	s.Setup()
+	s := newIsolatedHelper(t)
 	pool := s.PrepareBalancerPoolWithCoins(sdk.NewInt64Coin("uatom", 1000000), sdk.NewInt64Coin("uosmo", 1000000))
 	q := client.NewQuerier(&s.App.PoolManagerKeeper)
 	expected, err := q.EstimateSwapExactAmountOut(s.Ctx, types.EstimateSwapExactAmountOutRequest{TokenOut: "10uosmo", Routes: []types.SwapAmountOutRoute{{PoolId: pool, TokenInDenom: "uatom"}}})
@@ -43,9 +60,7 @@ func TestPrimitiveExactOutMatchesStructuredRoutes(t *testing.T) {
 }
 
 func TestTradingPairFeeQueryMatchesAliasExecutionExemption(t *testing.T) {
-	s := new(apptesting.KeeperTestHelper)
-	s.SetT(t)
-	s.Setup()
+	s := newIsolatedHelper(t)
 	s.App.PoolManagerKeeper.SetDenomPairTakerFee(s.Ctx, "badgeslp:1:alias", "ubadge", sdkmath.LegacyMustNewDecFromStr("0.1"))
 	response, err := client.NewQuerier(&s.App.PoolManagerKeeper).TradingPairTakerFee(s.Ctx, types.TradingPairTakerFeeRequest{Denom_0: "badgeslp:1:alias", Denom_1: "ubadge"})
 	require.NoError(t, err)
@@ -53,9 +68,7 @@ func TestTradingPairFeeQueryMatchesAliasExecutionExemption(t *testing.T) {
 }
 
 func TestEstimateTradeBasedOnPriceImpactValidationAndOverflowSafety(t *testing.T) {
-	s := new(apptesting.KeeperTestHelper)
-	s.SetT(t)
-	s.Setup()
+	s := newIsolatedHelper(t)
 	pool := s.PrepareBalancerPoolWithCoins(sdk.NewInt64Coin("uatom", 1_000_000), sdk.NewInt64Coin("uosmo", 1_000_000))
 	q := client.NewQuerier(&s.App.PoolManagerKeeper)
 
@@ -149,4 +162,48 @@ func TestEstimateTradeBasedOnPriceImpactValidationAndOverflowSafety(t *testing.T
 		require.True(t, resp.InputCoin.Amount.IsPositive())
 		require.True(t, resp.OutputCoin.Amount.IsPositive())
 	})
+}
+
+func TestTotalPoolLiquidityAndPoolListQueries(t *testing.T) {
+	s := newIsolatedHelper(t)
+	q := client.NewQuerier(&s.App.PoolManagerKeeper)
+
+	// Empty state returns nil slices without error.
+	emptyAll, err := q.AllPools(s.Ctx, types.AllPoolsRequest{})
+	require.NoError(t, err)
+	require.Nil(t, emptyAll.Pools)
+
+	emptyByDenom, err := q.ListPoolsByDenom(s.Ctx, types.ListPoolsByDenomRequest{Denom: "uatom"})
+	require.NoError(t, err)
+	require.Nil(t, emptyByDenom.Pools)
+
+	// PoolId 0 returns InvalidArgument; missing pool returns Internal.
+	_, err = q.TotalPoolLiquidity(s.Ctx, types.TotalPoolLiquidityRequest{PoolId: 0})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	_, err = q.TotalPoolLiquidity(s.Ctx, types.TotalPoolLiquidityRequest{PoolId: 99999})
+	require.Equal(t, codes.Internal, status.Code(err))
+
+	// Valid pools return exact liquidity and filtered listings.
+	coinA := sdk.NewInt64Coin("uatom", 1_000_000)
+	coinB := sdk.NewInt64Coin("uosmo", 2_000_000)
+	coinC := sdk.NewInt64Coin("uion", 3_000_000)
+	pool1 := s.PrepareBalancerPoolWithCoins(coinA, coinB)
+	pool2 := s.PrepareBalancerPoolWithCoins(coinB, coinC)
+
+	liqResp, err := q.TotalPoolLiquidity(s.Ctx, types.TotalPoolLiquidityRequest{PoolId: pool1})
+	require.NoError(t, err)
+	require.Equal(t, sdk.NewCoins(coinA, coinB), liqResp.Liquidity)
+
+	allResp, err := q.AllPools(s.Ctx, types.AllPoolsRequest{})
+	require.NoError(t, err)
+	require.Len(t, allResp.Pools, 2)
+
+	byOsmo, err := q.ListPoolsByDenom(s.Ctx, types.ListPoolsByDenomRequest{Denom: "uosmo"})
+	require.NoError(t, err)
+	require.Len(t, byOsmo.Pools, 2)
+
+	byAtom, err := q.ListPoolsByDenom(s.Ctx, types.ListPoolsByDenomRequest{Denom: "uatom"})
+	require.NoError(t, err)
+	require.Len(t, byAtom.Pools, 1)
+	_ = pool2
 }

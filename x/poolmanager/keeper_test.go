@@ -15,6 +15,9 @@ import (
 
 type KeeperTestSuite struct {
 	apptesting.KeeperTestHelper
+
+	defaultPoolRoutes  map[types.PoolType]types.PoolModuleI
+	defaultPoolModules []types.PoolModuleI
 }
 
 const testExpectedPoolId = 3
@@ -72,7 +75,20 @@ func TestKeeperTestSuite(t *testing.T) {
 }
 
 func (s *KeeperTestSuite) SetupTest() {
-	s.Setup()
+	s.Reset()
+	if s.defaultPoolRoutes == nil {
+		s.defaultPoolRoutes = s.App.PoolManagerKeeper.GetPoolRoutesUnsafe()
+		s.defaultPoolModules = s.App.PoolManagerKeeper.GetPoolModulesUnsafe()
+	} else {
+		routes := make(map[types.PoolType]types.PoolModuleI, len(s.defaultPoolRoutes))
+		for pt, mod := range s.defaultPoolRoutes {
+			routes[pt] = mod
+		}
+		modules := make([]types.PoolModuleI, len(s.defaultPoolModules))
+		copy(modules, s.defaultPoolModules)
+		s.App.PoolManagerKeeper.SetPoolRoutesUnsafe(routes)
+		s.App.PoolManagerKeeper.SetPoolModulesUnsafe(modules)
+	}
 
 	// Set the bond denom to be uosmo to make volume tracking tests more readable.
 	skParams, err := s.App.StakingKeeper.GetParams(s.Ctx)

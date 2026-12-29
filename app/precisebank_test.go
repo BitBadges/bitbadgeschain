@@ -10,8 +10,7 @@ import (
 // TestPreciseBankDenomMetadata verifies that the denom metadata is correctly set up
 // for both ubadge and abadge denominations.
 func TestPreciseBankDenomMetadata(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 
 	// Ensure EVM params are configured correctly
 	evmParams := app.EVMKeeper.GetParams(ctx)

@@ -189,6 +189,7 @@ func mustNewTwoAssetPool(t *testing.T, balA, balB osmomath.Int, wA, wB int64, sw
 // across 1,000 deterministic randomized cases covering reserves from 1 to 10^30,
 // asymmetric weights (1:99, 50:50, 1:1000000, etc.), and fees [0, 0.5).
 func TestBalancerSwapInvariants_Randomized(t *testing.T) {
+	t.Parallel()
 	ctx := sdk.Context{}
 	rng := rand.New(rand.NewSource(180402))
 
@@ -325,6 +326,7 @@ func TestBalancerSwapInvariants_Randomized(t *testing.T) {
 // across 600 randomized configurations for monotonicity, value-per-share conservation,
 // and join->exit round-trip no-profit guarantees.
 func TestBalancerSingleAssetLPInvariants_Randomized(t *testing.T) {
+	t.Parallel()
 	ctx := sdk.Context{}
 	rng := rand.New(rand.NewSource(180403))
 

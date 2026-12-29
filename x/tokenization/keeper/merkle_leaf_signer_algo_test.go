@@ -77,8 +77,8 @@ func setupLegacyCollectionWithInvariants(
 }
 
 func TestMerkleChallengeLeafSignerAlgorithm_EnforcedOnNewAndModifiedApprovals(t *testing.T) {
-	app := bitbadgesapp.Setup(false)
-	ctx := app.BaseApp.NewContext(false).WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+	app, baseCtx := newSharedBaseTestEnv()
+	ctx := baseCtx.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 	msgServer := keeper.NewMsgServerImpl(app.TokenizationKeeper)
 
 	for _, addrStr := range []string{alice, bob} {
@@ -509,8 +509,8 @@ func TestMerkleChallengeLeafSignerAlgorithm_EnforcedOnNewAndModifiedApprovals(t 
 		exported := tokenizationmodule.ExportGenesis(ctx, *app.TokenizationKeeper)
 		require.NoError(t, exported.Validate())
 
-		app2 := bitbadgesapp.Setup(false)
-		ctx2 := app2.BaseApp.NewContext(false).WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
+		app2, baseCtx2 := newSharedBaseTestEnv()
+		ctx2 := baseCtx2.WithChainID("bitbadges-1").WithGasMeter(storetypes.NewInfiniteGasMeter())
 		tokenizationmodule.InitGenesis(ctx2, *app2.TokenizationKeeper, *exported)
 
 		reloadedCol, found := app2.TokenizationKeeper.GetCollectionFromStore(ctx2, colId)

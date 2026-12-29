@@ -21,8 +21,8 @@ func (acknowledgementSink) WriteAcknowledgement(sdk.Context, ibcexported.PacketI
 }
 
 func TestCombinedHooksFinalizePendingReceive(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false).WithBlockHeight(1)
+	app, ctx := setupSharedTestAppCtx()
+	ctx = ctx.WithBlockHeight(1)
 	packet := channeltypes.Packet{Sequence: 7, SourcePort: "transfer", SourceChannel: "channel-0", DestinationPort: "transfer", DestinationChannel: "channel-1"}
 	data := transfertypes.FungibleTokenPacketData{Denom: "transfer/channel-0/uatom", Amount: "500", Sender: "sender", Receiver: "receiver"}
 	var err error

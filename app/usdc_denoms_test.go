@@ -97,8 +97,7 @@ func TestUSDCDenomsAreDistinct(t *testing.T) {
 // the full current params with the canonical denom appended, never a partial
 // object. The test mirrors that by mutating a queried copy.
 func TestGovUpdateParamsAllowsInjectiveUSDC(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	tk := app.TokenizationKeeper
 
 	// Pre-cutover mainnet state: canonical denom absent.

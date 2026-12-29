@@ -10,7 +10,7 @@ import (
 )
 
 type SecurityTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestSecurityTestSuite(t *testing.T) {
@@ -18,7 +18,7 @@ func TestSecurityTestSuite(t *testing.T) {
 }
 
 func (suite *SecurityTestSuite) SetupTest() {
-	suite.TestSuite.SetupTest()
+	suite.BaseTestSuite.SetupTest()
 }
 
 // =============================================================================
@@ -32,7 +32,7 @@ func (suite *SecurityTestSuite) TestSelfTransfer_Prevented() {
 
 	// Create a collection with bob as creator (gets tokens minted to him)
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Try to transfer from bob to bob (self-transfer)
@@ -80,11 +80,11 @@ func (suite *SecurityTestSuite) TestPermissionImmutability_CannotUpdateCustomDat
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Try to update custom data (should fail)
-	err = UpdateCollection(&suite.TestSuite, wctx, &types.MsgUniversalUpdateCollection{
+	err = UpdateCollection(&suite.BaseTestSuite, wctx, &types.MsgUniversalUpdateCollection{
 		Creator:          bob,
 		CollectionId:     sdkmath.NewUint(1),
 		UpdateCustomData: true,
@@ -110,11 +110,11 @@ func (suite *SecurityTestSuite) TestPermissionImmutability_CannotChangeLockedMan
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Try to change manager (should fail since updating manager is forbidden)
-	err = UpdateCollection(&suite.TestSuite, wctx, &types.MsgUniversalUpdateCollection{
+	err = UpdateCollection(&suite.BaseTestSuite, wctx, &types.MsgUniversalUpdateCollection{
 		Creator:       bob,
 		CollectionId:  sdkmath.NewUint(1),
 		UpdateManager: true,
@@ -134,16 +134,16 @@ func (suite *SecurityTestSuite) TestManagerAuthorization_NonManagerCannotUpdate(
 
 	// Create a collection with bob as manager
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify bob is the manager
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().Equal(bob, collection.Manager)
 
 	// Alice (non-manager) trying to update custom data should fail
-	err = UpdateCollection(&suite.TestSuite, wctx, &types.MsgUniversalUpdateCollection{
+	err = UpdateCollection(&suite.BaseTestSuite, wctx, &types.MsgUniversalUpdateCollection{
 		Creator:          alice, // Not the manager
 		CollectionId:     sdkmath.NewUint(1),
 		UpdateCustomData: true,
@@ -168,11 +168,11 @@ func (suite *SecurityTestSuite) TestCollectionInvariant_MaxSupplyEnforced() {
 		MaxSupplyPerId: sdkmath.NewUint(1), // Only 1 of each token allowed
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// The initial mint gives bob tokens. Verify collection was created
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection)
 	suite.Require().NotNil(collection.Invariants)
@@ -190,11 +190,11 @@ func (suite *SecurityTestSuite) TestCollectionInvariant_NoCustomOwnershipTimes()
 		NoCustomOwnershipTimes: true,
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Collection should be created successfully
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().NotNil(collection)
 	suite.Require().NotNil(collection.Invariants)
@@ -212,7 +212,7 @@ func (suite *SecurityTestSuite) TestTransfer_InsufficientBalance() {
 
 	// Create a collection
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Try to transfer more than bob has
@@ -245,7 +245,7 @@ func (suite *SecurityTestSuite) TestTransfer_UnauthorizedInitiator() {
 
 	// Create a collection
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Charlie tries to transfer bob's tokens (should fail - not authorized)
@@ -293,11 +293,11 @@ func (suite *SecurityTestSuite) TestPermissionImmutability_CannotClearForbiddenT
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Try to change the permission to permitted (should fail - can't change frozen permissions)
-	err = UpdateCollection(&suite.TestSuite, wctx, &types.MsgUniversalUpdateCollection{
+	err = UpdateCollection(&suite.BaseTestSuite, wctx, &types.MsgUniversalUpdateCollection{
 		Creator:                     bob,
 		CollectionId:                sdkmath.NewUint(1),
 		UpdateCollectionPermissions: true,
@@ -329,11 +329,11 @@ func (suite *SecurityTestSuite) TestPermissionImmutability_MetadataUpdatesForbid
 		},
 	}
 
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Try to update collection metadata (should fail)
-	err = UpdateCollection(&suite.TestSuite, wctx, &types.MsgUniversalUpdateCollection{
+	err = UpdateCollection(&suite.BaseTestSuite, wctx, &types.MsgUniversalUpdateCollection{
 		Creator:                  bob,
 		CollectionId:             sdkmath.NewUint(1),
 		UpdateCollectionMetadata: true,
@@ -354,11 +354,11 @@ func (suite *SecurityTestSuite) TestGovernanceAuthority_CanBypassManagerCheck() 
 
 	// Create a collection with bob as manager
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Verify bob is the manager
-	collection, err := GetCollection(&suite.TestSuite, wctx, sdkmath.NewUint(1))
+	collection, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
 	suite.Require().NoError(err)
 	suite.Require().Equal(bob, collection.Manager)
 
@@ -381,11 +381,11 @@ func (suite *SecurityTestSuite) TestGovernanceAuthority_NonGovNonManagerFails() 
 
 	// Create a collection with bob as manager
 	collectionsToCreate := GetCollectionsToCreate()
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Charlie (not manager, not governance) trying to update should fail
-	err = UpdateCollection(&suite.TestSuite, wctx, &types.MsgUniversalUpdateCollection{
+	err = UpdateCollection(&suite.BaseTestSuite, wctx, &types.MsgUniversalUpdateCollection{
 		Creator:          charlie,
 		CollectionId:     sdkmath.NewUint(1),
 		UpdateCustomData: true,

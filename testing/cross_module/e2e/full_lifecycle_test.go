@@ -5,10 +5,12 @@ package e2e
 
 import (
 	"math"
+	"sync"
 	"testing"
 	"time"
 
 	sdkmath "cosmossdk.io/math"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
@@ -39,6 +41,13 @@ func singleTokenRange(id uint64) []*tokenizationtypes.UintRange {
 	}
 }
 
+var (
+	sharedLifecycleOnce  sync.Once
+	sharedLifecycleApp   *app.App
+	sharedLifecycleCtx   sdk.Context
+	sharedLifecycleAddrs []sdk.AccAddress
+)
+
 func setupLifecycleEnv(t *testing.T) (
 	*app.App,
 	sdk.Context,
@@ -49,34 +58,49 @@ func setupLifecycleEnv(t *testing.T) (
 	managersplittertypes.MsgServer,
 ) {
 	t.Helper()
-	bbApp := app.Setup(false)
-	ctx := bbApp.NewContext(false).WithBlockTime(time.Unix(1_700_000_000, 0).UTC()).WithBlockHeight(10)
+	sharedLifecycleOnce.Do(func() {
+		bbApp := app.Setup(false)
+		ctx := bbApp.NewContext(false).WithBlockTime(time.Unix(1_700_000_000, 0).UTC()).WithBlockHeight(10)
 
-	// Deterministic test addresses.
-	addrs := make([]sdk.AccAddress, 4)
-	for i := range addrs {
-		b := make([]byte, 20)
-		b[0] = 0xAA
-		b[19] = byte(i + 1)
-		addr := sdk.AccAddress(b)
-		addrs[i] = addr
-		acc := bbApp.AccountKeeper.NewAccountWithAddress(ctx, addr)
-		bbApp.AccountKeeper.SetAccount(ctx, acc)
-		// Fund with ubadge (9-decimal production baseline: 100_000 BADGE = 100_000e9 ubadge) and uatom.
-		funds := sdk.NewCoins(
-			sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(100_000_000_000_000)),
-			sdk.NewCoin("uatom", sdkmath.NewInt(100_000_000_000)),
-		)
-		require.NoError(t, bbApp.BankKeeper.MintCoins(ctx, "mint", funds))
-		require.NoError(t, bbApp.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", addr, funds))
-	}
+		// Deterministic test addresses.
+		addrs := make([]sdk.AccAddress, 4)
+		for i := range addrs {
+			b := make([]byte, 20)
+			b[0] = 0xAA
+			b[19] = byte(i + 1)
+			addr := sdk.AccAddress(b)
+			addrs[i] = addr
+			acc := bbApp.AccountKeeper.NewAccountWithAddress(ctx, addr)
+			bbApp.AccountKeeper.SetAccount(ctx, acc)
+			// Fund with ubadge (9-decimal production baseline: 100_000 BADGE = 100_000e9 ubadge) and uatom.
+			funds := sdk.NewCoins(
+				sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(100_000_000_000_000)),
+				sdk.NewCoin("uatom", sdkmath.NewInt(100_000_000_000)),
+			)
+			require.NoError(t, bbApp.BankKeeper.MintCoins(ctx, "mint", funds))
+			require.NoError(t, bbApp.BankKeeper.SendCoinsFromModuleToAccount(ctx, "mint", addr, funds))
+		}
 
-	tokSrv := tokenizationkeeper.NewMsgServerImpl(bbApp.TokenizationKeeper)
-	gammSrv := gammkeeper.NewMsgServerImpl(&bbApp.GammKeeper)
-	sendSrv := sendmanagerkeeper.NewMsgServerImpl(bbApp.SendmanagerKeeper)
-	splitSrv := managersplitterkeeper.NewMsgServerImpl(bbApp.ManagerSplitterKeeper)
+		sharedLifecycleApp = bbApp
+		sharedLifecycleCtx = ctx
+		sharedLifecycleAddrs = addrs
+	})
 
-	return bbApp, ctx, addrs, tokSrv, gammSrv, sendSrv, splitSrv
+	sharedLifecycleApp.PoolManagerKeeper.ResetCaches()
+	ctx, _ := sharedLifecycleCtx.CacheContext()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithBlockGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithEventManager(sdk.NewEventManager())
+
+	addrs := make([]sdk.AccAddress, len(sharedLifecycleAddrs))
+	copy(addrs, sharedLifecycleAddrs)
+
+	tokSrv := tokenizationkeeper.NewMsgServerImpl(sharedLifecycleApp.TokenizationKeeper)
+	gammSrv := gammkeeper.NewMsgServerImpl(&sharedLifecycleApp.GammKeeper)
+	sendSrv := sendmanagerkeeper.NewMsgServerImpl(sharedLifecycleApp.SendmanagerKeeper)
+	splitSrv := managersplitterkeeper.NewMsgServerImpl(sharedLifecycleApp.ManagerSplitterKeeper)
+
+	return sharedLifecycleApp, ctx, addrs, tokSrv, gammSrv, sendSrv, splitSrv
 }
 
 // TestCrossModuleBackedAndWrappedTokenToGammPoolLifecycle exercises the full

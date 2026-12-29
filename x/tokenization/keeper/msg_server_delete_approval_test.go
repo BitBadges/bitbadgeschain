@@ -10,7 +10,7 @@ import (
 )
 
 type DeleteApprovalTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestDeleteApprovalTestSuite(t *testing.T) {
@@ -18,7 +18,7 @@ func TestDeleteApprovalTestSuite(t *testing.T) {
 }
 
 func (suite *DeleteApprovalTestSuite) SetupTest() {
-	suite.TestSuite.SetupTest()
+	suite.BaseTestSuite.SetupTest()
 }
 
 // TestDeleteOutgoingApproval_Success tests successfully deleting an outgoing approval
@@ -27,7 +27,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_Success() {
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create a collection first
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -43,7 +43,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_Success() {
 		ApprovalCriteria:  &types.OutgoingApprovalCriteria{},
 	}
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 bob,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval},
@@ -52,7 +52,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_Success() {
 	suite.Require().NoError(err)
 
 	// Verify approval exists
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
 	suite.Require().Equal("test-approval-to-delete", balance.OutgoingApprovals[0].ApprovalId)
@@ -67,7 +67,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_Success() {
 	suite.Require().NoError(err)
 
 	// Verify approval is deleted
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 0)
 }
@@ -78,7 +78,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteIncomingApproval_Success() {
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create a collection first
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -94,7 +94,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteIncomingApproval_Success() {
 		ApprovalCriteria:  &types.IncomingApprovalCriteria{},
 	}
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 alice,
 		CollectionId:            sdkmath.NewUint(1),
 		IncomingApprovals:       []*types.UserIncomingApproval{approval},
@@ -103,7 +103,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteIncomingApproval_Success() {
 	suite.Require().NoError(err)
 
 	// Verify approval exists
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), alice)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), alice)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.IncomingApprovals, 1)
 
@@ -117,7 +117,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteIncomingApproval_Success() {
 	suite.Require().NoError(err)
 
 	// Verify approval is deleted
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), alice)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), alice)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.IncomingApprovals, 0)
 }
@@ -128,7 +128,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_NonExistent() {
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create a collection first
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -150,7 +150,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteIncomingApproval_NonExistent() {
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create a collection first
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -204,7 +204,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_MultipleApprova
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create a collection first
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -229,7 +229,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_MultipleApprova
 		ApprovalCriteria:  &types.OutgoingApprovalCriteria{},
 	}
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 bob,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval1, approval2},
@@ -238,7 +238,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_MultipleApprova
 	suite.Require().NoError(err)
 
 	// Verify both approvals exist
-	balance, err := GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err := GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 2)
 
@@ -252,7 +252,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_MultipleApprova
 	suite.Require().NoError(err)
 
 	// Verify only approval-2 remains
-	balance, err = GetUserBalance(&suite.TestSuite, wctx, sdkmath.NewUint(1), bob)
+	balance, err = GetUserBalance(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1), bob)
 	suite.Require().NoError(err)
 	suite.Require().Len(balance.OutgoingApprovals, 1)
 	suite.Require().Equal("approval-2", balance.OutgoingApprovals[0].ApprovalId)
@@ -264,7 +264,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_DeleteTwice() {
 	wctx := sdk.WrapSDKContext(ctx)
 
 	// Create a collection first
-	CreateCollections(&suite.TestSuite, wctx, []*types.MsgNewCollection{{
+	CreateCollections(&suite.BaseTestSuite, wctx, []*types.MsgNewCollection{{
 		Creator:        bob,
 		TokensToCreate: []*types.Balance{{TokenIds: GetFullUintRanges()}},
 	}})
@@ -280,7 +280,7 @@ func (suite *DeleteApprovalTestSuite) TestDeleteOutgoingApproval_DeleteTwice() {
 		ApprovalCriteria:  &types.OutgoingApprovalCriteria{},
 	}
 
-	err := UpdateUserApprovals(&suite.TestSuite, wctx, &types.MsgUpdateUserApprovals{
+	err := UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
 		Creator:                 bob,
 		CollectionId:            sdkmath.NewUint(1),
 		OutgoingApprovals:       []*types.UserOutgoingApproval{approval},

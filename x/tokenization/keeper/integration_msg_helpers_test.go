@@ -11,7 +11,8 @@ import (
 
 /* Query helpers */
 
-func GetCollection(suite *TestSuite, ctx context.Context, id sdkmath.Uint) (*types.TokenCollection, error) {
+func GetCollection(s testSuiteProvider, ctx context.Context, id sdkmath.Uint) (*types.TokenCollection, error) {
+	suite := s.baseSuite()
 	res, err := suite.app.TokenizationKeeper.GetCollection(ctx, &types.QueryGetCollectionRequest{CollectionId: sdkmath.Uint(id).String()})
 	if err != nil {
 		return &types.TokenCollection{}, err
@@ -20,7 +21,8 @@ func GetCollection(suite *TestSuite, ctx context.Context, id sdkmath.Uint) (*typ
 	return res.Collection, nil
 }
 
-func GetUserBalance(suite *TestSuite, ctx context.Context, collectionId sdkmath.Uint, address string) (*types.UserBalanceStore, error) {
+func GetUserBalance(s testSuiteProvider, ctx context.Context, collectionId sdkmath.Uint, address string) (*types.UserBalanceStore, error) {
+	suite := s.baseSuite()
 	res, err := suite.app.TokenizationKeeper.GetBalance(ctx, &types.QueryGetBalanceRequest{
 		CollectionId: collectionId.String(),
 		Address:      address,
@@ -32,7 +34,8 @@ func GetUserBalance(suite *TestSuite, ctx context.Context, collectionId sdkmath.
 	return res.Balance, nil
 }
 
-func GetAddressList(suite *TestSuite, ctx context.Context, listId string) (*types.AddressList, error) {
+func GetAddressList(s testSuiteProvider, ctx context.Context, listId string) (*types.AddressList, error) {
+	suite := s.baseSuite()
 	res, err := suite.app.TokenizationKeeper.GetAddressList(ctx, &types.QueryGetAddressListRequest{
 		ListId: listId,
 	})
@@ -74,7 +77,8 @@ func GetAddressList(suite *TestSuite, ctx context.Context, listId string) (*type
 
 // /* Msg helpers */
 
-func UpdateCollection(suite *TestSuite, ctx context.Context, msg *types.MsgUniversalUpdateCollection) error {
+func UpdateCollection(s testSuiteProvider, ctx context.Context, msg *types.MsgUniversalUpdateCollection) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -84,7 +88,8 @@ func UpdateCollection(suite *TestSuite, ctx context.Context, msg *types.MsgUnive
 	return err
 }
 
-func UpdateCollectionWithRes(suite *TestSuite, ctx context.Context, msg *types.MsgUniversalUpdateCollection) (*types.MsgUniversalUpdateCollectionResponse, error) {
+func UpdateCollectionWithRes(s testSuiteProvider, ctx context.Context, msg *types.MsgUniversalUpdateCollection) (*types.MsgUniversalUpdateCollectionResponse, error) {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return nil, err
@@ -94,7 +99,8 @@ func UpdateCollectionWithRes(suite *TestSuite, ctx context.Context, msg *types.M
 	return res, err
 }
 
-func DeleteCollection(suite *TestSuite, ctx context.Context, msg *types.MsgDeleteCollection) error {
+func DeleteCollection(s testSuiteProvider, ctx context.Context, msg *types.MsgDeleteCollection) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -104,7 +110,8 @@ func DeleteCollection(suite *TestSuite, ctx context.Context, msg *types.MsgDelet
 	return err
 }
 
-func TransferTokens(suite *TestSuite, ctx context.Context, msg *types.MsgTransferTokens) error {
+func TransferTokens(s testSuiteProvider, ctx context.Context, msg *types.MsgTransferTokens) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -114,7 +121,8 @@ func TransferTokens(suite *TestSuite, ctx context.Context, msg *types.MsgTransfe
 	return err
 }
 
-func UpdateUserApprovals(suite *TestSuite, ctx context.Context, msg *types.MsgUpdateUserApprovals) error {
+func UpdateUserApprovals(s testSuiteProvider, ctx context.Context, msg *types.MsgUpdateUserApprovals) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -124,7 +132,8 @@ func UpdateUserApprovals(suite *TestSuite, ctx context.Context, msg *types.MsgUp
 	return err
 }
 
-func CreateAddressLists(suite *TestSuite, ctx context.Context, msg *types.MsgCreateAddressLists) error {
+func CreateAddressLists(s testSuiteProvider, ctx context.Context, msg *types.MsgCreateAddressLists) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -134,7 +143,8 @@ func CreateAddressLists(suite *TestSuite, ctx context.Context, msg *types.MsgCre
 	return err
 }
 
-func CreateDynamicStore(suite *TestSuite, ctx context.Context, msg *types.MsgCreateDynamicStore) error {
+func CreateDynamicStore(s testSuiteProvider, ctx context.Context, msg *types.MsgCreateDynamicStore) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -144,7 +154,8 @@ func CreateDynamicStore(suite *TestSuite, ctx context.Context, msg *types.MsgCre
 	return err
 }
 
-func UpdateDynamicStore(suite *TestSuite, ctx context.Context, msg *types.MsgUpdateDynamicStore) error {
+func UpdateDynamicStore(s testSuiteProvider, ctx context.Context, msg *types.MsgUpdateDynamicStore) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -154,7 +165,8 @@ func UpdateDynamicStore(suite *TestSuite, ctx context.Context, msg *types.MsgUpd
 	return err
 }
 
-func DeleteDynamicStore(suite *TestSuite, ctx context.Context, msg *types.MsgDeleteDynamicStore) error {
+func DeleteDynamicStore(s testSuiteProvider, ctx context.Context, msg *types.MsgDeleteDynamicStore) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -164,7 +176,8 @@ func DeleteDynamicStore(suite *TestSuite, ctx context.Context, msg *types.MsgDel
 	return err
 }
 
-func SetDynamicStoreValue(suite *TestSuite, ctx context.Context, msg *types.MsgSetDynamicStoreValue) error {
+func SetDynamicStoreValue(s testSuiteProvider, ctx context.Context, msg *types.MsgSetDynamicStoreValue) error {
+	suite := s.baseSuite()
 	err := msg.ValidateBasic()
 	if err != nil {
 		return err
@@ -209,7 +222,8 @@ func getCurrentStandardsFromTimeline(timeline []*types.StandardsTimeline) []stri
 	return timeline[0].Standards
 }
 
-func CreateCollections(suite *TestSuite, ctx context.Context, collectionsToCreate []*types.MsgNewCollection) error {
+func CreateCollections(s testSuiteProvider, ctx context.Context, collectionsToCreate []*types.MsgNewCollection) error {
+	suite := s.baseSuite()
 	for _, collectionToCreate := range collectionsToCreate {
 		// All collections now use Standard balances
 
@@ -374,7 +388,8 @@ func CreateCollections(suite *TestSuite, ctx context.Context, collectionsToCreat
 	return nil
 }
 
-func MintAndDistributeTokens(suite *TestSuite, ctx context.Context, msg *types.MsgMintAndDistributeTokens) error {
+func MintAndDistributeTokens(s testSuiteProvider, ctx context.Context, msg *types.MsgMintAndDistributeTokens) error {
+	suite := s.baseSuite()
 	allTokenIds := []*types.UintRange{}
 	for _, badge := range msg.TokensToCreate {
 		allTokenIds = append(allTokenIds, badge.TokenIds...)
@@ -415,7 +430,8 @@ func MintAndDistributeTokens(suite *TestSuite, ctx context.Context, msg *types.M
 	return err
 }
 
-func UpdateCollectionApprovals(suite *TestSuite, ctx context.Context, msg *types.MsgUniversalUpdateCollectionApprovals) error {
+func UpdateCollectionApprovals(s testSuiteProvider, ctx context.Context, msg *types.MsgUniversalUpdateCollectionApprovals) error {
+	suite := s.baseSuite()
 	_, err := suite.msgServer.UniversalUpdateCollection(ctx, &types.MsgUniversalUpdateCollection{
 		Creator:                   bob,
 		CollectionId:              msg.CollectionId,
@@ -425,7 +441,8 @@ func UpdateCollectionApprovals(suite *TestSuite, ctx context.Context, msg *types
 	return err
 }
 
-func ArchiveCollection(suite *TestSuite, ctx context.Context, msg *types.MsgArchiveCollection) error {
+func ArchiveCollection(s testSuiteProvider, ctx context.Context, msg *types.MsgArchiveCollection) error {
+	suite := s.baseSuite()
 	// Extract isArchived value from timeline (use first entry or default to true for archive)
 	isArchived := true
 	if len(msg.IsArchivedTimeline) > 0 {
@@ -440,7 +457,8 @@ func ArchiveCollection(suite *TestSuite, ctx context.Context, msg *types.MsgArch
 	return err
 }
 
-func UpdateManager(suite *TestSuite, ctx context.Context, msg *types.MsgUpdateManager) error {
+func UpdateManager(s testSuiteProvider, ctx context.Context, msg *types.MsgUpdateManager) error {
+	suite := s.baseSuite()
 	// Extract manager value from timeline (use first entry)
 	manager := ""
 	if len(msg.ManagerTimeline) > 0 {
@@ -455,7 +473,8 @@ func UpdateManager(suite *TestSuite, ctx context.Context, msg *types.MsgUpdateMa
 	return err
 }
 
-func UpdateMetadata(suite *TestSuite, ctx context.Context, msg *types.MsgUpdateMetadata) error {
+func UpdateMetadata(s testSuiteProvider, ctx context.Context, msg *types.MsgUpdateMetadata) error {
+	suite := s.baseSuite()
 	// Extract values from timelines (use first entry for each)
 	collectionMetadata := getCurrentCollectionMetadataFromTimeline(msg.CollectionMetadataTimeline)
 	tokenMetadata := getCurrentTokenMetadataFromTimeline(msg.TokenMetadataTimeline)
@@ -481,7 +500,8 @@ func UpdateMetadata(suite *TestSuite, ctx context.Context, msg *types.MsgUpdateM
 	return nil
 }
 
-func UpdateCollectionPermissions(suite *TestSuite, ctx context.Context, msg *types.MsgUniversalUpdateCollectionPermissions) error {
+func UpdateCollectionPermissions(s testSuiteProvider, ctx context.Context, msg *types.MsgUniversalUpdateCollectionPermissions) error {
+	suite := s.baseSuite()
 	_, err := suite.msgServer.UniversalUpdateCollection(ctx, &types.MsgUniversalUpdateCollection{
 		Creator:                     bob,
 		CollectionId:                msg.CollectionId,
@@ -491,7 +511,8 @@ func UpdateCollectionPermissions(suite *TestSuite, ctx context.Context, msg *typ
 	return err
 }
 
-func UpdateUserPermissions(suite *TestSuite, ctx context.Context, msg *types.MsgUpdateUserPermissions) error {
+func UpdateUserPermissions(s testSuiteProvider, ctx context.Context, msg *types.MsgUpdateUserPermissions) error {
+	suite := s.baseSuite()
 	_, err := suite.msgServer.UpdateUserApprovals(ctx, &types.MsgUpdateUserApprovals{
 		Creator:               bob,
 		CollectionId:          msg.CollectionId,
@@ -503,7 +524,8 @@ func UpdateUserPermissions(suite *TestSuite, ctx context.Context, msg *types.Msg
 
 // Helper functions for UniversalUpdateCollection subsets using native messages
 
-func SetValidTokenIds(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, validTokenIds []*types.UintRange) error {
+func SetValidTokenIds(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, validTokenIds []*types.UintRange) error {
+	suite := s.baseSuite()
 	msg := &types.MsgSetValidTokenIds{
 		Creator:       creator,
 		CollectionId:  collectionId,
@@ -513,7 +535,8 @@ func SetValidTokenIds(suite *TestSuite, ctx context.Context, creator string, col
 	return err
 }
 
-func SetManager(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, managerTimeline []*types.ManagerTimeline) error {
+func SetManager(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, managerTimeline []*types.ManagerTimeline) error {
+	suite := s.baseSuite()
 	// Extract manager from timeline (use first entry)
 	manager := ""
 	if len(managerTimeline) > 0 {
@@ -528,7 +551,8 @@ func SetManager(suite *TestSuite, ctx context.Context, creator string, collectio
 	return err
 }
 
-func SetCollectionMetadata(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, collectionMetadataTimeline []*types.CollectionMetadataTimeline) error {
+func SetCollectionMetadata(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, collectionMetadataTimeline []*types.CollectionMetadataTimeline) error {
+	suite := s.baseSuite()
 	msg := &types.MsgSetCollectionMetadata{
 		Creator:            creator,
 		CollectionId:       collectionId,
@@ -538,7 +562,8 @@ func SetCollectionMetadata(suite *TestSuite, ctx context.Context, creator string
 	return err
 }
 
-func SetTokenMetadata(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, tokenMetadataTimeline []*types.TokenMetadataTimeline) error {
+func SetTokenMetadata(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, tokenMetadataTimeline []*types.TokenMetadataTimeline) error {
+	suite := s.baseSuite()
 	msg := &types.MsgSetTokenMetadata{
 		Creator:       creator,
 		CollectionId:  collectionId,
@@ -548,7 +573,8 @@ func SetTokenMetadata(suite *TestSuite, ctx context.Context, creator string, col
 	return err
 }
 
-func SetCustomData(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, customDataTimeline []*types.CustomDataTimeline) error {
+func SetCustomData(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, customDataTimeline []*types.CustomDataTimeline) error {
+	suite := s.baseSuite()
 	msg := &types.MsgSetCustomData{
 		Creator:      creator,
 		CollectionId: collectionId,
@@ -558,7 +584,8 @@ func SetCustomData(suite *TestSuite, ctx context.Context, creator string, collec
 	return err
 }
 
-func SetStandards(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, standardsTimeline []*types.StandardsTimeline) error {
+func SetStandards(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, standardsTimeline []*types.StandardsTimeline) error {
+	suite := s.baseSuite()
 	msg := &types.MsgSetStandards{
 		Creator:      creator,
 		CollectionId: collectionId,
@@ -568,7 +595,8 @@ func SetStandards(suite *TestSuite, ctx context.Context, creator string, collect
 	return err
 }
 
-func SetCollectionApprovals(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, collectionApprovals []*types.CollectionApproval) error {
+func SetCollectionApprovals(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, collectionApprovals []*types.CollectionApproval) error {
+	suite := s.baseSuite()
 	msg := &types.MsgSetCollectionApprovals{
 		Creator:             creator,
 		CollectionId:        collectionId,
@@ -578,7 +606,8 @@ func SetCollectionApprovals(suite *TestSuite, ctx context.Context, creator strin
 	return err
 }
 
-func SetIsArchived(suite *TestSuite, ctx context.Context, creator string, collectionId sdkmath.Uint, isArchivedTimeline []*types.IsArchivedTimeline) error {
+func SetIsArchived(s testSuiteProvider, ctx context.Context, creator string, collectionId sdkmath.Uint, isArchivedTimeline []*types.IsArchivedTimeline) error {
+	suite := s.baseSuite()
 	// Extract isArchived from timeline (use first entry or default to false)
 	isArchived := false
 	if len(isArchivedTimeline) > 0 {

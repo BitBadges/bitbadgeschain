@@ -13,7 +13,7 @@ import (
 
 // GetBalanceForTokenTestSuite tests the GetBalanceForToken GRPC query handler
 type GetBalanceForTokenTestSuite struct {
-	TestSuite
+	BaseTestSuite
 }
 
 func TestGetBalanceForTokenTestSuite(t *testing.T) {
@@ -29,7 +29,7 @@ func (suite *GetBalanceForTokenTestSuite) TestGetBalanceForToken_Success() {
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query bob's balance for token ID 1 (with default time = block time)
@@ -49,7 +49,7 @@ func (suite *GetBalanceForTokenTestSuite) TestGetBalanceForToken_WithExplicitTim
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query with explicit time (current block time in ms)
@@ -70,7 +70,7 @@ func (suite *GetBalanceForTokenTestSuite) TestGetBalanceForToken_DefaultTimeEmpt
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query with empty time string (should default to block time)
@@ -90,7 +90,7 @@ func (suite *GetBalanceForTokenTestSuite) TestGetBalanceForToken_DefaultTimeZero
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query with "0" time (should default to block time)
@@ -110,7 +110,7 @@ func (suite *GetBalanceForTokenTestSuite) TestGetBalanceForToken_NonExistentToke
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Query alice's balance (she has no tokens) for a specific token
@@ -150,7 +150,7 @@ func (suite *GetBalanceForTokenTestSuite) TestGetBalanceForToken_AfterTransfer()
 
 	// Create a collection with tokens minted to bob
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
-	err := CreateCollections(&suite.TestSuite, wctx, collectionsToCreate)
+	err := CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate)
 	suite.Require().NoError(err)
 
 	// Transfer token 1 from bob to alice

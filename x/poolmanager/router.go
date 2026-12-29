@@ -633,7 +633,14 @@ func (k Keeper) ListPoolsByDenom(
 				poolsByDenom = append(poolsByDenom, pool)
 			}
 		}
-		sortedPools = osmoutils.MergeSlices(sortedPools, poolsByDenom, lessPoolIFunc)
+		if len(poolsByDenom) == 0 {
+			continue
+		}
+		if len(sortedPools) == 0 {
+			sortedPools = poolsByDenom
+		} else {
+			sortedPools = osmoutils.MergeSlices(sortedPools, poolsByDenom, lessPoolIFunc)
+		}
 	}
 	return sortedPools, nil
 }

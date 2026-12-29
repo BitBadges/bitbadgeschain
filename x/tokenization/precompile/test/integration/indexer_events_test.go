@@ -16,7 +16,7 @@ import (
 
 // IndexerEventsTestSuite tests that indexer events are properly emitted during EVM transactions
 type IndexerEventsTestSuite struct {
-	EVMKeeperIntegrationTestSuite
+	EVMKeeperIntegrationBaseSuite
 }
 
 func TestIndexerEventsTestSuite(t *testing.T) {
@@ -25,7 +25,7 @@ func TestIndexerEventsTestSuite(t *testing.T) {
 
 // SetupTest sets up the test suite
 func (suite *IndexerEventsTestSuite) SetupTest() {
-	suite.EVMKeeperIntegrationTestSuite.SetupTest()
+	suite.EVMKeeperIntegrationBaseSuite.SetupTest()
 }
 
 // TestIndexerEvents_UniversalUpdateCollection verifies that indexer events are emitted

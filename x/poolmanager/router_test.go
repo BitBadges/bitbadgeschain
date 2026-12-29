@@ -1818,7 +1818,10 @@ func (m *MockPoolModule) GetPools(ctx sdk.Context) ([]types.PoolI, error) {
 // The actual results of the AllPools function are then compared to the expected results, ensuring the function behaves as intended in each scenario.
 // Nots *KeeperTestSuite only test with Balancer Pools, as we're focusing on testing via different modules
 func (s *KeeperTestSuite) TestAllPools() {
-	s.Setup()
+	s.Reset()
+	// Use a non-cached read-only context for gomock argument matching; CacheContext
+	// mutates its internal store map lazily on the first KVStore read.
+	s.Ctx = s.App.BaseApp.NewContextLegacy(false, s.Ctx.BlockHeader())
 
 	mockError := errors.New("mock error")
 
@@ -3055,7 +3058,7 @@ func (s *KeeperTestSuite) TestTakerFee() {
 }
 
 func (suite *KeeperTestSuite) TestListPoolsByDenom() {
-	suite.Setup()
+	suite.Reset()
 
 	tests := map[string]struct {
 		denom            string

@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/big"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,8 +40,10 @@ import (
 	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
-// EVMKeeperIntegrationTestSuite is a test suite for full EVM keeper integration tests
-type EVMKeeperIntegrationTestSuite struct {
+// EVMKeeperIntegrationBaseSuite holds shared EVM integration test state and helper methods
+// without defining Test* methods, so child suites can embed it without re-running
+// EVMKeeperIntegrationTestSuite's test methods.
+type EVMKeeperIntegrationBaseSuite struct {
 	suite.Suite
 	App                *app.App
 	Ctx                sdk.Context
@@ -60,166 +63,117 @@ type EVMKeeperIntegrationTestSuite struct {
 	CollectionId sdkmath.Uint
 }
 
+// EVMKeeperIntegrationTestSuite is a test suite for full EVM keeper integration tests
+type EVMKeeperIntegrationTestSuite struct {
+	EVMKeeperIntegrationBaseSuite
+}
+
 func TestEVMKeeperIntegrationTestSuite(t *testing.T) {
 	suite.Run(t, new(EVMKeeperIntegrationTestSuite))
 }
 
-// setupAppWithEVM creates a full app instance with EVM keeper and precompile registered
-// This function is in the test file to avoid import cycle (app imports this package)
-func (suite *EVMKeeperIntegrationTestSuite) setupAppWithEVM() {
-	suite.App = app.Setup(false)
+var (
+	sharedEVMIntegrationOnce       sync.Once
+	sharedEVMIntegrationApp        *app.App
+	sharedEVMIntegrationCtx        sdk.Context
+	sharedEVMIntegrationPrecompile *tokenization.Precompile
+)
 
-	// Verify transient store is registered before creating context
-	// The transient store (customhooks_transient) is registered in app.Setup -> registerIBCModules
-	transientKey := suite.App.UnsafeFindStoreKey("customhooks_transient")
-	suite.Require().NotNil(transientKey, "Transient store key must be registered")
+// newSharedIntegrationEVM initializes the full EVM-enabled BitBadges app, validator,
+// BeginBlocker state, and static precompiles once per test binary and returns a fresh
+// isolated CacheContext for each test.
+func newSharedIntegrationEVM(t testing.TB) (*app.App, sdk.Context, *tokenization.Precompile) {
+	sharedEVMIntegrationOnce.Do(func() {
+		testApp := app.Setup(false)
 
-	// Use NewContextLegacy to ensure all stores (including transient stores) are accessible
-	// NewContextLegacy is the correct method when you need access to all store types
-	header := cmtproto.Header{
-		Height:  1,
-		Time:    time.Now(),
-		ChainID: "bitbadges-1",
-	}
-	suite.Ctx = suite.App.BaseApp.NewContextLegacy(false, header)
+		transientKey := testApp.UnsafeFindStoreKey("customhooks_transient")
+		require.NotNil(t, transientKey, "Transient store key must be registered")
 
-	// Verify transient store is accessible in context
-	// This will panic if the store is not accessible, which helps us debug
-	_ = suite.Ctx.TransientStore(customhookstypes.TransientStoreKey)
-	suite.T().Logf("DEBUG: Transient store is accessible in context")
+		header := cmtproto.Header{
+			Height:  1,
+			Time:    time.Now(),
+			ChainID: "bitbadges-1",
+		}
+		ctx := testApp.BaseApp.NewContextLegacy(false, header)
+		_ = ctx.TransientStore(customhookstypes.TransientStoreKey)
 
-	// Set up a validator for block proposer (required for EVM transactions)
-	// Since staking genesis is commented out in test helpers, we need to create one manually
-	var firstValidator stakingtypes.ValidatorI
-	suite.App.StakingKeeper.IterateValidators(suite.Ctx, func(_ int64, val stakingtypes.ValidatorI) (stop bool) {
-		firstValidator = val
-		return true // Stop after first validator
-	})
-
-	// If no validators exist, create one manually for EVM transactions
-	if firstValidator == nil {
-		// Create a validator manually for testing
-		suite.createTestValidator()
-		// Re-check for validator
-		suite.App.StakingKeeper.IterateValidators(suite.Ctx, func(_ int64, val stakingtypes.ValidatorI) (stop bool) {
+		var firstValidator stakingtypes.ValidatorI
+		testApp.StakingKeeper.IterateValidators(ctx, func(_ int64, val stakingtypes.ValidatorI) (stop bool) {
 			firstValidator = val
 			return true
 		})
-	}
 
-	// Ensure we have a validator before proceeding
-	suite.Require().NotNil(firstValidator, "Validator must be created for EVM transactions")
-
-	valConsAddr, err := firstValidator.GetConsAddr()
-	require.NoError(suite.T(), err, "Failed to get validator consensus address")
-
-	// Set vote infos with validator as proposer
-	voteInfos := []abci.VoteInfo{{
-		Validator:   abci.Validator{Address: valConsAddr, Power: 1000},
-		BlockIdFlag: cmtproto.BlockIDFlagCommit,
-	}}
-	suite.Ctx = suite.Ctx.WithVoteInfos(voteInfos)
-
-	// Set block proposer explicitly in header
-	blockHeader := suite.Ctx.BlockHeader()
-	blockHeader.ProposerAddress = valConsAddr
-	suite.Ctx = suite.Ctx.WithBlockHeader(blockHeader)
-
-	// Fund fee collector account (required for gas refunds)
-	// The fee collector needs funds to refund leftover gas
-	// Workaround: Ensure test accounts have enough balance to cover gas costs
-	// The fee collector will accumulate fees during transactions
-	// For testing, we'll ensure accounts are well-funded
-
-	// Begin block to set up proposer for EVM transactions
-	// This is required for EVM keeper to work properly
-	// Note: BeginBlocker might create a new context, but we need to ensure transient stores are accessible
-	// The context returned by BeginBlocker should have all stores including transient stores
-	beginBlockResp, err := suite.App.BeginBlocker(suite.Ctx)
-	require.NoError(suite.T(), err, "BeginBlocker should succeed")
-	_ = beginBlockResp // BeginBlocker doesn't return a new context, it uses the one passed
-
-	// Ensure transient store is still accessible after BeginBlocker
-	// This verifies that the context still has access to transient stores
-	_ = suite.Ctx.TransientStore(customhookstypes.TransientStoreKey)
-
-	suite.EVMKeeper = suite.App.EVMKeeper
-	suite.BankKeeper = suite.App.BankKeeper
-	suite.TokenizationKeeper = suite.App.TokenizationKeeper
-
-	// DEBUG: Verify store registration for snapshotter
-	// The EVM keeper's snapshotmulti.Store needs all KV stores to be registered
-	// This helps diagnose snapshot errors by verifying store registration
-	allStoreKeys := suite.App.GetStoreKeys()
-	kvStoreCount := 0
-	transientStoreCount := 0
-	criticalStores := map[string]bool{
-		"acc":          false,
-		"bank":         false,
-		"tokenization": false,
-		"evm":          false,
-	}
-
-	for _, key := range allStoreKeys {
-		switch k := key.(type) {
-		case *storetypes.KVStoreKey:
-			kvStoreCount++
-			storeName := k.Name()
-			if _, isCritical := criticalStores[storeName]; isCritical {
-				criticalStores[storeName] = true
-			}
-			case *storetypes.TransientStoreKey:
-			transientStoreCount++
+		if firstValidator == nil {
+			createSharedTestValidator(t, testApp, ctx)
+			testApp.StakingKeeper.IterateValidators(ctx, func(_ int64, val stakingtypes.ValidatorI) (stop bool) {
+				firstValidator = val
+				return true
+			})
 		}
-	}
 
+		require.NotNil(t, firstValidator, "Validator must be created for EVM transactions")
 
-	// Create precompile instances
-	// Note: The precompiles should already be registered in app setup (app/evm.go:198-206)
-	// during app initialization, BEFORE InitChain is called
-	suite.Precompile = tokenization.NewPrecompile(suite.TokenizationKeeper, suite.App.PreciseBankKeeper)
-	tokenizationPrecompileAddr := common.HexToAddress(tokenization.TokenizationPrecompileAddress)
+		valConsAddr, err := firstValidator.GetConsAddr()
+		require.NoError(t, err, "Failed to get validator consensus address")
 
-	// Re-register to ensure it's available (workaround for test environment)
-	suite.EVMKeeper.RegisterStaticPrecompile(tokenizationPrecompileAddr, suite.Precompile)
+		voteInfos := []abci.VoteInfo{{
+			Validator:   abci.Validator{Address: valConsAddr, Power: 1000},
+			BlockIdFlag: cmtproto.BlockIDFlagCommit,
+		}}
+		ctx = ctx.WithVoteInfos(voteInfos)
 
-	// CRITICAL: Enable the precompile - this is what was missing!
-	// Precompiles must be both registered AND enabled to be callable
-	// Reference: /tmp/evm-repo/evmd/tests/integration/balance_handler/balance_handler_test.go:52
-	err = suite.EVMKeeper.EnableStaticPrecompiles(suite.Ctx, tokenizationPrecompileAddr)
-	suite.Require().NoError(err, "Failed to enable tokenization precompile")
-	require.Equal(suite.T(), tokenization.TokenizationPrecompileAddress, suite.Precompile.ContractAddress.Hex())
+		blockHeader := ctx.BlockHeader()
+		blockHeader.ProposerAddress = valConsAddr
+		ctx = ctx.WithBlockHeader(blockHeader)
 
-	// Also register and enable gamm precompile for consistency
-	gammPrecompile := gammprecompile.NewPrecompile(suite.App.GammKeeper, suite.App.PreciseBankKeeper)
-	gammPrecompileAddr := common.HexToAddress(gammprecompile.GammPrecompileAddress)
-	suite.EVMKeeper.RegisterStaticPrecompile(gammPrecompileAddr, gammPrecompile)
-	err = suite.EVMKeeper.EnableStaticPrecompiles(suite.Ctx, gammPrecompileAddr)
-	suite.Require().NoError(err, "Failed to enable gamm precompile")
+		_, err = testApp.BeginBlocker(ctx)
+		require.NoError(t, err, "BeginBlocker should succeed")
+		_ = ctx.TransientStore(customhookstypes.TransientStoreKey)
 
-	// DEBUG: Test if we can get required gas (this verifies the precompile is accessible)
-	testInput := []byte{0x12, 0x34, 0x56, 0x78} // Dummy method ID
-	gas := suite.Precompile.RequiredGas(testInput)
-	suite.T().Logf("DEBUG: Precompile RequiredGas for dummy input: %d", gas)
+		// Verify store registration for snapshotter
+		for _, key := range testApp.GetStoreKeys() {
+			switch key.(type) {
+			case *storetypes.KVStoreKey, *storetypes.TransientStoreKey:
+			}
+		}
+
+		precompile := tokenization.NewPrecompile(testApp.TokenizationKeeper, testApp.PreciseBankKeeper)
+		tokenizationPrecompileAddr := common.HexToAddress(tokenization.TokenizationPrecompileAddress)
+		testApp.EVMKeeper.RegisterStaticPrecompile(tokenizationPrecompileAddr, precompile)
+		err = testApp.EVMKeeper.EnableStaticPrecompiles(ctx, tokenizationPrecompileAddr)
+		require.NoError(t, err, "Failed to enable tokenization precompile")
+		require.Equal(t, tokenization.TokenizationPrecompileAddress, precompile.ContractAddress.Hex())
+
+		gammPrecompile := gammprecompile.NewPrecompile(testApp.GammKeeper, testApp.PreciseBankKeeper)
+		gammPrecompileAddr := common.HexToAddress(gammprecompile.GammPrecompileAddress)
+		testApp.EVMKeeper.RegisterStaticPrecompile(gammPrecompileAddr, gammPrecompile)
+		err = testApp.EVMKeeper.EnableStaticPrecompiles(ctx, gammPrecompileAddr)
+		require.NoError(t, err, "Failed to enable gamm precompile")
+
+		sharedEVMIntegrationApp = testApp
+		sharedEVMIntegrationCtx = ctx
+		sharedEVMIntegrationPrecompile = precompile
+	})
+
+	ctx, _ := sharedEVMIntegrationCtx.CacheContext()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithBlockGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithBlockTime(time.Now()).
+		WithEventManager(sdk.NewEventManager())
+	return sharedEVMIntegrationApp, ctx, sharedEVMIntegrationPrecompile
 }
 
-// createTestValidator creates a validator manually for testing
-func (suite *EVMKeeperIntegrationTestSuite) createTestValidator() {
-	// Generate validator key pair
+func createSharedTestValidator(t testing.TB, testApp *app.App, ctx sdk.Context) {
 	privKey := ed25519.GenPrivKey()
 	pubKey := privKey.PubKey()
 
-	// Convert to Cosmos SDK pubkey
 	cosmosPubKey, err := cryptocodec.FromTmPubKeyInterface(pubKey)
-	require.NoError(suite.T(), err)
+	require.NoError(t, err)
 
 	pkAny, err := codectypes.NewAnyWithValue(cosmosPubKey)
-	require.NoError(suite.T(), err)
+	require.NoError(t, err)
 
-	// Create validator address
 	valAddr := sdk.ValAddress(pubKey.Address())
-
-	// Create validator object
 	bondAmt := sdk.DefaultPowerReduction
 	validator := stakingtypes.Validator{
 		OperatorAddress:   valAddr.String(),
@@ -235,19 +189,13 @@ func (suite *EVMKeeperIntegrationTestSuite) createTestValidator() {
 		MinSelfDelegation: sdkmath.ZeroInt(),
 	}
 
-	// Set validator in staking keeper
-	err = suite.App.StakingKeeper.SetValidator(suite.Ctx, validator)
-	require.NoError(suite.T(), err, "Failed to set validator")
+	err = testApp.StakingKeeper.SetValidator(ctx, validator)
+	require.NoError(t, err, "Failed to set validator")
+	testApp.StakingKeeper.SetValidatorByConsAddr(ctx, validator)
+	testApp.StakingKeeper.SetNewValidatorByPowerIndex(ctx, validator)
 
-	// Set validator by power index
-	suite.App.StakingKeeper.SetValidatorByConsAddr(suite.Ctx, validator)
-
-	// Set validator by power index
-	suite.App.StakingKeeper.SetNewValidatorByPowerIndex(suite.Ctx, validator)
-
-	// Set validator signing info (required for BeginBlocker)
 	valConsAddr, err := validator.GetConsAddr()
-	require.NoError(suite.T(), err)
+	require.NoError(t, err)
 
 	signingInfo := slashingtypes.ValidatorSigningInfo{
 		Address:             sdk.ConsAddress(valConsAddr).String(),
@@ -257,16 +205,23 @@ func (suite *EVMKeeperIntegrationTestSuite) createTestValidator() {
 		Tombstoned:          false,
 		MissedBlocksCounter: 0,
 	}
-	err = suite.App.SlashingKeeper.SetValidatorSigningInfo(suite.Ctx, sdk.ConsAddress(valConsAddr), signingInfo)
-	require.NoError(suite.T(), err, "Failed to set validator signing info")
+	err = testApp.SlashingKeeper.SetValidatorSigningInfo(ctx, sdk.ConsAddress(valConsAddr), signingInfo)
+	require.NoError(t, err, "Failed to set validator signing info")
 
-	// Apply validator set updates to ensure validator is properly registered
-	_, err = suite.App.StakingKeeper.ApplyAndReturnValidatorSetUpdates(suite.Ctx)
-	require.NoError(suite.T(), err, "Failed to apply validator set updates")
+	_, err = testApp.StakingKeeper.ApplyAndReturnValidatorSetUpdates(ctx)
+	require.NoError(t, err, "Failed to apply validator set updates")
+}
+
+// setupAppWithEVM attaches the shared EVM-enabled app with an isolated CacheContext.
+func (suite *EVMKeeperIntegrationBaseSuite) setupAppWithEVM() {
+	suite.App, suite.Ctx, suite.Precompile = newSharedIntegrationEVM(suite.T())
+	suite.EVMKeeper = suite.App.EVMKeeper
+	suite.BankKeeper = suite.App.BankKeeper
+	suite.TokenizationKeeper = suite.App.TokenizationKeeper
 }
 
 // SetupTest initializes the test suite
-func (suite *EVMKeeperIntegrationTestSuite) SetupTest() {
+func (suite *EVMKeeperIntegrationBaseSuite) SetupTest() {
 	// Set up app with EVM keeper
 	suite.setupAppWithEVM()
 
@@ -286,7 +241,7 @@ func (suite *EVMKeeperIntegrationTestSuite) SetupTest() {
 }
 
 // createTestCollection creates a test collection with transfer approvals
-func (suite *EVMKeeperIntegrationTestSuite) createTestCollection() sdkmath.Uint {
+func (suite *EVMKeeperIntegrationBaseSuite) createTestCollection() sdkmath.Uint {
 	msgServer := tokenizationkeeper.NewMsgServerImpl(suite.TokenizationKeeper)
 
 	// Create collection
@@ -408,14 +363,14 @@ func (suite *EVMKeeperIntegrationTestSuite) createTestCollection() sdkmath.Uint 
 
 // getChainID gets the chain ID from EVM keeper params
 // Uses a default chain ID for testing (can be overridden via params if needed)
-func (suite *EVMKeeperIntegrationTestSuite) getChainID() *big.Int {
+func (suite *EVMKeeperIntegrationBaseSuite) getChainID() *big.Int {
 	// For testing, use testnet chain ID
 	// In production, this would come from EVM keeper params
 	return big.NewInt(90123) // BitBadges Testnet chain ID
 }
 
 // getNonce gets the nonce for an address
-func (suite *EVMKeeperIntegrationTestSuite) getNonce(addr common.Address) uint64 {
+func (suite *EVMKeeperIntegrationBaseSuite) getNonce(addr common.Address) uint64 {
 	return suite.EVMKeeper.GetNonce(suite.Ctx, addr)
 }
 
@@ -698,7 +653,7 @@ func (suite *EVMKeeperIntegrationTestSuite) TestEVMKeeper_DirectPrecompileCall()
 
 // getBalanceAmount is a helper to get balance amount for verification
 // Queries the keeper directly to get balance for specific token IDs and ownership times
-func (suite *EVMKeeperIntegrationTestSuite) getBalanceAmount(
+func (suite *EVMKeeperIntegrationBaseSuite) getBalanceAmount(
 	address string,
 	collectionId sdkmath.Uint,
 	tokenIds []*tokenizationtypes.UintRange,

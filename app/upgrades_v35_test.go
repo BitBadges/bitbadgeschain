@@ -11,8 +11,7 @@ import (
 )
 
 func TestV35SetsBlockMaxGasAndMinGasPrice(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	existing := app.AccountKeeper.GetModuleAccount(ctx, precisebanktypes.ModuleName)
 	base := authtypes.NewBaseAccount(existing.GetAddress(), nil, existing.GetAccountNumber(), existing.GetSequence())
 	app.AccountKeeper.SetModuleAccount(ctx, authtypes.NewModuleAccount(base, precisebanktypes.ModuleName))

@@ -25,8 +25,8 @@ import (
 )
 
 func TestNativeActionRevertBillsConsumedGas(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+	app, ctx := setupSharedTestAppCtx()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 	ctx.GasMeter().ConsumeGas(123_456, "work before native action")
 	db := statedb.New(ctx, app.EVMKeeper, statedb.TxConfig{})
 	evm := vm.NewEVM(vm.BlockContext{}, db, params.AllEthashProtocolChanges, vm.Config{})
@@ -75,8 +75,8 @@ func TestNativeActionGasSettlementAndRollback(t *testing.T) {
 		{"SDK out of gas", 3_000_000, nil, vm.ErrOutOfGas, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := Setup(false)
-			ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+			app, ctx := setupSharedTestAppCtx()
+			ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 			evm, db := nativeGasEVM(app, ctx)
 			addr := common.HexToAddress("0x1004")
 			probe := nativeGasProbe{Precompile: cmn.Precompile{ContractAddress: addr}, action: func(ctx sdk.Context) ([]byte, error) {
@@ -102,8 +102,8 @@ func TestNativeActionGasSettlementAndRollback(t *testing.T) {
 }
 
 func TestNativeActionCaughtRevertsRetainGasCharges(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+	app, ctx := setupSharedTestAppCtx()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 	evm, db := nativeGasEVM(app, ctx)
 	addr := common.HexToAddress("0x1004")
 	called := 0
@@ -135,8 +135,8 @@ func TestNativeActionCaughtRevertsRetainGasCharges(t *testing.T) {
 }
 
 func TestCustomPrecompileFailuresBillNativeWork(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+	app, ctx := setupSharedTestAppCtx()
+	ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 	caller := common.HexToAddress("0x1234")
 	token := tokenizationprecompile.NewPrecompile(app.TokenizationKeeper, app.BankKeeper)
 	gamm := gammprecompile.NewPrecompile(app.GammKeeper, app.BankKeeper)
@@ -166,8 +166,8 @@ func TestCustomPrecompileFailuresBillNativeWork(t *testing.T) {
 
 func TestNativeActionPanicRecoveryAndOutOfGasSemantics(t *testing.T) {
 	t.Run("non-OOG panic converts to revert, bills gas, and rolls back state", func(t *testing.T) {
-		app := Setup(false)
-		ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+		app, ctx := setupSharedTestAppCtx()
+		ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		evm, db := nativeGasEVM(app, ctx)
 		addr := common.HexToAddress("0x1005")
 		probe := nativeGasProbe{Precompile: cmn.Precompile{ContractAddress: addr}, action: func(ctx sdk.Context) ([]byte, error) {
@@ -198,8 +198,8 @@ func TestNativeActionPanicRecoveryAndOutOfGasSemantics(t *testing.T) {
 	})
 
 	t.Run("ErrorGasOverflow maps to vm.ErrOutOfGas", func(t *testing.T) {
-		app := Setup(false)
-		ctx := app.NewContext(false).WithGasMeter(storetypes.NewInfiniteGasMeter())
+		app, ctx := setupSharedTestAppCtx()
+		ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 		evm, _ := nativeGasEVM(app, ctx)
 		addr := common.HexToAddress("0x1006")
 		probe := nativeGasProbe{Precompile: cmn.Precompile{ContractAddress: addr}, action: func(ctx sdk.Context) ([]byte, error) {

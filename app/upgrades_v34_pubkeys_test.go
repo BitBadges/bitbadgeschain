@@ -34,8 +34,7 @@ func newEVMKeyPair(t *testing.T) (*legacyethsecp256k1.PubKey, *evmethsecp256k1.P
 }
 
 func TestV34MigrateLegacyEthereumPubKeys(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	ak := app.AccountKeeper
 
 	// 1. A legacy EVM account — the case this migration exists for.
@@ -90,8 +89,7 @@ func TestV34MigrateLegacyEthereumPubKeys(t *testing.T) {
 // the ante handler's SetPubKeyDecorator can repopulate it correctly on the next
 // signed tx.
 func TestV34MigrateLegacyEthereumPubKeys_MismatchedAddressIsCleared(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	ak := app.AccountKeeper
 
 	legacyPub, _ := newEVMKeyPair(t)
@@ -117,8 +115,7 @@ func TestV34MigrateLegacyEthereumPubKeys_MismatchedAddressIsCleared(t *testing.T
 // Running the migration twice must be a no-op the second time. Upgrade handlers
 // get re-run in replay and recovery scenarios.
 func TestV34MigrateLegacyEthereumPubKeys_Idempotent(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	ak := app.AccountKeeper
 
 	legacyPub, _ := newEVMKeyPair(t)

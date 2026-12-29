@@ -20,7 +20,7 @@ import (
 // the live bank keeper and in the BlockedAddresses helper used by the
 // simulation tests.
 func TestModuleAccountsBlockedFromBankSends(t *testing.T) {
-	app := Setup(false)
+	app, _ := setupSharedTestAppCtx()
 
 	blocked := BlockedAddresses()
 	precompiles := GetBlockedPrecompileAddresses()
@@ -44,8 +44,7 @@ func TestModuleAccountsBlockedFromBankSends(t *testing.T) {
 // and custom BitBadges 0x1001..0x1003) is blocked in BankKeeper, PreciseBankKeeper,
 // and BlockedAddresses(), and that MsgSend to a custom precompile is rejected.
 func TestStaticPrecompilesBlockedFromBankSends(t *testing.T) {
-	app := Setup(false)
-	ctx := app.NewContext(false)
+	app, ctx := setupSharedTestAppCtx()
 	blocked := BlockedAddresses()
 
 	// Explicit mandatory ranges from security audit (CHAIN-H2)

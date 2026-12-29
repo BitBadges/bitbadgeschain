@@ -32,7 +32,7 @@ func TestCrossModuleTestSuite(t *testing.T) {
 }
 
 func (s *CrossModuleTestSuite) SetupTest() {
-	s.Setup()
+	s.Reset()
 	s.gammMsgServer = gammkeeper.NewMsgServerImpl(&s.App.GammKeeper)
 	s.tokenizationMsgServer = tokenizationkeeper.NewMsgServerImpl(s.App.TokenizationKeeper)
 }

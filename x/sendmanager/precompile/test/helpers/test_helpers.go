@@ -3,6 +3,7 @@ package helpers
 import (
 	"encoding/json"
 	"math/big"
+	"sync"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -13,6 +14,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/baseapp"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/bitbadges/bitbadgeschain/app"
@@ -52,62 +54,75 @@ type TestSuite struct {
 	Charlie sdk.AccAddress
 }
 
-// NewTestSuite creates a new test suite with initialized keeper and context
-// Uses apptesting.KeeperTestHelper which provides a full app instance
-// t is required - it will be used for logging in Setup()
+var (
+	sharedSendmanagerBaseOnce sync.Once
+	sharedSendmanagerApp      *app.App
+	sharedSendmanagerBaseCtx  sdk.Context
+	sharedSendmanagerRouter   sendmanagertypes.AliasDenomRouter
+	sharedSendmanagerAliceEVM = common.HexToAddress("0x1111111111111111111111111111111111111111")
+	sharedSendmanagerBobEVM   = common.HexToAddress("0x2222222222222222222222222222222222222222")
+	sharedSendmanagerCharlEVM = common.HexToAddress("0x3333333333333333333333333333333333333333")
+)
+
+func initSharedSendmanagerBase(t *testing.T) {
+	sharedSendmanagerBaseOnce.Do(func() {
+		params.InitSDKConfigWithoutSeal()
+
+		base := &TestSuite{}
+		base.SetT(t)
+		base.App = app.Setup(false)
+		base.Ctx = base.App.BaseApp.NewContextLegacy(false, cmtproto.Header{Height: 1, ChainID: "bitbadges-1"})
+
+		alice := sdk.AccAddress(sharedSendmanagerAliceEVM.Bytes())
+		bob := sdk.AccAddress(sharedSendmanagerBobEVM.Bytes())
+		charlie := sdk.AccAddress(sharedSendmanagerCharlEVM.Bytes())
+
+		defaultCoins := sdk.NewCoins(
+			sdk.NewCoin("stake", sdkmath.NewInt(1_000_000_000_000)),
+			sdk.NewCoin("uosmo", sdkmath.NewInt(1_000_000_000_000)),
+		)
+		base.FundAcc(alice, defaultCoins)
+		base.FundAcc(bob, defaultCoins)
+		base.FundAcc(charlie, defaultCoins)
+
+		sharedSendmanagerApp = base.App
+		sharedSendmanagerBaseCtx = base.Ctx
+		sharedSendmanagerRouter = sendmanagerkeeper.NewTokenizationAliasDenomRouter(base.App.TokenizationKeeper)
+	})
+}
+
+// NewTestSuite creates a new test suite with initialized keeper and isolated CacheContext
+// forked off a shared base app instance.
 func NewTestSuite(t *testing.T) *TestSuite {
-	// Ensure SDK config is initialized with "bb" prefix before any address operations
-	// This must be called before creating addresses or calling keeper functions
 	params.InitSDKConfigWithoutSeal()
+	initSharedSendmanagerBase(t)
+
+	// Restore default alias router in case a previous test registered a mock router.
+	sharedSendmanagerApp.SendmanagerKeeper.SetAliasRouter(sharedSendmanagerRouter)
 
 	ts := &TestSuite{}
-
-	// Set T() directly on the embedded suite
-	// We need T() to be set for Setup() to work
 	ts.SetT(t)
+	ts.App = sharedSendmanagerApp
 
-	// Now we can call Setup() which requires T()
-	ts.App = app.Setup(false)
-
-	// Manually set up the context and query helper (setupGeneral logic)
-	ts.Ctx = ts.App.BaseApp.NewContextLegacy(false, cmtproto.Header{Height: 1, ChainID: "bitbadges-1"})
+	ctx, _ := sharedSendmanagerBaseCtx.CacheContext()
+	ts.Ctx = ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithBlockGasMeter(storetypes.NewInfiniteGasMeter()).
+		WithEventManager(sdk.NewEventManager())
 	ts.QueryHelper = &baseapp.QueryServiceTestHelper{
 		GRPCQueryRouter: ts.App.GRPCQueryRouter(),
 		Ctx:             ts.Ctx,
 	}
 	ts.TestAccs = []sdk.AccAddress{}
 
-	precompile := sendmanager.NewPrecompile(ts.App.SendmanagerKeeper, ts.App.PreciseBankKeeper)
-	msgServer := sendmanagerkeeper.NewMsgServerImpl(ts.App.SendmanagerKeeper)
-
-	// Create test EVM addresses
-	aliceEVM := common.HexToAddress("0x1111111111111111111111111111111111111111")
-	bobEVM := common.HexToAddress("0x2222222222222222222222222222222222222222")
-	charlieEVM := common.HexToAddress("0x3333333333333333333333333333333333333333")
-
-	// Convert to Cosmos addresses
-	alice := sdk.AccAddress(aliceEVM.Bytes())
-	bob := sdk.AccAddress(bobEVM.Bytes())
-	charlie := sdk.AccAddress(charlieEVM.Bytes())
-
-	ts.Precompile = precompile
-	ts.MsgServer = msgServer
+	ts.Precompile = sendmanager.NewPrecompile(ts.App.SendmanagerKeeper, ts.App.PreciseBankKeeper)
+	ts.MsgServer = sendmanagerkeeper.NewMsgServerImpl(ts.App.SendmanagerKeeper)
 	ts.QueryClient = sendmanagertypes.NewQueryClient(ts.QueryHelper)
-	ts.AliceEVM = aliceEVM
-	ts.BobEVM = bobEVM
-	ts.CharlieEVM = charlieEVM
-	ts.Alice = alice
-	ts.Bob = bob
-	ts.Charlie = charlie
-
-	// Fund test accounts
-	defaultCoins := sdk.NewCoins(
-		sdk.NewCoin("stake", sdkmath.NewInt(1_000_000_000_000)),
-		sdk.NewCoin("uosmo", sdkmath.NewInt(1_000_000_000_000)),
-	)
-	ts.FundAcc(alice, defaultCoins)
-	ts.FundAcc(bob, defaultCoins)
-	ts.FundAcc(charlie, defaultCoins)
+	ts.AliceEVM = sharedSendmanagerAliceEVM
+	ts.BobEVM = sharedSendmanagerBobEVM
+	ts.CharlieEVM = sharedSendmanagerCharlEVM
+	ts.Alice = sdk.AccAddress(sharedSendmanagerAliceEVM.Bytes())
+	ts.Bob = sdk.AccAddress(sharedSendmanagerBobEVM.Bytes())
+	ts.Charlie = sdk.AccAddress(sharedSendmanagerCharlEVM.Bytes())
 
 	return ts
 }
