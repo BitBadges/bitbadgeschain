@@ -399,5 +399,26 @@ func TestPowBigDecCheckedErrors(t *testing.T) {
 		// Overflow in integer exponentiation returns error cleanly rather than panicking.
 		_, err = PowBigDecChecked(MustNewBigDecFromStr("1.9"), NewBigDec(100000), RoundUp)
 		require.Error(t, err)
+
+		// powerIntegerDirectedChecked rejects nil and negative bases cleanly.
+		_, err = powerIntegerDirectedChecked(BigDec{}, 2, RoundUp)
+		require.Error(t, err)
+		_, err = powerIntegerDirectedChecked(BigDec{}, 0, RoundUp)
+		require.Error(t, err)
+		_, err = powerIntegerDirectedChecked(MustNewBigDecFromStr("-1.5"), 2, RoundUp)
+		require.Error(t, err)
+		_, err = powerIntegerDirectedChecked(MustNewBigDecFromStr("-1.5"), 0, RoundDown)
+		require.Error(t, err)
+
+		// Zero base with non-negative exponents.
+		gotZero, err := powerIntegerDirectedChecked(ZeroBigDec(), 3, RoundUp)
+		require.NoError(t, err)
+		require.Equal(t, ZeroBigDec(), gotZero)
+		gotOne, err := powerIntegerDirectedChecked(ZeroBigDec(), 0, RoundUp)
+		require.NoError(t, err)
+		require.Equal(t, OneBigDec(), gotOne)
 	})
+
+	require.Panics(t, func() { _ = (BigDec{}).PowerIntegerDirected(2, RoundUp) })
+	require.Panics(t, func() { _ = MustNewBigDecFromStr("-1.5").PowerIntegerDirected(2, RoundUp) })
 }

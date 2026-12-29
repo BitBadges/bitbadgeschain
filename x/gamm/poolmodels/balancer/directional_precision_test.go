@@ -309,10 +309,19 @@ func TestBalancerDomainBoundsAndTotalSharesAccounting(t *testing.T) {
 			require.ErrorIs(t, err, types.ErrInvalidMathApprox)
 		})
 
-		// Extreme asymmetric weight ratio where y^w overflows BigDec returns error cleanly.
+		// Extreme asymmetric weight ratio where y^w, bal*(y^w - 1), or fee division overflows BigDec returns error cleanly.
 		asymPool := newPool(1_048_575, 1)
 		require.NotPanics(t, func() {
 			_, err := asymPool.CalcInAmtGivenOut(ctx, sdk.NewCoins(sdk.NewInt64Coin("foo", 400_000)), "bar", fee)
+			require.ErrorIs(t, err, types.ErrInvalidMathApprox)
+
+			// Boundary where y^w fits in BigDec (~2^1014) but (y^w - 1) * balIn overflows maxDecBitLen.
+			_, err = asymPool.CalcInAmtGivenOut(ctx, sdk.NewCoins(sdk.NewInt64Coin("foo", 670)), "bar", fee)
+			require.ErrorIs(t, err, types.ErrInvalidMathApprox)
+
+			// Boundary where (y^w - 1) * balIn fits in BigDec but division by (1 - 0.99) overflows maxDecBitLen.
+			highFee := osmomath.MustNewDecFromStr("0.99")
+			_, err = asymPool.CalcInAmtGivenOut(ctx, sdk.NewCoins(sdk.NewInt64Coin("foo", 661)), "bar", highFee)
 			require.ErrorIs(t, err, types.ErrInvalidMathApprox)
 		})
 	})
@@ -373,5 +382,46 @@ func TestBalancerDomainBoundsAndTotalSharesAccounting(t *testing.T) {
 		afterBal, err := pool.GetTokenBalance("foo")
 		require.NoError(t, err)
 		require.Equal(t, beforeBal.Add(tokenIn), afterBal)
+	})
+
+	t.Run("JoinPoolTokenInMaxShareAmountOut guards 256-bit post-join balance and totalShares overflow", func(t *testing.T) {
+		maxUint256 := osmomath.NewIntFromBigInt(new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1)))
+
+		// Post-join asset balance overflow: bal = 2^256 - 10, small shareOut requires tokenIn > 10.
+		poolBalOverflow, err := balancer.NewBalancerPool(2, balancer.PoolParams{
+			SwapFee: osmomath.ZeroDec(),
+			ExitFee: osmomath.ZeroDec(),
+		}, []balancer.PoolAsset{
+			{Token: sdk.NewCoin("foo", maxUint256.SubRaw(10)), Weight: osmomath.NewInt(1)},
+			{Token: sdk.NewInt64Coin("bar", 1_000_000), Weight: osmomath.NewInt(1)},
+		}, time.Unix(1618700000, 0))
+		require.NoError(t, err)
+		beforeBal := maxUint256.SubRaw(10)
+		beforeShares := poolBalOverflow.GetTotalShares()
+
+		require.NotPanics(t, func() {
+			_, err := poolBalOverflow.JoinPoolTokenInMaxShareAmountOut(ctx, "foo", types.OneShare)
+			require.ErrorIs(t, err, types.ErrInvalidMathApprox)
+		})
+		gotBal, err := poolBalOverflow.GetTokenBalance("foo")
+		require.NoError(t, err)
+		require.Equal(t, beforeBal, gotBal, "pool asset balance must not mutate on overflow")
+		require.Equal(t, beforeShares, poolBalOverflow.GetTotalShares(), "total shares must not mutate on overflow")
+
+		// Post-join totalShares overflow: totalShares = 2^256 - 10, shareOut = 20 (< totalShares, y < 2).
+		poolShareOverflow := newPool(1, 1)
+		poolShareOverflow.TotalShares = sdk.NewCoin("gamm/pool/1", maxUint256.SubRaw(10))
+		beforeBal2, err := poolShareOverflow.GetTokenBalance("foo")
+		require.NoError(t, err)
+		beforeShares2 := poolShareOverflow.GetTotalShares()
+
+		require.NotPanics(t, func() {
+			_, err := poolShareOverflow.JoinPoolTokenInMaxShareAmountOut(ctx, "foo", osmomath.NewInt(20))
+			require.ErrorIs(t, err, types.ErrInvalidMathApprox)
+		})
+		gotBal2, err := poolShareOverflow.GetTokenBalance("foo")
+		require.NoError(t, err)
+		require.Equal(t, beforeBal2, gotBal2, "pool asset balance must not mutate on totalShares overflow")
+		require.Equal(t, beforeShares2, poolShareOverflow.GetTotalShares(), "total shares must not mutate on overflow")
 	})
 }

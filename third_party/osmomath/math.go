@@ -252,7 +252,9 @@ func mulBigDecDirectedChecked(a, b *big.Int, round RoundingDirection) (*big.Int,
 	return chopped, nil
 }
 
-// PowerIntegerDirected raises d to an integer power with directional rounding at each step.
+// PowerIntegerDirected raises a non-negative BigDec d to an integer power with
+// directional rounding at each step.
+// Contract: d >= 0 (non-nil). Panics if violated or on BigDec overflow.
 func (d BigDec) PowerIntegerDirected(power uint64, round RoundingDirection) BigDec {
 	res, err := powerIntegerDirectedChecked(d, power, round)
 	if err != nil {
@@ -262,6 +264,12 @@ func (d BigDec) PowerIntegerDirected(power uint64, round RoundingDirection) BigD
 }
 
 func powerIntegerDirectedChecked(d BigDec, power uint64, round RoundingDirection) (BigDec, error) {
+	if d.IsNil() {
+		return BigDec{}, fmt.Errorf("base cannot be nil")
+	}
+	if d.IsNegative() {
+		return BigDec{}, fmt.Errorf("base must be non-negative")
+	}
 	if power == 0 {
 		return OneBigDec(), nil
 	}
@@ -270,6 +278,9 @@ func powerIntegerDirectedChecked(d BigDec, power uint64, round RoundingDirection
 	}
 	if d.Equal(oneBigDec) {
 		return OneBigDec(), nil
+	}
+	if d.IsZero() {
+		return ZeroBigDec(), nil
 	}
 
 	tmp := new(big.Int).Set(defaultBigDecPrecisionReuse)

@@ -457,7 +457,7 @@ func (p Pool) CalcOutAmtGivenIn(
 	}
 
 	// Truncate the fractional component to round down the token amount out.
-	tokenAmountOutInt, err := bigIntToSDKIntChecked(tokenAmountOut.TruncateInt())
+	tokenAmountOutInt, err := bigDecToSDKIntChecked(tokenAmountOut, false)
 	if err != nil {
 		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
 	}
@@ -547,11 +547,14 @@ func (p Pool) CalcInAmtGivenOut(
 	// and then the spread factor is added to the pool.
 	// Therefore we divide by (1 - spread factor) rounding UP here.
 	oneSubFee := osmomath.BigDecFromDec(oneDec.Sub(spreadFactor))
-	tokenAmountInBeforeFee := tokenAmountIn.QuoRoundUp(oneSubFee)
+	tokenAmountInBeforeFee, err := quoBigDecRoundUpChecked(tokenAmountIn, oneSubFee)
+	if err != nil {
+		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
+	}
 
 	// We round up tokenInAmt, as this is what is charged for the swap, for the precise amount out.
 	// Otherwise, the pool would under-charge by this rounding error.
-	tokenInAmt, err := bigIntToSDKIntChecked(tokenAmountInBeforeFee.Ceil().TruncateInt())
+	tokenInAmt, err := bigDecToSDKIntChecked(tokenAmountInBeforeFee, true)
 	if err != nil {
 		return sdk.Coin{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
 	}
@@ -676,7 +679,7 @@ func (p *Pool) calcSingleAssetJoin(ctx sdk.Context, tokenIn sdk.Coin, spreadFact
 	if err != nil {
 		return osmomath.ZeroInt(), err
 	}
-	return bigIntToSDKIntChecked(sharesOutBig.TruncateInt())
+	return bigDecToSDKIntChecked(sharesOutBig, false)
 }
 
 // JoinPool calculates the number of shares needed given tokensIn with spreadFactor applied.
@@ -948,7 +951,7 @@ func (p *Pool) CalcTokenInShareAmountOut(
 		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
 	}
 
-	tokenInAmount, err = bigIntToSDKIntChecked(tokenInBig.Ceil().TruncateInt())
+	tokenInAmount, err = bigDecToSDKIntChecked(tokenInBig, true)
 	if err != nil {
 		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "%s", err.Error())
 	}
@@ -973,6 +976,13 @@ func (p *Pool) JoinPoolTokenInMaxShareAmountOut(
 	_, poolAssetIn, err := p.getPoolAssetAndIndex(tokenInDenom)
 	if err != nil {
 		return osmomath.Int{}, err
+	}
+
+	if new(big.Int).Add(poolAssetIn.Token.Amount.BigInt(), tokenInAmount.BigInt()).BitLen() > 256 {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "post-join pool asset balance overflows 256-bit integer")
+	}
+	if new(big.Int).Add(p.GetTotalShares().BigInt(), shareOutAmount.BigInt()).BitLen() > 256 {
+		return osmomath.Int{}, customhookstypes.WrapErr(&ctx, gammtypes.ErrInvalidMathApprox, "post-join total shares overflows 256-bit integer")
 	}
 
 	poolAssetIn.Token.Amount = poolAssetIn.Token.Amount.Add(tokenInAmount)
@@ -1027,7 +1037,13 @@ func (p *Pool) ExitSwapExactAmountOut(
 	totalWeightBig := osmomath.BigDecFromSDKInt(totalWeight)
 	tokenAmountOut := osmomath.BigDecFromSDKInt(tokenOut.Amount)
 	feeRatioMin := feeRatioBigDecMin(tokenWeightOut, totalWeightBig, spreadFactor)
-	tokenAmountOutFeeIncluded := tokenAmountOut.QuoRoundUp(feeRatioMin)
+	if !feeRatioMin.IsPositive() {
+		return osmomath.Int{}, errorsmod.Wrap(types.ErrInvalidMathApprox, "fee ratio must be positive")
+	}
+	tokenAmountOutFeeIncluded, err := quoBigDecRoundUpChecked(tokenAmountOut, feeRatioMin)
+	if err != nil {
+		return osmomath.Int{}, err
+	}
 	if tokenAmountOutFeeIncluded.GTE(tokenBalanceOut) {
 		return osmomath.Int{}, errorsmod.Wrapf(types.ErrTooManyTokensOut, "fee-included token out %s >= pool balance %s", tokenAmountOutFeeIncluded, tokenBalanceOut)
 	}
@@ -1049,7 +1065,7 @@ func (p *Pool) ExitSwapExactAmountOut(
 		return osmomath.Int{}, err
 	}
 
-	sharesIn, err := bigIntToSDKIntChecked(sharesInBig.Ceil().TruncateInt())
+	sharesIn, err := bigDecToSDKIntChecked(sharesInBig, true)
 	if err != nil {
 		return osmomath.Int{}, err
 	}

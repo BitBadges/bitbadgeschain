@@ -2,6 +2,7 @@ package balancer
 
 import (
 	"fmt"
+	"math/big"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
@@ -73,10 +74,52 @@ func ValidateUserSpecifiedWeight(weight osmomath.Int) error {
 	return nil
 }
 
+const maxBigDecBitLen = 1024 + osmomath.BigDecimalPrecisionBits
+
 var (
-	oneBigDec = osmomath.OneBigDec()
-	twoBigDec = osmomath.NewBigDec(2)
+	oneBigDec             = osmomath.OneBigDec()
+	twoBigDec             = osmomath.NewBigDec(2)
+	bigDecPrecisionFactor = new(big.Int).Exp(big.NewInt(10), big.NewInt(osmomath.BigDecPrecision), nil)
+	bigOneInt             = big.NewInt(1)
 )
+
+// mulBigDecChecked multiplies two non-negative BigDec values with directional rounding
+// directly in big.Int arithmetic, returning ErrInvalidMathApprox instead of panicking on overflow.
+func mulBigDecChecked(a, b osmomath.BigDec, round osmomath.RoundingDirection) (osmomath.BigDec, error) {
+	if a.IsNil() || b.IsNil() || a.IsNegative() || b.IsNegative() {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "multiplication inputs must be non-negative")
+	}
+	prod := new(big.Int).Mul(a.BigInt(), b.BigInt())
+	quo, rem := new(big.Int).QuoRem(prod, bigDecPrecisionFactor, new(big.Int))
+	if round == osmomath.RoundUp && rem.Sign() > 0 {
+		quo.Add(quo, bigOneInt)
+	}
+	if quo.BitLen() > maxBigDecBitLen {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "bigdec multiplication overflow")
+	}
+	return osmomath.NewBigDecFromBigIntWithPrec(quo, osmomath.BigDecPrecision), nil
+}
+
+// quoBigDecChecked divides a by b (a >= 0, b > 0) with directional rounding directly in
+// big.Int arithmetic, returning ErrInvalidMathApprox instead of panicking on overflow.
+func quoBigDecChecked(a, b osmomath.BigDec, round osmomath.RoundingDirection) (osmomath.BigDec, error) {
+	if a.IsNil() || b.IsNil() || a.IsNegative() || !b.IsPositive() {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "invalid quotient inputs")
+	}
+	num := new(big.Int).Mul(a.BigInt(), bigDecPrecisionFactor)
+	quo, rem := new(big.Int).QuoRem(num, b.BigInt(), new(big.Int))
+	if round == osmomath.RoundUp && rem.Sign() > 0 {
+		quo.Add(quo, bigOneInt)
+	}
+	if quo.BitLen() > maxBigDecBitLen {
+		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "bigdec quotient overflow")
+	}
+	return osmomath.NewBigDecFromBigIntWithPrec(quo, osmomath.BigDecPrecision), nil
+}
+
+func quoBigDecRoundUpChecked(a, b osmomath.BigDec) (osmomath.BigDec, error) {
+	return quoBigDecChecked(a, b, osmomath.RoundUp)
+}
 
 // solveConstantFunctionInvariantDirected computes the non-negative constant-function
 // invariant delta in 36-decimal BigDec arithmetic with directional rounding:
@@ -109,18 +152,17 @@ func solveConstantFunctionInvariantDirected(
 	// Equal-weight algebraic identity (w == 1): avoids cancellation and power approximation
 	// completely across arbitrarily large reserves.
 	if tokenWeightFixed.Equal(tokenWeightUnknown) {
+		var delta osmomath.BigDec
 		if tokenBalanceFixedBefore.LT(tokenBalanceFixedAfter) {
-			delta := tokenBalanceFixedAfter.Sub(tokenBalanceFixedBefore)
-			if round == osmomath.RoundDown {
-				return tokenBalanceUnknownBefore.MulTruncate(delta).QuoTruncate(tokenBalanceFixedAfter), nil
-			}
-			return tokenBalanceUnknownBefore.MulRoundUp(delta).QuoRoundUp(tokenBalanceFixedAfter), nil
+			delta = tokenBalanceFixedAfter.Sub(tokenBalanceFixedBefore)
+		} else {
+			delta = tokenBalanceFixedBefore.Sub(tokenBalanceFixedAfter)
 		}
-		delta := tokenBalanceFixedBefore.Sub(tokenBalanceFixedAfter)
-		if round == osmomath.RoundDown {
-			return tokenBalanceUnknownBefore.MulTruncate(delta).QuoTruncate(tokenBalanceFixedAfter), nil
+		prod, err := mulBigDecChecked(tokenBalanceUnknownBefore, delta, round)
+		if err != nil {
+			return osmomath.ZeroBigDec(), err
 		}
-		return tokenBalanceUnknownBefore.MulRoundUp(delta).QuoRoundUp(tokenBalanceFixedAfter), nil
+		return quoBigDecChecked(prod, tokenBalanceFixedAfter, round)
 	}
 
 	if tokenBalanceFixedBefore.LT(tokenBalanceFixedAfter) {
@@ -139,7 +181,7 @@ func solveConstantFunctionInvariantDirected(
 			if yPowW.GTE(oneBigDec) {
 				return osmomath.ZeroBigDec(), nil
 			}
-			return oneBigDec.Sub(yPowW).MulTruncate(tokenBalanceUnknownBefore), nil
+			return mulBigDecChecked(oneBigDec.Sub(yPowW), tokenBalanceUnknownBefore, osmomath.RoundDown)
 		}
 
 		// RoundUp: maximize (1 - y^w) => minimize y^w => round y DOWN, round w UP, round Pow DOWN.
@@ -153,7 +195,7 @@ func solveConstantFunctionInvariantDirected(
 		if err != nil {
 			return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, err.Error())
 		}
-		return oneBigDec.Sub(yPowW).MulRoundUp(tokenBalanceUnknownBefore), nil
+		return mulBigDecChecked(oneBigDec.Sub(yPowW), tokenBalanceUnknownBefore, osmomath.RoundUp)
 	}
 
 	// tokenBalanceFixedBefore > tokenBalanceFixedAfter => y > 1; target = balUnknown * (y^w - 1).
@@ -174,7 +216,7 @@ func solveConstantFunctionInvariantDirected(
 		if yPowW.LTE(oneBigDec) {
 			return osmomath.ZeroBigDec(), nil
 		}
-		return yPowW.Sub(oneBigDec).MulTruncate(tokenBalanceUnknownBefore), nil
+		return mulBigDecChecked(yPowW.Sub(oneBigDec), tokenBalanceUnknownBefore, osmomath.RoundDown)
 	}
 
 	// RoundUp: maximize (y^w - 1) => maximize y^w => round y UP, round w UP, round Pow UP.
@@ -187,7 +229,7 @@ func solveConstantFunctionInvariantDirected(
 	if err != nil {
 		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, err.Error())
 	}
-	return yPowW.Sub(oneBigDec).MulRoundUp(tokenBalanceUnknownBefore), nil
+	return mulBigDecChecked(yPowW.Sub(oneBigDec), tokenBalanceUnknownBefore, osmomath.RoundUp)
 }
 
 // feeRatioBigDecMin returns a lower bound on 1 - (1 - weight/totalWeight) * spreadFactor
@@ -323,7 +365,7 @@ func calcSingleAssetInGivenPoolSharesOutBigDec(
 	if !feeRatioMin.IsPositive() {
 		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "fee ratio must be positive")
 	}
-	return tokenAmountIn.QuoRoundUp(feeRatioMin), nil
+	return quoBigDecRoundUpChecked(tokenAmountIn, feeRatioMin)
 }
 
 // calcSingleAssetInGivenPoolSharesOut returns token amount in with fee included
@@ -364,7 +406,10 @@ func calcPoolSharesInGivenSingleAssetOutBigDec(
 	if !feeRatioMin.IsPositive() {
 		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "fee ratio must be positive")
 	}
-	tokenAmountOutFeeIncluded := tokenAmountOut.QuoRoundUp(feeRatioMin)
+	tokenAmountOutFeeIncluded, err := quoBigDecRoundUpChecked(tokenAmountOut, feeRatioMin)
+	if err != nil {
+		return osmomath.ZeroBigDec(), err
+	}
 	if tokenAmountOutFeeIncluded.GTE(tokenBalanceOut) {
 		return osmomath.ZeroBigDec(), errorsmod.Wrapf(types.ErrTooManyTokensOut, "fee-included token out %s >= pool balance %s", tokenAmountOutFeeIncluded, tokenBalanceOut)
 	}
@@ -385,7 +430,7 @@ func calcPoolSharesInGivenSingleAssetOutBigDec(
 	if !oneSubExitFee.IsPositive() {
 		return osmomath.ZeroBigDec(), errorsmod.Wrap(types.ErrInvalidMathApprox, "exit fee must be less than 1")
 	}
-	return sharesIn.QuoRoundUp(oneSubExitFee), nil
+	return quoBigDecRoundUpChecked(sharesIn, oneSubExitFee)
 }
 
 // calcPoolSharesInGivenSingleAssetOut returns pool shares amount in, given single asset out.
@@ -414,16 +459,21 @@ func calcPoolSharesInGivenSingleAssetOut(
 	return res.DecRoundUp()
 }
 
-// bigIntToSDKIntChecked converts an osmomath.BigInt to an osmomath.Int (256-bit) without panicking.
-func bigIntToSDKIntChecked(v osmomath.BigInt) (osmomath.Int, error) {
-	if v.IsNil() {
-		return osmomath.ZeroInt(), errorsmod.Wrap(types.ErrInvalidMathApprox, "calculated amount is nil")
+// bigDecToSDKIntChecked converts a non-negative BigDec to a 256-bit osmomath.Int directly
+// in big.Int arithmetic (rounding up when roundUp is true, truncating down otherwise),
+// returning ErrInvalidMathApprox cleanly instead of panicking on >256-bit values.
+func bigDecToSDKIntChecked(d osmomath.BigDec, roundUp bool) (osmomath.Int, error) {
+	if d.IsNil() || d.IsNegative() {
+		return osmomath.ZeroInt(), errorsmod.Wrap(types.ErrInvalidMathApprox, "calculated amount must be non-negative")
 	}
-	bi := v.BigInt()
-	if bi.BitLen() > 256 {
+	quo, rem := new(big.Int).QuoRem(d.BigInt(), bigDecPrecisionFactor, new(big.Int))
+	if roundUp && rem.Sign() > 0 {
+		quo.Add(quo, bigOneInt)
+	}
+	if quo.BitLen() > 256 {
 		return osmomath.ZeroInt(), errorsmod.Wrap(types.ErrInvalidMathApprox, "calculated amount overflows 256-bit integer")
 	}
-	return osmomath.NewIntFromBigInt(bi), nil
+	return osmomath.NewIntFromBigInt(quo), nil
 }
 
 // ensureDenomInPool check to make sure the input denoms exist in the provided pool asset map
