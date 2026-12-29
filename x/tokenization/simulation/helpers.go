@@ -123,26 +123,6 @@ func GetRandomAddresses(r *rand.Rand, length int, accs []simtypes.Account) []str
 	return randomAddresses
 }
 
-func GetRandomTransfers(r *rand.Rand, length int, accs []simtypes.Account) []*types.Transfer {
-	randomTransfers := []*types.Transfer{}
-
-	randomTransfers = append(randomTransfers, &types.Transfer{
-		From:        "Mint",
-		ToAddresses: GetRandomAddresses(r, 3, accs),
-		Balances:    GetRandomBalances(r, 3),
-	})
-
-	for i := 0; i < r.Intn(length-1)+1; i++ {
-		randomTransfers = append(randomTransfers, &types.Transfer{
-			From:        GetRandomAddresses(r, 3, accs)[0],
-			ToAddresses: GetRandomAddresses(r, 3, accs),
-			Balances:    GetRandomBalances(r, 3),
-		})
-	}
-
-	return randomTransfers
-}
-
 // GetNonOverlappingRanges generates non-overlapping ranges within bounds
 // Returns two arrays that don't overlap with each other
 func GetNonOverlappingRanges(r *rand.Rand, count int, min, max uint64) ([]*types.UintRange, []*types.UintRange) {

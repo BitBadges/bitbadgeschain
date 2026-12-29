@@ -68,15 +68,6 @@ func GetUintRangesWithOptions(ranges []*UintRange, uses bool) []*UintRange {
 	}
 }
 
-func GetListIdWithOptions(listId string, uses bool) string {
-	if !uses {
-		listId = "All" // dummy all-inclusive list
-		return listId
-	} else {
-		return listId
-	}
-}
-
 func GetListWithOptions(list *AddressList, uses bool) *AddressList {
 	if !uses {
 		list = &AddressList{Addresses: []string{}, Whitelist: false} // All addresses

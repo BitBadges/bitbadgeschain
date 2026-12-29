@@ -17,9 +17,6 @@ func CmdGetWrappableBalances() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			reqDenom := args[0]
-			if err != nil {
-				return err
-			}
 
 			reqAddress, err := cast.ToStringE(args[1])
 			if err != nil {

@@ -166,106 +166,6 @@ func (s *KeeperTestSuite) TestGetAllTradingPairTakerFees() {
 	s.Require().Equal(expectedAfterDelete, k.ExportGenesis(s.Ctx).DenomPairTakerFeeStore)
 }
 
-// func (s *KeeperTestSuite) TestTakerFeeSkim() {
-// 	tests := map[string]struct {
-// 		alloyedPoolSetup                 func() []string
-// 		expectedTakerFeeSkimAccumulators []types.TakerFeeSkimAccumulator
-// 		expectedError                    error
-// 	}{
-// 		"one denomShareAgreement denom, one alloyedAssetShareAgreement denom, should be skimmed to denomShareAgreement": {
-// 			alloyedPoolSetup: func() []string {
-// 				return []string{denomA, s.setupAndRegisterAlloyedPool([]string{denomA, denomB}, []uint16{1, 1})}
-// 			},
-// 			expectedTakerFeeSkimAccumulators: []types.TakerFeeSkimAccumulator{
-// 				{
-// 					Denom:            denomA,
-// 					SkimmedTakerFees: sdk.NewCoins(sdk.NewCoin(denomA, osmomath.NewInt(10000000)), sdk.NewCoin(denomB, osmomath.NewInt(10000000)), sdk.NewCoin(denomC, osmomath.NewInt(10000000))),
-// 				},
-// 			},
-// 		},
-// 		"two denomShareAgreement denoms, one alloyedAssetShareAgreement denom, should be skimmed to both denomShareAgreements": {
-// 			alloyedPoolSetup: func() []string {
-// 				return []string{denomA, denomB, s.setupAndRegisterAlloyedPool([]string{denomA, denomB}, []uint16{1, 1})}
-// 			},
-// 			expectedTakerFeeSkimAccumulators: []types.TakerFeeSkimAccumulator{
-// 				{
-// 					Denom:            denomA,
-// 					SkimmedTakerFees: sdk.NewCoins(sdk.NewCoin(denomA, osmomath.NewInt(10000000)), sdk.NewCoin(denomB, osmomath.NewInt(10000000)), sdk.NewCoin(denomC, osmomath.NewInt(10000000))),
-// 				},
-// 				{
-// 					Denom:            denomB,
-// 					SkimmedTakerFees: sdk.NewCoins(sdk.NewCoin(denomA, osmomath.NewInt(20000000)), sdk.NewCoin(denomB, osmomath.NewInt(20000000)), sdk.NewCoin(denomC, osmomath.NewInt(20000000))),
-// 				},
-// 			},
-// 		},
-// 		"zero denomShareAgreement denoms, one alloyedAssetShareAgreement denom, should be skimmed to alloyedAssetShareAgreement": {
-// 			alloyedPoolSetup: func() []string {
-// 				return []string{s.setupAndRegisterAlloyedPool([]string{denomA, denomC}, []uint16{1, 1})}
-// 			},
-// 			expectedTakerFeeSkimAccumulators: []types.TakerFeeSkimAccumulator{
-// 				{
-// 					Denom:            denomA,
-// 					SkimmedTakerFees: sdk.NewCoins(sdk.NewCoin(denomA, osmomath.NewInt(5000000)), sdk.NewCoin(denomB, osmomath.NewInt(5000000)), sdk.NewCoin(denomC, osmomath.NewInt(5000000))),
-// 				},
-// 			},
-// 		},
-// 		"zero denomShareAgreement denoms, zero alloyedAssetShareAgreement denoms, should not be skimmed": {
-// 			alloyedPoolSetup: func() []string {
-// 				return []string{denomC, OSMO, ATOM}
-// 			},
-// 			expectedTakerFeeSkimAccumulators: []types.TakerFeeSkimAccumulator{},
-// 		},
-// 		"zero denomShareAgreement denoms, two alloyedAssetShareAgreement denoms, should be skimmed to both alloyedAssetShareAgreements": {
-// 			alloyedPoolSetup: func() []string {
-// 				alloyedDenom1 := s.setupAndRegisterAlloyedPool([]string{denomA, denomC}, []uint16{1, 1})
-// 				alloyedDenom2 := s.setupAndRegisterAlloyedPool([]string{denomB, denomC}, []uint16{1, 1})
-// 				return []string{alloyedDenom1, alloyedDenom2}
-// 			},
-// 			expectedTakerFeeSkimAccumulators: []types.TakerFeeSkimAccumulator{
-// 				{
-// 					Denom:            denomA,
-// 					SkimmedTakerFees: sdk.NewCoins(sdk.NewCoin(denomA, osmomath.NewInt(5000000)), sdk.NewCoin(denomB, osmomath.NewInt(5000000)), sdk.NewCoin(denomC, osmomath.NewInt(5000000))),
-// 				},
-// 				{
-// 					Denom:            denomB,
-// 					SkimmedTakerFees: sdk.NewCoins(sdk.NewCoin(denomA, osmomath.NewInt(10000000)), sdk.NewCoin(denomB, osmomath.NewInt(10000000)), sdk.NewCoin(denomC, osmomath.NewInt(10000000))),
-// 				},
-// 			},
-// 		},
-// 		// "zero denomShareAgreement denoms, one alloyedAssetShareAgreement denom, but the alloyedAssetShareAgreement consists of no active denomShareAgreements, should not be skimmed": {
-// 		// 	alloyedPoolSetup: func() []string {
-// 		// 		cwPool := s.PrepareCustomTransmuterPoolV3(s.TestAccs[0], []string{denomC, OSMO, ATOM}, nil)
-// 		// 		alloyedDenom := createAlloyedDenom(cwPool.GetAddress().String())
-// 		// 		return []string{denomC, OSMO, ATOM, alloyedDenom}
-// 		// 	},
-// 		// 	expectedTakerFeeSkimAccumulators: []types.TakerFeeSkimAccumulator{},
-// 		// },
-// 	}
-
-// 	for name, tc := range tests {
-// 		s.Run(name, func() {
-// 			s.SetupTest()
-// 			denomsInvolvedInSwap := tc.alloyedPoolSetup()
-
-// 			s.setupTakerFeeShareAgreement(denomA, "0.01", "osmo1785depelc44z2ezt7vf30psa9609xt0y28lrtn")
-// 			s.setupTakerFeeShareAgreement(denomB, "0.02", "osmo1jj6t7xrevz5fhvs5zg5jtpnht2mzv539008uc2")
-
-// 			takerFeeCoins := sdk.NewCoins(sdk.NewCoin(denomA, osmomath.NewInt(1000000000)), sdk.NewCoin(denomB, osmomath.NewInt(1000000000)), sdk.NewCoin(denomC, osmomath.NewInt(1000000000)))
-
-// 			err := s.App.PoolManagerKeeper.TakerFeeSkim(s.Ctx, denomsInvolvedInSwap, takerFeeCoins)
-// 			if tc.expectedError != nil {
-// 				s.Require().Error(err)
-// 				return
-// 			}
-// 			s.Require().NoError(err)
-
-// 			takerFeeShareAccumulators, err := s.App.PoolManagerKeeper.GetAllTakerFeeShareAccumulators(s.Ctx)
-// 			s.Require().NoError(err)
-// 			s.Require().Equal(tc.expectedTakerFeeSkimAccumulators, takerFeeShareAccumulators)
-// 		})
-// 	}
-// }
-
 func (s *KeeperTestSuite) TestGetTakerFeeShareAgreements() {
 	tests := map[string]struct {
 		setupFunc             func() []string
@@ -280,15 +180,6 @@ func (s *KeeperTestSuite) TestGetTakerFeeShareAgreements() {
 			expectedDenomShares:   []types.TakerFeeShareAgreement{defaultTakerFeeShareAgreements[0]},
 			expectedAlloyedShares: []types.TakerFeeShareAgreement{},
 		},
-		// "one alloyedAssetShareAgreement denom": {
-		// 	setupFunc: func() []string {
-		// 		setTakerFeeShareAgreements(s.Ctx, &s.App.PoolManagerKeeper, defaultTakerFeeShareAgreements[:2])
-		// 		alloyedDenom := s.setupAndRegisterAlloyedPool([]string{denomA, denomB}, []uint16{1, 1})
-		// 		return []string{alloyedDenom}
-		// 	},
-		// 	expectedDenomShares:   []types.TakerFeeShareAgreement{},
-		// 	expectedAlloyedShares: modifySkimPercent(defaultTakerFeeShareAgreements[:2], []osmomath.Dec{osmomath.MustNewDecFromStr("0.5"), osmomath.MustNewDecFromStr("0.5")}),
-		// },
 		"multiple denomShareAgreement denoms": {
 			setupFunc: func() []string {
 				setTakerFeeShareAgreements(s.Ctx, &s.App.PoolManagerKeeper, defaultTakerFeeShareAgreements[:2])
@@ -297,43 +188,6 @@ func (s *KeeperTestSuite) TestGetTakerFeeShareAgreements() {
 			expectedDenomShares:   defaultTakerFeeShareAgreements[:2],
 			expectedAlloyedShares: []types.TakerFeeShareAgreement{},
 		},
-		// "multiple alloyedAssetShareAgreement denoms": {
-		// 	setupFunc: func() []string {
-		// 		setTakerFeeShareAgreements(s.Ctx, &s.App.PoolManagerKeeper, defaultTakerFeeShareAgreements)
-		// 		alloyedDenom1 := s.setupAndRegisterAlloyedPool([]string{denomA, denomC}, []uint16{1, 1})
-		// 		alloyedDenom2 := s.setupAndRegisterAlloyedPool([]string{denomB, denomC}, []uint16{1, 1})
-		// 		return []string{alloyedDenom1, alloyedDenom2}
-		// 	},
-		// 	expectedDenomShares: []types.TakerFeeShareAgreement{},
-		// 	expectedAlloyedShares: modifySkimPercent([]types.TakerFeeShareAgreement{
-		// 		defaultTakerFeeShareAgreements[0], defaultTakerFeeShareAgreements[2], defaultTakerFeeShareAgreements[1], defaultTakerFeeShareAgreements[2],
-		// 	}, []osmomath.Dec{
-		// 		osmomath.MustNewDecFromStr("0.5"),
-		// 		osmomath.MustNewDecFromStr("0.5"),
-		// 		osmomath.MustNewDecFromStr("0.5"),
-		// 		osmomath.MustNewDecFromStr("0.5"),
-		// 	}),
-		// },
-		// "multiple denomShareAgreement denoms and multiple alloyedAssetShareAgreements": {
-		// 	setupFunc: func() []string {
-		// 		setTakerFeeShareAgreements(s.Ctx, &s.App.PoolManagerKeeper, defaultTakerFeeShareAgreements[:2])
-		// 		alloyedDenom1 := s.setupAndRegisterAlloyedPool([]string{denomA, denomC}, []uint16{1, 1})
-		// 		alloyedDenom2 := s.setupAndRegisterAlloyedPool([]string{denomB, denomC}, []uint16{1, 1})
-		// 		return []string{denomA, denomB, alloyedDenom1, alloyedDenom2}
-		// 	},
-		// 	expectedDenomShares:   defaultTakerFeeShareAgreements[:2],
-		// 	expectedAlloyedShares: modifySkimPercent(defaultTakerFeeShareAgreements[:2], []osmomath.Dec{osmomath.MustNewDecFromStr("0.5"), osmomath.MustNewDecFromStr("0.5")}),
-		// },
-		// "multiple denomShareAgreement denoms and multiple alloyedAssetShareAgreements, alloyed denoms first": {
-		// 	setupFunc: func() []string {
-		// 		setTakerFeeShareAgreements(s.Ctx, &s.App.PoolManagerKeeper, defaultTakerFeeShareAgreements[:2])
-		// 		alloyedDenom1 := s.setupAndRegisterAlloyedPool([]string{denomA, denomC}, []uint16{1, 1})
-		// 		alloyedDenom2 := s.setupAndRegisterAlloyedPool([]string{denomB, denomC}, []uint16{1, 1})
-		// 		return []string{alloyedDenom1, alloyedDenom2, denomA, denomB}
-		// 	},
-		// 	expectedDenomShares:   defaultTakerFeeShareAgreements[:2],
-		// 	expectedAlloyedShares: modifySkimPercent(defaultTakerFeeShareAgreements[:2], []osmomath.Dec{osmomath.MustNewDecFromStr("0.5"), osmomath.MustNewDecFromStr("0.5")}),
-		// },
 		"no agreements": {
 			setupFunc: func() []string {
 				return []string{denomA, denomB}

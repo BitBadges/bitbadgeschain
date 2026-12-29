@@ -1005,12 +1005,6 @@ func (suite *TestSuite) TestMsgCastVote_InvalidYesWeight() {
 	suite.Require().Error(err, "yesWeight > 100 should be rejected")
 }
 
-// TestVotingChallenge_NonVoterVote tests rejection of vote from non-voter
-func (suite *TestSuite) TestVotingChallenge_NonVoterVote() {
-	// This is already tested in TestMsgCastVote_InvalidVoter
-	suite.T().Skip("Covered by TestMsgCastVote_InvalidVoter")
-}
-
 // TestVotingChallenge_WrongProposalId tests rejection of vote with wrong proposal ID
 func (suite *TestSuite) TestVotingChallenge_WrongProposalId() {
 	wctx := sdk.WrapSDKContext(suite.ctx)

@@ -15,6 +15,7 @@ var (
 	NewInt            = sdkmath.NewInt
 	ZeroInt           = sdkmath.ZeroInt
 	NewUint           = sdkmath.NewUint
+	ParseUint         = sdkmath.ParseUint
 	NewUintFromString = func(s string) Uint {
 		if s == "" {
 			return sdkmath.NewUint(0)

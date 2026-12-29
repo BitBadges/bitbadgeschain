@@ -18,6 +18,7 @@ import (
 	"github.com/bitbadges/bitbadgeschain/third_party/osmoutils/osmocli"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/poolmodels/balancer"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
+	poolmanagercli "github.com/bitbadges/bitbadgeschain/x/poolmanager/client/cli"
 )
 
 // GetQueryCmd returns the cli query commands for this module.
@@ -124,13 +125,13 @@ $ %s query gamm pool-params 1
 			}
 			queryClient := types.NewQueryClient(clientCtx)
 
-			poolID, err := strconv.Atoi(args[0])
+			poolID, err := strconv.ParseUint(args[0], 10, 64)
 			if err != nil {
 				return err
 			}
 
 			res, err := queryClient.PoolParams(cmd.Context(), &types.QueryPoolParamsRequest{
-				PoolId: uint64(poolID),
+				PoolId: poolID,
 			})
 			if err != nil {
 				return err
@@ -228,19 +229,19 @@ func GetCmdEstimateSwapExactAmountOut() (*osmocli.QueryDescriptor, *types.QueryS
 
 // nolint: staticcheck
 func EstimateSwapExactAmountInParseArgs(args []string, fs *flag.FlagSet) (proto.Message, error) {
-	poolID, err := strconv.Atoi(args[0])
+	poolID, err := strconv.ParseUint(args[0], 10, 64)
 	if err != nil {
 		return nil, err
 	}
 
-	routes, err := swapAmountInRoutes(fs)
+	routes, err := poolmanagercli.SwapAmountInRoutes(fs)
 	if err != nil {
 		return nil, err
 	}
 
 	return &types.QuerySwapExactAmountInRequest{
-		Sender:  args[1],        // TODO: where sender is used?
-		PoolId:  uint64(poolID), // TODO: is this poolId used?
+		Sender:  args[1], // TODO: where sender is used?
+		PoolId:  poolID,  // TODO: is this poolId used?
 		TokenIn: args[2],
 		Routes:  routes,
 	}, nil
@@ -248,19 +249,19 @@ func EstimateSwapExactAmountInParseArgs(args []string, fs *flag.FlagSet) (proto.
 
 // nolint: staticcheck
 func EstimateSwapExactAmountOutParseArgs(args []string, fs *flag.FlagSet) (proto.Message, error) {
-	poolID, err := strconv.Atoi(args[0])
+	poolID, err := strconv.ParseUint(args[0], 10, 64)
 	if err != nil {
 		return nil, err
 	}
 
-	routes, err := swapAmountOutRoutes(fs)
+	routes, err := poolmanagercli.SwapAmountOutRoutes(fs)
 	if err != nil {
 		return nil, err
 	}
 
 	return &types.QuerySwapExactAmountOutRequest{
-		Sender:   args[1],        // TODO: where sender is used?
-		PoolId:   uint64(poolID), // TODO: is this poolId used?
+		Sender:   args[1], // TODO: where sender is used?
+		PoolId:   poolID,  // TODO: is this poolId used?
 		Routes:   routes,
 		TokenOut: args[2],
 	}, nil

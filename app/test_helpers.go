@@ -159,7 +159,7 @@ func SetupWithAppOptions(
 
 		genesisState = GenesisStateWithValSet(app, genesisState, valSet, []authtypes.GenesisAccount{acc}, balance)
 
-		stateBytes, err := json.MarshalIndent(genesisState, "", " ")
+		stateBytes, err := json.Marshal(genesisState)
 		if err != nil {
 			panic(err)
 		}

@@ -1,7 +1,7 @@
 package cli
 
 import (
-	"strconv"
+	"fmt"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
@@ -11,8 +11,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var _ = strconv.Itoa(0)
-
 func CmdDeleteDynamicStore() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete-dynamic-store [store-id]",
@@ -20,7 +18,10 @@ func CmdDeleteDynamicStore() *cobra.Command {
 		Long:  MsgHelpLinks("delete-dynamic-store"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
-			argStoreId := types.NewUintFromString(args[0])
+			argStoreId, err := types.ParseUint(args[0])
+			if err != nil {
+				return fmt.Errorf("invalid store-id %q: %w", args[0], err)
+			}
 
 			clientCtx, err := client.GetClientTxContext(cmd)
 			if err != nil {

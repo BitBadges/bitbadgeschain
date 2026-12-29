@@ -186,16 +186,6 @@ func (s *KeeperTestSuite) TestGetPoolModule() {
 			poolId:            1,
 			expectedModule:    gammKeeperType,
 		},
-		// "valid concentrated liquidity pool": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            1,
-		// 	expectedModule:    concentratedKeeperType,
-		// },
-		// "valid cosmwasm pool": {
-		// 	preCreatePoolType: types.CosmWasm,
-		// 	poolId:            1,
-		// 	expectedModule:    cosmwasmKeeperType,
-		// },
 		"non-existent pool": {
 			preCreatePoolType: types.Balancer,
 			poolId:            2,
@@ -285,16 +275,6 @@ func (s *KeeperTestSuite) TestRouteGetPoolDenoms() {
 			poolId:            1,
 			expectedDenoms:    []string{"bar", "baz", "foo"},
 		},
-		// "valid concentrated liquidity pool": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            1,
-		// 	expectedDenoms:    []string{"eth", "usdc"},
-		// },
-		// "valid cosmwasm pool": {
-		// 	preCreatePoolType: types.CosmWasm,
-		// 	poolId:            1,
-		// 	expectedDenoms:    []string{apptesting.DefaultTransmuterDenomA, apptesting.DefaultTransmuterDenomB},
-		// },
 
 		"non-existent pool": {
 			preCreatePoolType: types.Balancer,
@@ -363,35 +343,6 @@ func (s *KeeperTestSuite) TestRouteCalculateSpotPrice() {
 			baseAssetDenom:    "baz",
 			expectedSpotPrice: osmomath.MustNewBigDecFromStr("0.99999998"),
 		},
-		// "valid concentrated liquidity pool with position": {
-		// 	preCreatePoolType:    types.Concentrated,
-		// 	poolId:               1,
-		// 	quoteAssetDenom:      "usdc",
-		// 	baseAssetDenom:       "eth",
-		// 	setPositionForCLPool: true,
-		// 	// We generate this value using the scripts in x/concentrated-liquidity/python
-		// 	// Exact output: 5000.000000000000000129480272834995458481
-		// 	// SDK Bankers rounded output: 5000.000000000000000129
-		// 	expectedSpotPrice: osmomath.MustNewBigDecFromStr("5000.000000000000000129"),
-		// },
-		// "valid concentrated liquidity pool without position": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            1,
-		// 	quoteAssetDenom:   "usdc",
-		// 	baseAssetDenom:    "eth",
-
-		// 	expectError: cltypes.NoSpotPriceWhenNoLiquidityError{
-		// 		PoolId: 1,
-		// 	},
-		// },
-		// "valid cosmwasm pool with LP": {
-		// 	preCreatePoolType: types.CosmWasm,
-		// 	poolId:            1,
-		// 	quoteAssetDenom:   apptesting.DefaultTransmuterDenomA,
-		// 	baseAssetDenom:    apptesting.DefaultTransmuterDenomB,
-		// 	// For transmuter, the spot price is always 1. (hard-coded even if no liquidity)
-		// 	expectedSpotPrice: osmomath.OneBigDec(),
-		// },
 		"non-existent pool": {
 			preCreatePoolType: types.Balancer,
 			poolId:            2,
@@ -416,24 +367,6 @@ func (s *KeeperTestSuite) TestRouteCalculateSpotPrice() {
 			poolmanagerKeeper := s.App.PoolManagerKeeper
 
 			s.CreatePoolFromType(tc.preCreatePoolType)
-
-			// // we manually set position for CL to set spot price to correct value
-			// if tc.setPositionForCLPool {
-			// 	coins := sdk.NewCoins(sdk.NewCoin("eth", osmomath.NewInt(1000000)), sdk.NewCoin("usdc", osmomath.NewInt(5000000000)))
-			// 	s.FundAcc(s.TestAccs[0], coins)
-
-			// 	clMsgServer := cl.NewMsgServerImpl(s.App.ConcentratedLiquidityKeeper)
-			// 	_, err := clMsgServer.CreatePosition(s.Ctx, &cltypes.MsgCreatePosition{
-			// 		PoolId:          1,
-			// 		Sender:          s.TestAccs[0].String(),
-			// 		LowerTick:       int64(30545000),
-			// 		UpperTick:       int64(31500000),
-			// 		TokensProvided:  coins,
-			// 		TokenMinAmount0: osmomath.ZeroInt(),
-			// 		TokenMinAmount1: osmomath.ZeroInt(),
-			// 	})
-			// 	s.Require().NoError(err)
-			// }
 
 			if len(tc.routesOverwrite) > 0 {
 				poolmanagerKeeper.SetPoolRoutesUnsafe(tc.routesOverwrite)
@@ -607,86 +540,6 @@ func (s *KeeperTestSuite) TestMultihopSwapExactAmountIn() {
 			tokenIn:            sdk.NewCoin(FOO, osmomath.NewInt(100000)),
 			tokenOutMinAmount:  osmomath.NewInt(1),
 		},
-		// {
-		// 	name: "[Concentrated] One route: Swap - [foo -> bar], 1 percent fee",
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(FOO, apptesting.DefaultCoinAmount), sdk.NewCoin(BAR, apptesting.DefaultCoinAmount)),
-		// 	},
-		// 	poolType:         []types.PoolType{types.Concentrated},
-		// 	poolSpreadFactor: []osmomath.Dec{defaultPoolSpreadFactor},
-		// 	routes: []types.SwapAmountInRoute{
-		// 		{
-		// 			PoolId:        1,
-		// 			TokenOutDenom: BAR,
-		// 		},
-		// 	},
-		// 	tokenIn:           sdk.NewCoin(FOO, osmomath.NewInt(100000)),
-		// 	tokenOutMinAmount: osmomath.NewInt(1),
-		// },
-		// {
-		// 	name: "[Concentrated[ Three routes: Swap - [foo -> uosmo](pool 1) - [uosmo -> baz](pool 2) - [baz -> bar](pool 3), all pools 1 percent fee",
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(FOO, apptesting.DefaultCoinAmount), sdk.NewCoin(UOSMO, apptesting.DefaultCoinAmount)),
-		// 		sdk.NewCoins(sdk.NewCoin(BAZ, apptesting.DefaultCoinAmount), sdk.NewCoin(UOSMO, apptesting.DefaultCoinAmount)),
-		// 		sdk.NewCoins(sdk.NewCoin(BAR, apptesting.DefaultCoinAmount), sdk.NewCoin(BAZ, apptesting.DefaultCoinAmount)),
-		// 	},
-		// 	poolType:         []types.PoolType{types.Concentrated, types.Concentrated, types.Concentrated},
-		// 	poolSpreadFactor: []osmomath.Dec{defaultPoolSpreadFactor, defaultPoolSpreadFactor, defaultPoolSpreadFactor},
-		// 	routes: []types.SwapAmountInRoute{
-		// 		{
-		// 			PoolId:        1,
-		// 			TokenOutDenom: UOSMO,
-		// 		},
-		// 		{
-		// 			PoolId:        2,
-		// 			TokenOutDenom: BAZ,
-		// 		},
-		// 		{
-		// 			PoolId:        3,
-		// 			TokenOutDenom: BAR,
-		// 		},
-		// 	},
-		// 	incentivizedGauges: []uint64{1, 2, 3, 4, 5, 6},
-		// 	tokenIn:            sdk.NewCoin(FOO, osmomath.NewInt(100000)),
-		// 	tokenOutMinAmount:  osmomath.NewInt(1),
-		// },
-		// {
-		// 	name: "[Cosmwasm] One route: Swap - [foo -> bar], 1 percent fee",
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(FOO, apptesting.DefaultCoinAmount), sdk.NewCoin(BAR, apptesting.DefaultCoinAmount)),
-		// 	},
-		// 	poolType:         []types.PoolType{types.CosmWasm},
-		// 	poolSpreadFactor: []osmomath.Dec{osmomath.OneDec()},
-		// 	routes: []types.SwapAmountInRoute{
-		// 		{
-		// 			PoolId:        1,
-		// 			TokenOutDenom: BAR,
-		// 		},
-		// 	},
-		// 	tokenIn:           sdk.NewCoin(FOO, osmomath.NewInt(100000)),
-		// 	tokenOutMinAmount: osmomath.NewInt(1),
-		// },
-		// {
-		// 	name: "[Cosmwasm -> Concentrated] One route: Swap - [foo -> bar] -> [bar -> baz], 1 percent fee",
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(FOO, apptesting.DefaultCoinAmount), sdk.NewCoin(BAR, apptesting.DefaultCoinAmount)),
-		// 		sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(BAZ, defaultInitPoolAmount)),
-		// 	},
-		// 	poolType:         []types.PoolType{types.CosmWasm, types.Concentrated},
-		// 	poolSpreadFactor: []osmomath.Dec{osmomath.OneDec(), defaultPoolSpreadFactor},
-		// 	routes: []types.SwapAmountInRoute{
-		// 		{
-		// 			PoolId:        1,
-		// 			TokenOutDenom: BAR,
-		// 		},
-		// 		{
-		// 			PoolId:        2,
-		// 			TokenOutDenom: BAZ,
-		// 		},
-		// 	},
-		// 	tokenIn:           sdk.NewCoin(FOO, osmomath.NewInt(100000)),
-		// 	tokenOutMinAmount: osmomath.NewInt(1),
-		// },
 		//TODO:
 		//change values in and out to be different with each swap module type
 		//tests for stable-swap pools
@@ -886,44 +739,6 @@ func (s *KeeperTestSuite) TestMultihopSwapExactAmountOut() {
 			tokenOut:           sdk.NewCoin(BAR, osmomath.NewInt(100000)),
 			tokenInMaxAmount:   osmomath.NewInt(90000000),
 		},
-		// {
-		// 	name: "[Cosmwasm] One route: Swap - [foo -> bar], 1 percent fee",
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(FOO, apptesting.DefaultCoinAmount), sdk.NewCoin(BAR, apptesting.DefaultCoinAmount)),
-		// 	},
-		// 	poolType:         []types.PoolType{types.CosmWasm},
-		// 	poolSpreadFactor: []osmomath.Dec{osmomath.OneDec()},
-		// 	routes: []types.SwapAmountOutRoute{
-		// 		{
-		// 			PoolId:       1,
-		// 			TokenInDenom: FOO,
-		// 		},
-		// 	},
-		// 	tokenOut:         sdk.NewCoin(BAR, osmomath.NewInt(100000)),
-		// 	tokenInMaxAmount: osmomath.NewInt(90000000),
-		// },
-		// {
-		// 	name: "[Cosmwasm -> Concentrated] One route: Swap - [foo -> bar] -> [bar -> baz], 1 percent fee",
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(FOO, apptesting.DefaultCoinAmount), sdk.NewCoin(BAR, apptesting.DefaultCoinAmount)),
-		// 		sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(BAZ, defaultInitPoolAmount)),
-		// 	},
-		// 	poolType:         []types.PoolType{types.CosmWasm, types.Concentrated},
-		// 	poolSpreadFactor: []osmomath.Dec{osmomath.OneDec(), defaultPoolSpreadFactor},
-		// 	routes: []types.SwapAmountOutRoute{
-		// 		{
-		// 			PoolId:       1,
-		// 			TokenInDenom: FOO,
-		// 		},
-		// 		{
-		// 			PoolId:       2,
-		// 			TokenInDenom: BAR,
-		// 		},
-		// 	},
-		// 	tokenOut:         sdk.NewCoin(BAZ, osmomath.NewInt(100000)),
-		// 	tokenInMaxAmount: osmomath.NewInt(90000000),
-		// },
-		// TODO:
 		// tests for concentrated liquidity
 		// tests for stable-swap pools
 		// change values in and out to be different with each swap module type
@@ -1915,201 +1730,6 @@ func (s *KeeperTestSuite) TestEstimateTradeBasedOnPriceImpact() {
 			expectedInputCoin:  sdk.NewCoin(assetBaz, osmomath.ZeroInt()),
 			expectedOutputCoin: sdk.NewCoin(assetBar, osmomath.ZeroInt()),
 		},
-		// "valid concentrated pool - first estimate works": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(10)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceOneConcentrated,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.NewInt(10)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.NewInt(49_999)),
-		// },
-		// "valid concentrated pool - multiple estimates work as first exceeds price impact": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(1_000_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceOneConcentrated,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.NewInt(214_661)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.NewInt(1_062_678_216)),
-		// },
-		// "valid concentrated pool - estimate trying to trade 1 token": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetUsdc, osmomath.NewInt(1)),
-		// 		ToCoinDenom:    assetEth,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceOneConcentratedInv,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetUsdc, osmomath.NewInt(0)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetEth, osmomath.NewInt(0)),
-		// },
-		// "valid concentrated pool - estimate trying to trade dust": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetUsdc, osmomath.NewInt(20)),
-		// 		ToCoinDenom:    assetEth,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceOneConcentratedInv,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetUsdc, osmomath.NewInt(0)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetEth, osmomath.NewInt(0)),
-		// },
-		// "valid concentrated pool - estimate trying to trade one unit": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetUsdc, math.OneInt()),
-		// 		ToCoinDenom:    assetEth,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceOneConcentratedInv,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetUsdc, osmomath.NewInt(0)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetEth, osmomath.NewInt(0)),
-		// },
-		// "valid concentrated pool - external price much greater than spot price do not trade": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceTwoConcentrated,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.NewInt(0)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.NewInt(0)),
-		// },
-		// "valid concentrated pool - adjusted price impact halved": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpactTiny,
-		// 		ExternalPrice:  externalPriceOneConcentrated,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.NewInt(10_733)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.NewInt(53_638_181)),
-		// },
-		// "valid concentrated pool - external price halves adjusted price impact": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceThreeConcentrated,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.NewInt(10_746)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.NewInt(53_703_116)),
-		// },
-		// "valid concentrated pool - adjusted price impact halved - external price not given": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpactTiny,
-		// 		ExternalPrice:  osmomath.ZeroDec(),
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.NewInt(10_733)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.NewInt(53_638_181)),
-		// },
-		// "valid concentrated pool - adjusted price impact zero - external price not given": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: osmomath.ZeroDec(),
-		// 		ExternalPrice:  osmomath.ZeroDec(),
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.ZeroInt()),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.ZeroInt()),
-		// },
-		// "valid concentrated pool - adjusted price impact negative - external price not given": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: osmomath.NewDec(-1),
-		// 		ExternalPrice:  osmomath.ZeroDec(),
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.ZeroInt()),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.ZeroInt()),
-		// },
-		// "valid concentrated pool - adjusted price impact zero - external price given - price impact negative": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: osmomath.ZeroDec(),
-		// 		ExternalPrice:  externalPriceThreeConcentrated,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.ZeroInt()),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.ZeroInt()),
-		// },
-		// "valid concentrated pool - liquidity too low token out estimation is 0": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            poolId,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceOneConcentrated,
-		// 	},
-		// 	setPositionForCLPool: true,
-		// 	setClTokens:          clCoinsNotLiquid,
-		// 	expectedInputCoin:    sdk.NewCoin(assetEth, osmomath.NewInt(0)),
-		// 	expectedOutputCoin:   sdk.NewCoin(assetUsdc, osmomath.NewInt(0)),
-		// },
 		"Invalid Pool ID": {
 			preCreatePoolType: types.Balancer,
 			req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
@@ -2141,18 +1761,6 @@ func (s *KeeperTestSuite) TestEstimateTradeBasedOnPriceImpact() {
 			},
 			expectError: "invalid to coin denom",
 		},
-		// "valid concentrated liquidity pool without position": {
-		// 	preCreatePoolType: types.Concentrated,
-		// 	poolId:            1,
-		// 	req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
-		// 		FromCoin:       sdk.NewCoin(assetEth, osmomath.NewInt(30_000)),
-		// 		ToCoinDenom:    assetUsdc,
-		// 		PoolId:         poolId,
-		// 		MaxPriceImpact: maxPriceImpact,
-		// 		ExternalPrice:  externalPriceThreeConcentrated,
-		// 	},
-		// 	expectError: "error getting spot price for pool (1), no liquidity in pool",
-		// },
 		"from coin token does not exist": {
 			preCreatePoolType: types.Balancer,
 			req: queryproto.EstimateTradeBasedOnPriceImpactRequest{
@@ -2180,24 +1788,6 @@ func (s *KeeperTestSuite) TestEstimateTradeBasedOnPriceImpact() {
 			poolmanagerQuerier := client.NewQuerier(poolmanagerKeeper)
 
 			s.CreatePoolFromType(tc.preCreatePoolType)
-
-			// // we manually set position for CL to set spot price to correct value
-			// if tc.setPositionForCLPool {
-
-			// 	s.FundAcc(s.TestAccs[0], tc.setClTokens)
-
-			// 	clMsgServer := cl.NewMsgServerImpl(s.App.ConcentratedLiquidityKeeper)
-			// 	_, err := clMsgServer.CreatePosition(s.Ctx, &cltypes.MsgCreatePosition{
-			// 		PoolId:          1,
-			// 		Sender:          s.TestAccs[0].String(),
-			// 		LowerTick:       int64(30545000),
-			// 		UpperTick:       int64(31500000),
-			// 		TokensProvided:  tc.setClTokens,
-			// 		TokenMinAmount0: osmomath.ZeroInt(),
-			// 		TokenMinAmount1: osmomath.ZeroInt(),
-			// 	})
-			// 	s.Require().NoError(err)
-			// }
 
 			resp, err := poolmanagerQuerier.EstimateTradeBasedOnPriceImpact(s.Ctx, tc.req)
 			if len(tc.expectError) > 0 {
@@ -3150,45 +2740,12 @@ func (s *KeeperTestSuite) TestGetTotalPoolLiquidity() {
 		expectedResult sdk.Coins
 		expectedErr    error
 	}{
-		// {
-		// 	name:           "CL Pool: valid with 2 coins",
-		// 	poolId:         1,
-		// 	poolLiquidity:  defaultCoins,
-		// 	expectedResult: defaultCoins,
-		// },
-		// {
-		// 	name:           "CL Pool: valid with 1 coin",
-		// 	poolId:         1,
-		// 	poolLiquidity:  sdk.NewCoins(defaultPoolCoinTwo),
-		// 	expectedResult: sdk.NewCoins(defaultPoolCoinTwo),
-		// },
-		// {
-		// 	// can only happen if someone sends extra tokens to pool
-		// 	// address. Should not occur in practice.
-		// 	name:           "CL Pool: valid with 3 coins",
-		// 	poolId:         1,
-		// 	poolLiquidity:  sdk.NewCoins(defaultPoolCoinTwo, defaultPoolCoinOne, nonPoolCool),
-		// 	expectedResult: defaultCoins,
-		// },
-		// {
-		// 	// this can happen if someone sends random dust to pool address.
-		// 	name:           "CL Pool:only non-pool coin - does not show up in result",
-		// 	poolId:         1,
-		// 	poolLiquidity:  sdk.NewCoins(nonPoolCool),
-		// 	expectedResult: sdk.Coins{},
-		// },
 		{
 			name:           "Balancer Pool: with default pool assets",
 			poolId:         1,
 			poolLiquidity:  sdk.NewCoins(apptesting.DefaultPoolAssets[0].Token, apptesting.DefaultPoolAssets[1].Token, apptesting.DefaultPoolAssets[2].Token, apptesting.DefaultPoolAssets[3].Token),
 			expectedResult: sdk.NewCoins(apptesting.DefaultPoolAssets[0].Token, apptesting.DefaultPoolAssets[1].Token, apptesting.DefaultPoolAssets[2].Token, apptesting.DefaultPoolAssets[3].Token),
 		},
-		// {
-		// 	name:           "Cosmwasm pool",
-		// 	poolId:         cosmWasmPoolId,
-		// 	poolLiquidity:  sdk.NewCoins(defaultPoolCoinOne, defaultPoolCoinTwo),
-		// 	expectedResult: sdk.NewCoins(defaultPoolCoinOne, defaultPoolCoinTwo),
-		// },
 		{
 			name:        "round not found because pool id does not exist",
 			poolId:      10,
@@ -3322,255 +2879,6 @@ func (suite *KeeperTestSuite) TestCreateMultihopExpectedSwapOuts() {
 		})
 	}
 }
-
-// // runMultipleTrackVolumes runs TrackVolume on the same pool multiple times
-// func (s *KeeperTestSuite) runMultipleTrackVolumes(poolId uint64, volume sdk.Coin, times int64) {
-// 	for i := 0; i < int(times); i++ {
-// 		s.App.PoolManagerKeeper.TrackVolume(s.Ctx, poolId, volume)
-// 	}
-// }
-
-// // Testing strategy:
-// // 1. If applicable, create an OSMO-paired pool
-// // 2. Set OSMO-paired pool as canonical for that denom pair in state
-// // 3. Run `trackVolume` on test input amount (cases include both OSMO and non-OSMO volumes)
-// // 4. Assert correct amount was added to pool volume
-// func (s *KeeperTestSuite) TestTrackVolume() {
-// 	hundred := osmomath.NewInt(100)
-// 	hundredFoo := sdk.NewCoin(FOO, hundred)
-// 	hundredUosmo := sdk.NewCoin(UOSMO, hundred)
-// 	oneRun := int64(1)
-// 	threeRuns := int64(3)
-
-// 	tests := map[string]struct {
-// 		generatedVolume     sdk.Coin
-// 		timesRun            int64
-// 		osmoPairedPoolType  types.PoolType
-// 		osmoPairedPoolCoins sdk.Coins
-
-// 		expectedVolume osmomath.Int
-// 	}{
-// 		"Happy path: volume denominated in OSMO": {
-// 			generatedVolume: hundredUosmo,
-// 			timesRun:        oneRun,
-
-// 			expectedVolume: hundred.MulRaw(oneRun),
-// 		},
-
-// 		// --- Pricing against balancer pool ---
-
-// 		"Non-OSMO volume priced with balancer pool": {
-// 			generatedVolume:    hundredFoo,
-// 			timesRun:           oneRun,
-// 			osmoPairedPoolType: types.Balancer,
-// 			// Spot price = 1
-// 			osmoPairedPoolCoins: fooUosmoCoins,
-
-// 			expectedVolume: hundred.MulRaw(oneRun),
-// 		},
-// 		"Non-OSMO volume priced with balancer pool, multiple runs": {
-// 			generatedVolume:    hundredFoo,
-// 			timesRun:           threeRuns,
-// 			osmoPairedPoolType: types.Balancer,
-// 			// Spot price = 1
-// 			osmoPairedPoolCoins: fooUosmoCoins,
-
-// 			expectedVolume: hundred.MulRaw(threeRuns),
-// 		},
-// 		"Non-OSMO volume priced with balancer pool, large spot price": {
-// 			generatedVolume:    hundredFoo,
-// 			timesRun:           oneRun,
-// 			osmoPairedPoolType: types.Balancer,
-// 			// 100 foo corresponds to 1000 osmo (spot price = 10)
-// 			osmoPairedPoolCoins: sdk.NewCoins(
-// 				sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 				sdk.NewCoin(UOSMO, osmomath.NewInt(1000)),
-// 			),
-
-// 			expectedVolume: osmomath.NewInt(10).Mul(hundred).MulRaw(oneRun),
-// 		},
-// 		"Non-OSMO volume priced with balancer pool, small spot price": {
-// 			generatedVolume:    hundredFoo,
-// 			timesRun:           oneRun,
-// 			osmoPairedPoolType: types.Balancer,
-// 			// 100 foo corresponds to 10 osmo (spot price = 0.1)
-// 			osmoPairedPoolCoins: sdk.NewCoins(
-// 				sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 				sdk.NewCoin(UOSMO, osmomath.NewInt(10)),
-// 			),
-
-// 			expectedVolume: hundred.MulRaw(oneRun).Quo(osmomath.NewInt(10)),
-// 		},
-// 		"Non-OSMO volume priced with balancer pool, large spot price, multiple runs": {
-// 			generatedVolume:    hundredFoo,
-// 			timesRun:           threeRuns,
-// 			osmoPairedPoolType: types.Balancer,
-// 			// 100 foo corresponds to 1000 osmo (spot price = 10)
-// 			osmoPairedPoolCoins: sdk.NewCoins(
-// 				sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 				sdk.NewCoin(UOSMO, osmomath.NewInt(1000)),
-// 			),
-
-// 			expectedVolume: osmomath.NewInt(10).Mul(hundred).MulRaw(threeRuns),
-// 		},
-// 		"Non-OSMO volume priced with balancer pool, small spot price, multiple runs": {
-// 			generatedVolume:    hundredFoo,
-// 			timesRun:           threeRuns,
-// 			osmoPairedPoolType: types.Balancer,
-// 			// 100 foo corresponds to 10 osmo (spot price = 0.1)
-// 			osmoPairedPoolCoins: sdk.NewCoins(
-// 				sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 				sdk.NewCoin(UOSMO, osmomath.NewInt(10)),
-// 			),
-
-// 			expectedVolume: hundred.MulRaw(threeRuns).Quo(osmomath.NewInt(10)),
-// 		},
-
-// 		// --- Pricing against CL pool ---
-
-// 		// "Non-OSMO volume priced with concentrated pool, multiple runs": {
-// 		// 	generatedVolume:    hundredFoo,
-// 		// 	timesRun:           threeRuns,
-// 		// 	osmoPairedPoolType: types.Concentrated,
-// 		// 	// Spot price = 1
-// 		// 	osmoPairedPoolCoins: fooUosmoCoins,
-
-// 		// 	expectedVolume: hundred.MulRaw(threeRuns),
-// 		// },
-// 		// "Non-OSMO volume priced with concentrated pool, large spot price": {
-// 		// 	generatedVolume:    hundredFoo,
-// 		// 	timesRun:           oneRun,
-// 		// 	osmoPairedPoolType: types.Concentrated,
-// 		// 	// 100 foo corresponds to 1000 osmo (spot price = 10)
-// 		// 	osmoPairedPoolCoins: sdk.NewCoins(
-// 		// 		sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 		// 		sdk.NewCoin(UOSMO, osmomath.NewInt(1000)),
-// 		// 	),
-
-// 		// 	expectedVolume: osmomath.NewInt(10).Mul(hundred).MulRaw(oneRun),
-// 		// },
-// 		// "Non-OSMO volume priced with concentrated pool, small spot price": {
-// 		// 	generatedVolume:    hundredFoo,
-// 		// 	timesRun:           oneRun,
-// 		// 	osmoPairedPoolType: types.Concentrated,
-// 		// 	// 100 foo corresponds to 10 osmo (spot price = 0.1)
-// 		// 	osmoPairedPoolCoins: sdk.NewCoins(
-// 		// 		sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 		// 		sdk.NewCoin(UOSMO, osmomath.NewInt(10)),
-// 		// 	),
-
-// 		// 	expectedVolume: hundred.MulRaw(oneRun).Quo(osmomath.NewInt(10)),
-// 		// },
-// 		// "Non-OSMO volume priced with concentrated pool, large spot price, multiple runs": {
-// 		// 	generatedVolume:    hundredFoo,
-// 		// 	timesRun:           threeRuns,
-// 		// 	osmoPairedPoolType: types.Concentrated,
-// 		// 	// 100 foo corresponds to 1000 osmo (spot price = 10)
-// 		// 	osmoPairedPoolCoins: sdk.NewCoins(
-// 		// 		sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 		// 		sdk.NewCoin(UOSMO, osmomath.NewInt(1000)),
-// 		// 	),
-
-// 		// 	expectedVolume: osmomath.NewInt(10).Mul(hundred).MulRaw(threeRuns),
-// 		// },
-// 		// "Non-OSMO volume priced with concentrated pool, small spot price, multiple runs": {
-// 		// 	generatedVolume:    hundredFoo,
-// 		// 	timesRun:           threeRuns,
-// 		// 	osmoPairedPoolType: types.Concentrated,
-// 		// 	// 100 foo corresponds to 10 osmo (spot price = 0.1)
-// 		// 	osmoPairedPoolCoins: sdk.NewCoins(
-// 		// 		sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 		// 		sdk.NewCoin(UOSMO, osmomath.NewInt(10)),
-// 		// 	),
-
-// 		// 	expectedVolume: hundred.MulRaw(threeRuns).Quo(osmomath.NewInt(10)),
-// 		// },
-
-// 		// // --- Pricing against cosmwasm pool ---
-
-// 		// "Non-OSMO volume priced with CosmWasm pool, multiple runs": {
-// 		// 	generatedVolume:    hundredFoo,
-// 		// 	timesRun:           threeRuns,
-// 		// 	osmoPairedPoolType: types.CosmWasm,
-// 		// 	// Spot price = 1 since our test CW pool is a 1:1 transmuter
-// 		// 	osmoPairedPoolCoins: fooUosmoCoins,
-
-// 		// 	expectedVolume: hundred.MulRaw(threeRuns),
-// 		// },
-
-// 		// --- Edge cases ---
-
-// 		"OSMO denominated volume, no volume added": {
-// 			generatedVolume:     sdk.NewCoin(UOSMO, osmomath.NewInt(0)),
-// 			timesRun:            oneRun,
-// 			osmoPairedPoolType:  types.Balancer,
-// 			osmoPairedPoolCoins: fooUosmoCoins,
-
-// 			expectedVolume: osmomath.NewInt(0),
-// 		},
-// 		"Non-OSMO volume priced with balancer pool, no volume added": {
-// 			generatedVolume:     sdk.NewCoin(FOO, osmomath.NewInt(0)),
-// 			timesRun:            oneRun,
-// 			osmoPairedPoolType:  types.Balancer,
-// 			osmoPairedPoolCoins: fooUosmoCoins,
-
-// 			expectedVolume: osmomath.NewInt(0),
-// 		},
-// 		"Added volume truncated to zero (no volume added)": {
-// 			generatedVolume:    sdk.NewCoin(FOO, osmomath.NewInt(1)),
-// 			timesRun:           oneRun,
-// 			osmoPairedPoolType: types.Balancer,
-// 			// 100 foo corresponds to 10 osmo (spot price = 0.1)
-// 			osmoPairedPoolCoins: sdk.NewCoins(
-// 				sdk.NewCoin(FOO, osmomath.NewInt(100)),
-// 				sdk.NewCoin(UOSMO, osmomath.NewInt(10)),
-// 			),
-
-// 			expectedVolume: osmomath.NewInt(0),
-// 		},
-// 		"Non-OSMO denominated volume, no OSMO-paired pool": {
-// 			generatedVolume: hundredFoo,
-// 			timesRun:        oneRun,
-
-// 			// Note that we expect this to fail quietly and track zero volume,
-// 			// as described in the function spec/comments.
-// 			expectedVolume: osmomath.NewInt(0),
-// 		},
-// 	}
-
-// 	for name, tc := range tests {
-// 		s.Run(name, func() {
-// 			s.SetupTest()
-
-// 			// --- Setup ---
-
-// 			// Create target pool to track volume for.
-// 			// Note that the actual contents or type of this pool do not matter for this test as we just need the ID.
-// 			targetPoolId := s.PrepareBalancerPool()
-
-// 			// // If applicable, create an OSMO-paired pool and set it in protorev
-// 			// if tc.osmoPairedPoolCoins != nil {
-// 			// 	osmoPairedPoolId := s.CreatePoolFromTypeWithCoins(tc.osmoPairedPoolType, tc.osmoPairedPoolCoins)
-// 			// 	s.App.ProtoRevKeeper.SetPoolForDenomPair(s.Ctx, UOSMO, FOO, osmoPairedPoolId)
-// 			// }
-
-// 			// // --- System under test ---
-
-// 			// // Run TrackVolume the specified number of times. Note that this function fails quietly in all error cases.
-// 			// s.runMultipleTrackVolumes(targetPoolId, tc.generatedVolume, tc.timesRun)
-
-// 			// --- Assertions ---
-
-// 			// Assert that the correct amount of volume was added to the pool tracker
-
-// 			// Note that the units should always be in OSMO, even if the input volume was in another token.
-// 			//
-// 			// We wrap with sdk.NewCoins() to sanitize the outputs for comparison in case they are empty.
-// 			totalVolume := s.App.PoolManagerKeeper.GetTotalVolumeForPool(s.Ctx, targetPoolId)
-// 			s.Require().Equal(sdk.NewCoins(sdk.NewCoin(UOSMO, tc.expectedVolume)), sdk.NewCoins(totalVolume...))
-// 		})
-// 	}
-// }
 
 // TestTakerFee tests starting from the swap that the taker fee is taken from and ends at the after epoch end hook,
 // ensuring the resulting values are swapped as intended and sent to the correct destinations.
@@ -3742,76 +3050,9 @@ func (s *KeeperTestSuite) TestTakerFee() {
 			totalTakerFeesExpected := tc.expectedTakerFees.communityPoolQuoteAssets.Add(tc.expectedTakerFees.communityPoolNonQuoteAssets...).Add(tc.expectedTakerFees.stakingRewardAssets...)
 			s.Require().Equal(totalTakerFeesExpected, sdk.NewCoins(bk.GetAllBalances(s.Ctx, ak.GetModuleAddress(takerFeeAddrName))...))
 
-			// // Store balances after hook
-			// communityPoolBalancesPostHook := bk.GetAllBalances(s.Ctx, ak.GetModuleAddress(communityPoolAddrName))
-			// stakingRewardFeeCollectorMainBalancePostHook := bk.GetAllBalances(s.Ctx, ak.GetModuleAddress(authtypes.FeeCollectorName))
-			// stakingRewardFeeCollectorTxfeesBalancePostHook := bk.GetAllBalances(s.Ctx, ak.GetModuleAddress(txFeesStakingAddrName))
-			// takerFeeCollectorBalancePostHook := bk.GetAllBalances(s.Ctx, ak.GetModuleAddress(takerFeeAddrName))
-
-			// communityPoolBalancesDelta := communityPoolBalancesPostHook.Sub(communityPoolBalancesPreHook...)
-			// stakingRewardFeeCollectorMainBalanceDelta := stakingRewardFeeCollectorMainBalancePostHook.Sub(stakingRewardFeeCollectorMainBalancePreHook...)
-			// stakingRewardFeeCollectorTxfeesBalanceDelta := stakingRewardFeeCollectorTxfeesBalancePostHook.Sub(stakingRewardFeeCollectorTxfeesBalancePreHook...)
-			// takerFeeBalanceDelta := takerFeeCollectorBalancePostHook.Sub(takerFeeCollectorBalancePreHook...)
-
-			// // Ensure balances are as expected
-			// s.Require().Equal(tc.expectedCommunityPoolBalancesDelta, communityPoolBalancesDelta)
-			// s.Require().Equal(tc.expectedStakingRewardFeeCollectorMainBalanceDelta, stakingRewardFeeCollectorMainBalanceDelta)
-			// s.Require().Equal(sdk.Coins{}, stakingRewardFeeCollectorTxfeesBalanceDelta) // should always be empty after hook if all routes exist
-			// s.Require().Equal(sdk.Coins{}, takerFeeBalanceDelta)                        // should always be empty after hook if all routes exist
 		})
 	}
 }
-
-// // This test validates that SwapExactAmountIn tracks volume correctly.
-// // It is a simple check to make sure that trackVolume() is called.
-// func (s *KeeperTestSuite) TestSwapExactAmountIn_VolumeTracked() {
-// 	const withTakerFee = false
-
-// 	s.Run("with taker fee", func() {
-// 		s.testSwapExactAmountInVolumeTracked(withTakerFee)
-// 	})
-
-// 	s.Run("without taker fee", func() {
-// 		s.testSwapExactAmountInVolumeTracked(!withTakerFee)
-// 	})
-// }
-
-// // test for ensuring that volume is tracked by variants of swap exact amount in
-// func (s *KeeperTestSuite) testSwapExactAmountInVolumeTracked(noTakerFeeVariant bool) {
-// 	s.SetupTest()
-
-// 	// Set UOSMO as bond denom
-
-// 	stakingParams, err := s.App.StakingKeeper.GetParams(s.Ctx)
-// 	s.Require().NoError(err)
-// 	stakingParams.BondDenom = UOSMO
-// 	s.App.StakingKeeper.SetParams(s.Ctx, stakingParams)
-
-// 	// Prepare pool with liquidity
-// 	concentratedPool := s.PrepareCustomConcentratedPool(s.TestAccs[0], UOSMO, FOO, 1, osmomath.ZeroDec())
-// 	s.CreateFullRangePosition(concentratedPool, sdk.NewCoins(sdk.NewCoin(UOSMO, osmomath.NewInt(1_000_000_000)), sdk.NewCoin(FOO, osmomath.NewInt(5_000_000_000))))
-
-// 	// Validate that volume is zero
-// 	totalVolume := s.App.PoolManagerKeeper.GetTotalVolumeForPool(s.Ctx, concentratedPool.GetId())
-// 	s.Require().Equal(emptyCoins.String(), totalVolume.String())
-
-// 	// Fund sender
-// 	tokenIn := sdk.NewCoin(UOSMO, osmomath.NewInt(1000))
-// 	s.FundAcc(s.TestAccs[0], sdk.NewCoins(tokenIn))
-
-// 	// System under test
-// 	if noTakerFeeVariant {
-// 		_, err := s.App.PoolManagerKeeper.SwapExactAmountInNoTakerFee(s.Ctx, s.TestAccs[0], concentratedPool.GetId(), tokenIn, FOO, osmomath.ZeroInt())
-// 		s.Require().NoError(err)
-// 	} else {
-// 		_, _, err := s.App.PoolManagerKeeper.SwapExactAmountIn(s.Ctx, s.TestAccs[0], concentratedPool.GetId(), tokenIn, FOO, osmomath.ZeroInt())
-// 		s.Require().NoError(err)
-// 	}
-
-// 	// Validate that volume was updated
-// 	totalVolume = s.App.PoolManagerKeeper.GetTotalVolumeForPool(s.Ctx, concentratedPool.GetId())
-// 	s.Require().Equal(tokenIn.String(), totalVolume.String())
-// }
 
 func (suite *KeeperTestSuite) TestListPoolsByDenom() {
 	suite.Setup()
@@ -3858,34 +3099,6 @@ func (suite *KeeperTestSuite) TestListPoolsByDenom() {
 			denom:            BAR,
 			expectedNumPools: 2,
 		},
-		// "Two pools, pools does not contains denom": {
-		// 	poolType: []types.PoolType{types.Balancer, types.Concentrated},
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)), // pool 1 bar-uosmo
-		// 		sdk.NewCoins(sdk.NewCoin(BAZ, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)), // pool 2. baz-foo
-		// 	},
-		// 	denom:            FOO,
-		// 	expectedNumPools: 0,
-		// },
-		// "Many pools": {
-		// 	poolType: []types.PoolType{types.Concentrated, types.Balancer, types.Concentrated, types.Balancer},
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)), // pool 1 bar-uosmo
-		// 		sdk.NewCoins(sdk.NewCoin(BAZ, defaultInitPoolAmount), sdk.NewCoin(FOO, defaultInitPoolAmount)),   // pool 2. baz-foo
-		// 		sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(BAZ, defaultInitPoolAmount)),   // pool 3. bar-baz
-		// 		sdk.NewCoins(sdk.NewCoin(BAZ, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)), // pool 4. baz-uosmo
-		// 	},
-		// 	denom:            BAR,
-		// 	expectedNumPools: 2,
-		// },
-		// "A cosmwasm pool": {
-		// 	poolType: []types.PoolType{types.CosmWasm},
-		// 	poolCoins: []sdk.Coins{
-		// 		sdk.NewCoins(sdk.NewCoin(BAR, defaultInitPoolAmount), sdk.NewCoin(UOSMO, defaultInitPoolAmount)), // pool 1 bar-uosmo
-		// 	},
-		// 	denom:            BAR,
-		// 	expectedNumPools: 1,
-		// },
 	}
 
 	for name, tc := range tests {

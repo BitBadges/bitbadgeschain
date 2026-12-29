@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"strconv"
-
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
 	"github.com/cosmos/cosmos-sdk/client"
@@ -10,8 +8,6 @@ import (
 	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 )
-
-var _ = strconv.Itoa(0)
 
 func CmdGetBalance() *cobra.Command {
 	cmd := &cobra.Command{
@@ -21,9 +17,6 @@ func CmdGetBalance() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			reqCollectionId := args[0]
-			if err != nil {
-				return err
-			}
 
 			reqAddress, err := cast.ToStringE(args[1])
 			if err != nil {

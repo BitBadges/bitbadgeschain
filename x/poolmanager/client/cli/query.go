@@ -124,36 +124,36 @@ func GetCmdListPoolsByDenom() (*osmocli.QueryDescriptor, *queryproto.ListPoolsBy
 }
 
 func EstimateSwapExactAmountInParseArgs(args []string, fs *flag.FlagSet) (proto.Message, error) {
-	poolID, err := strconv.Atoi(args[0])
+	poolID, err := strconv.ParseUint(args[0], 10, 64)
 	if err != nil {
 		return nil, err
 	}
 
-	routes, err := swapAmountInRoutes(fs)
+	routes, err := SwapAmountInRoutes(fs)
 	if err != nil {
 		return nil, err
 	}
 
 	return &queryproto.EstimateSwapExactAmountInRequest{
-		PoolId:  uint64(poolID), // TODO: is this poolId used?
+		PoolId:  poolID, // TODO: is this poolId used?
 		TokenIn: args[1],
 		Routes:  routes,
 	}, nil
 }
 
 func EstimateSwapExactAmountOutParseArgs(args []string, fs *flag.FlagSet) (proto.Message, error) {
-	poolID, err := strconv.Atoi(args[0])
+	poolID, err := strconv.ParseUint(args[0], 10, 64)
 	if err != nil {
 		return nil, err
 	}
 
-	routes, err := swapAmountOutRoutes(fs)
+	routes, err := SwapAmountOutRoutes(fs)
 	if err != nil {
 		return nil, err
 	}
 
 	return &queryproto.EstimateSwapExactAmountOutRequest{
-		PoolId:   uint64(poolID), // TODO: is this poolId used?
+		PoolId:   poolID, // TODO: is this poolId used?
 		Routes:   routes,
 		TokenOut: args[1],
 	}, nil

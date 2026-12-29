@@ -7,17 +7,6 @@ import (
 )
 
 const (
-	// Names of fields in pool json file.
-	PoolFileWeights        = "weights"
-	PoolFileInitialDeposit = "initial-deposit"
-	PoolFileSwapFee        = "swap-fee"
-	PoolFileExitFee        = "exit-fee"
-	PoolFileFutureGovernor = "future-governor"
-
-	PoolFileStartTime         = "start-time"
-	PoolFileDuration          = "duration"
-	PoolFileTargetPoolWeights = "target-pool-weights"
-
 	// Will be parsed to string.
 	FlagPoolFile = "pool-file"
 	// Will be parsed to uint64.
@@ -28,7 +17,7 @@ const (
 	FlagRoutesFile = "routes-file"
 )
 
-type createBalancerPoolInputs struct {
+type CreateBalancerPoolInputs struct {
 	Weights        string `json:"weights"`
 	InitialDeposit string `json:"initial-deposit"`
 	SwapFee        string `json:"swap-fee"`
@@ -57,22 +46,6 @@ func FlagSetMultihopSwapRoutes() *flag.FlagSet {
 	fs := flag.NewFlagSet("", flag.ContinueOnError)
 	fs.String(FlagSwapRoutePoolIds, "", "swap route pool id")
 	fs.String(FlagSwapRouteDenoms, "", "swap route amount")
-	return fs
-}
-
-func FlagSetQuerySwapRoutes() *flag.FlagSet {
-	fs := flag.NewFlagSet("", flag.ContinueOnError)
-
-	fs.StringArray(FlagSwapRoutePoolIds, []string{""}, "swap route pool id")
-	fs.StringArray(FlagSwapRouteDenoms, []string{""}, "swap route amount")
-	return fs
-}
-
-func FlagSetSwapAmountOutRoutes() *flag.FlagSet {
-	fs := flag.NewFlagSet("", flag.ContinueOnError)
-
-	fs.StringArray(FlagSwapRoutePoolIds, []string{""}, "swap route pool ids")
-	fs.StringArray(FlagSwapRouteDenoms, []string{""}, "swap route denoms")
 	return fs
 }
 

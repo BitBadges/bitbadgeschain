@@ -1,8 +1,10 @@
 package types_test
 
 import (
+	"bytes"
 	"testing"
 
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -10,11 +12,10 @@ import (
 
 // TestAddressValidation_ValidAddress tests valid address validation
 func TestAddressValidation_ValidAddress(t *testing.T) {
-	// Use a properly formatted bech32 address - addresses need proper checksum
-	// For testing, we'll skip this test or use a known valid address format
-	// The address format "bb1alice..." is not a valid bech32 address
-	// This test should be updated to use a real valid address or test the validation differently
-	t.Skip("Skipping - test address format needs to be a valid bech32 address with proper checksum")
+	validAddress := sdk.AccAddress(bytes.Repeat([]byte{0x01}, 20)).String()
+
+	err := types.ValidateAddress(validAddress, false)
+	require.NoError(t, err, "canonical bech32 address should pass validation")
 }
 
 // TestAddressValidation_InvalidAddress tests invalid address validation

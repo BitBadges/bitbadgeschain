@@ -175,8 +175,3 @@ func isWithinBounds(ctx sdk.Context, pool types.CFMMPoolI, tokenOut sdk.Coins, t
 	}
 	return b
 }
-
-func TestCfmmCommonTestSuite(t *testing.T) {
-	t.Parallel()
-	suite.Run(t, new(CfmmCommonTestSuite))
-}
