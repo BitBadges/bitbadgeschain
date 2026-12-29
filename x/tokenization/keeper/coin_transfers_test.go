@@ -1272,7 +1272,8 @@ func (suite *TestSuite) TestCoinTransfer_CanonicalUSDCIsSpendable() {
 	})
 	suite.Require().Nil(err, "canonical USDC must be spendable through a coin transfer")
 
+	// Alice receives 100 USDC from bob and pays ceil(100 / 1000) = 1 USDC protocol fee as initiator.
 	aliceAfter := suite.app.BankKeeper.GetBalance(suite.ctx, aliceAccAddr, types.USDCDenom)
-	suite.Require().Equal(sdkmath.NewInt(100), aliceAfter.Amount,
-		"alice must actually receive the canonical USDC")
+	suite.Require().Equal(sdkmath.NewInt(99), aliceAfter.Amount,
+		"alice must receive the canonical USDC net of the 1-unit ceiling-rounded protocol fee")
 }

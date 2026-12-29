@@ -10,11 +10,11 @@ import (
 	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 )
 
-// Protocol fee model (additive): a 0.1% fee (amount / ProtocolFeeDenominator) is
-// charged to the initiator on top of each coin transfer. The recipient receives
-// the full quoted amount; the fee is routed to the community pool. These tests
-// exercise the fee with amounts large enough to produce a non-zero fee, and assert
-// all three sides of the transfer (payer, recipient, community pool).
+// Protocol fee model (additive): a 0.1% ceiling-rounded fee
+// (ceil(amount / ProtocolFeeDenominator)) is charged to the initiator on top of
+// each coin transfer. The recipient receives the full quoted amount; the fee is
+// routed to the community pool. These tests exercise both large and small amounts
+// and assert all three sides of the transfer (payer, recipient, community pool).
 
 func (suite *TestSuite) protocolFeeCollection(coinTransfers []*types.CoinTransfer) []*types.MsgNewCollection {
 	collectionsToCreate := GetCollectionsToCreate()
@@ -118,12 +118,14 @@ func (suite *TestSuite) TestProtocolFeeAggregatesAcrossTransfers() {
 		"community pool should receive the aggregated fee")
 }
 
-// TestProtocolFeeRoundsToZeroForSmallTransfers verifies amounts below the fee
-// denominator pay no fee (0.1% rounds down to 0), and nothing reaches the community pool.
-func (suite *TestSuite) TestProtocolFeeRoundsToZeroForSmallTransfers() {
+// TestProtocolFeeCeilingRoundsSmallTransfers verifies amounts below the fee
+// denominator round up to 1 base unit (0.1% of 500 = 0.5 -> ceil = 1), and the
+// community pool receives that fee while the recipient still receives the full amount.
+func (suite *TestSuite) TestProtocolFeeCeilingRoundsSmallTransfers() {
 	wctx := sdk.WrapSDKContext(suite.ctx)
 
-	const transferAmount = int64(500) // 0.1% = 0.5, rounds down to 0
+	const transferAmount = int64(500) // 0.1% = 0.5, ceiling-rounded to 1
+	const expectedFee = int64(1)
 
 	collectionsToCreate := suite.protocolFeeCollection([]*types.CoinTransfer{
 		{
@@ -139,10 +141,10 @@ func (suite *TestSuite) TestProtocolFeeRoundsToZeroForSmallTransfers() {
 
 	suite.Require().Nil(suite.mintTransferTo(alice), "error transferring tokens")
 
-	suite.Require().Equal(bobBefore.SubRaw(transferAmount), suite.ubadgeBalance(bob),
-		"payer should be charged only the transfer amount when the fee rounds to zero")
+	suite.Require().Equal(bobBefore.SubRaw(transferAmount).SubRaw(expectedFee), suite.ubadgeBalance(bob),
+		"payer should be charged transfer amount + ceiling-rounded protocol fee")
 	suite.Require().Equal(aliceBefore.AddRaw(transferAmount), suite.ubadgeBalance(alice),
 		"recipient should receive the full transfer amount")
-	suite.Require().Equal(poolBefore, suite.communityPoolUbadge(),
-		"community pool should be unchanged when the fee rounds to zero")
+	suite.Require().Equal(poolBefore.AddRaw(expectedFee), suite.communityPoolUbadge(),
+		"community pool should receive the ceiling-rounded protocol fee")
 }

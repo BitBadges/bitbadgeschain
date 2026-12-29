@@ -3,6 +3,7 @@ package keeper
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"sort"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -19,6 +20,40 @@ const (
 	ProtocolFeeDenominator = 1000
 )
 
+// CalculateProtocolFeeAmount computes the ceiling-rounded protocol fee for a given aggregate
+// coin amount using ProtocolFeeDenominator (0.1% = 1/1000).
+//
+// Rounding and bounds invariants:
+//   - If totalAmount == 0, the fee is 0.
+//   - If totalAmount > 0, fee = min(ceil(totalAmount / ProtocolFeeDenominator), totalAmount).
+//   - Uses arbitrary-precision *big.Int arithmetic and verifies the result fits within
+//     sdkmath.MaxBitLen (256 bits) to avoid overflow or panics.
+func CalculateProtocolFeeAmount(totalAmount *big.Int) (sdkmath.Int, error) {
+	if totalAmount == nil || totalAmount.Sign() < 0 {
+		return sdkmath.ZeroInt(), sdkerrors.Wrapf(types.ErrInvalidRequest, "protocol fee base amount must be non-negative")
+	}
+	if totalAmount.Sign() == 0 {
+		return sdkmath.ZeroInt(), nil
+	}
+	if ProtocolFeeDenominator == 0 {
+		return sdkmath.ZeroInt(), sdkerrors.Wrapf(types.ErrInvalidRequest, "protocol fee denominator cannot be zero")
+	}
+
+	divisor := big.NewInt(ProtocolFeeDenominator)
+	feeBig, rem := new(big.Int).QuoRem(totalAmount, divisor, new(big.Int))
+	if rem.Sign() > 0 {
+		feeBig.Add(feeBig, big.NewInt(1))
+	}
+	if feeBig.Cmp(totalAmount) > 0 {
+		feeBig.Set(totalAmount)
+	}
+	if feeBig.BitLen() > sdkmath.MaxBitLen {
+		return sdkmath.ZeroInt(), sdkerrors.Wrapf(types.ErrOverflow, "protocol fee amount exceeds 256-bit maximum")
+	}
+
+	return sdkmath.NewIntFromBigInt(feeBig), nil
+}
+
 // CalculateAndDistributeProtocolFees calculates protocol fees from coin transfers and distributes them
 // to the community pool
 func (k Keeper) CalculateAndDistributeProtocolFees(
@@ -26,18 +61,25 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 	coinTransfers []CoinTransfers,
 	initiatedBy string,
 ) ([]CoinTransfers, error) {
-	// Calculate protocol fees for all denoms (0.1% of each denom transferred)
+	// Calculate protocol fees for all denoms (0.1% of each denom transferred, rounded up)
 	protocolFees := sdk.NewCoins()
-	denomAmounts := make(map[string]sdkmath.Uint)
+	denomAmounts := make(map[string]*big.Int)
 
 	for _, coinTransfer := range coinTransfers {
-		amount := sdkmath.NewUintFromString(coinTransfer.Amount)
-		// initialize it if it doesn't exist
-		if _, ok := denomAmounts[coinTransfer.Denom]; !ok {
-			denomAmounts[coinTransfer.Denom] = sdkmath.NewUint(0)
+		amount, ok := new(big.Int).SetString(coinTransfer.Amount, 10)
+		if !ok || amount.Sign() < 0 {
+			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin transfer amount %q for denom %s", coinTransfer.Amount, coinTransfer.Denom)
+		}
+		if amount.Sign() == 0 {
+			continue
 		}
 
-		denomAmounts[coinTransfer.Denom] = denomAmounts[coinTransfer.Denom].Add(amount)
+		total, exists := denomAmounts[coinTransfer.Denom]
+		if !exists {
+			denomAmounts[coinTransfer.Denom] = amount
+		} else {
+			total.Add(total, amount)
+		}
 	}
 
 	// Sort map keys for deterministic iteration order
@@ -48,17 +90,17 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 	sort.Strings(denoms)
 
 	for _, denom := range denoms {
-		totalAmount := denomAmounts[denom]
-		// 0.1% of the total amount for this denom
-		// Safety check to prevent division by zero
-		if ProtocolFeeDenominator == 0 {
-			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "protocol fee denominator cannot be zero")
+		if err := sdk.ValidateDenom(denom); err != nil {
+			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom %q: %s", denom, err)
 		}
-		protocolFee := totalAmount.Quo(sdkmath.NewUint(ProtocolFeeDenominator))
 
-		// For other denoms, just use 0.1%
-		if !protocolFee.IsZero() {
-			protocolFees = protocolFees.Add(sdk.NewCoin(denom, sdkmath.NewIntFromBigInt(protocolFee.BigInt())))
+		protocolFee, err := CalculateProtocolFeeAmount(denomAmounts[denom])
+		if err != nil {
+			return nil, err
+		}
+
+		if protocolFee.IsPositive() {
+			protocolFees = protocolFees.Add(sdk.NewCoin(denom, protocolFee))
 		}
 	}
 
