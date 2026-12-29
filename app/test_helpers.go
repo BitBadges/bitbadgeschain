@@ -20,11 +20,8 @@ import (
 	simapp "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
-	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
-	cryptocodec "github.com/cosmos/cosmos-sdk/crypto/codec"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
-	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 
@@ -234,58 +231,6 @@ func GenesisStateWithValSet(app *App, genesisState GenesisState,
 		evmGenesis.Params.EvmDenom = "ubadge"
 		genesisState["evm"] = app.AppCodec().MustMarshalJSON(&evmGenesis)
 	}
-
-	validators := make([]stakingtypes.Validator, 0, len(valSet.Validators))
-	// delegations := make([]stakingtypes.Delegation, 0, len(valSet.Validators))
-
-	bondAmt := sdk.DefaultPowerReduction
-
-	for _, val := range valSet.Validators {
-		pk, _ := cryptocodec.FromTmPubKeyInterface(val.PubKey)
-		pkAny, _ := codectypes.NewAnyWithValue(pk)
-		validator := stakingtypes.Validator{
-			OperatorAddress:   sdk.ValAddress(val.Address).String(),
-			ConsensusPubkey:   pkAny,
-			Jailed:            false,
-			Status:            stakingtypes.Bonded,
-			Tokens:            bondAmt,
-			DelegatorShares:   sdkmath.LegacyOneDec(),
-			Description:       stakingtypes.Description{},
-			UnbondingHeight:   int64(0),
-			UnbondingTime:     time.Unix(0, 0).UTC(),
-			Commission:        stakingtypes.NewCommission(sdkmath.LegacyZeroDec(), sdkmath.LegacyZeroDec(), sdkmath.LegacyZeroDec()),
-			MinSelfDelegation: sdkmath.ZeroInt(),
-		}
-		validators = append(validators, validator)
-		// delegations = append(delegations, stakingtypes.NewDelegation(genAccs[0].GetAddress().String(), val.Address.String(), sdkmath.LegacyOneDec()))
-
-	}
-	// // set validators and delegations
-	// stakingparams := stakingtypes.DefaultParams()
-	// stakingparams.BondDenom = "ustake"
-	// stakingGenesis := stakingtypes.NewGenesisState(stakingparams, validators, delegations)
-	// genesisState[stakingtypes.ModuleName] = app.AppCodec().MustMarshalJSON(stakingGenesis)
-
-	// totalSupply := sdk.NewCoins()
-	// for _, b := range balances {
-	// 	// add genesis acc tokens to total supply
-	// 	totalSupply = totalSupply.Add(b.Coins...)
-	// }
-
-	// for range delegations {
-	// 	// add delegated tokens to total supply
-	// 	totalSupply = totalSupply.Add(sdk.NewCoin("ustake", bondAmt))
-	// }
-
-	// // add bonded amount to bonded pool module account
-	// balances = append(balances, banktypes.Balance{
-	// 	Address: authtypes.NewModuleAddress(stakingtypes.BondedPoolName).String(),
-	// 	Coins:   sdk.Coins{sdk.NewCoin("ustake", bondAmt)},
-	// })
-
-	// // update total supply
-	// bankGenesis := banktypes.NewGenesisState(banktypes.DefaultGenesisState().Params, balances, totalSupply, []banktypes.Metadata{}, nil)
-	// genesisState[banktypes.ModuleName] = app.AppCodec().MustMarshalJSON(bankGenesis)
 
 	return genesisState
 }

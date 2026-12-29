@@ -342,6 +342,58 @@ func BuildOutgoingApprovalJSONMap(approvals []*types.UserOutgoingApproval) map[s
 	return result
 }
 
+// buildChangedOutgoingApprovalJSONMap marshals only the outgoing approvals referenced by
+// changes (new approvals for created/edited, existing approvals for deleted), avoiding
+// redundant JSON serialization for unchanged approvals.
+func buildChangedOutgoingApprovalJSONMap(
+	changes []*types.ApprovalChange,
+	existingApprovals []*types.UserOutgoingApproval,
+	newApprovals []*types.UserOutgoingApproval,
+) map[string]string {
+	if len(changes) == 0 {
+		return nil
+	}
+
+	needNew := make(map[string]struct{}, len(changes))
+	needDeleted := make(map[string]struct{})
+	for _, change := range changes {
+		if change == nil {
+			continue
+		}
+		if change.Action == "deleted" {
+			needDeleted[change.ApprovalId] = struct{}{}
+		} else {
+			needNew[change.ApprovalId] = struct{}{}
+		}
+	}
+
+	result := make(map[string]string, len(changes))
+	if len(needNew) > 0 {
+		for _, a := range newApprovals {
+			if _, ok := needNew[a.ApprovalId]; !ok {
+				continue
+			}
+			if jsonBytes, err := json.Marshal(a); err == nil {
+				result[a.ApprovalId] = string(jsonBytes)
+			}
+		}
+	}
+	if len(needDeleted) > 0 {
+		for _, a := range existingApprovals {
+			if _, ok := needDeleted[a.ApprovalId]; !ok {
+				continue
+			}
+			if _, already := result[a.ApprovalId]; already {
+				continue
+			}
+			if jsonBytes, err := json.Marshal(a); err == nil {
+				result[a.ApprovalId] = string(jsonBytes)
+			}
+		}
+	}
+	return result
+}
+
 // BuildIncomingApprovalJSONMap builds a map of approvalId -> JSON string for incoming approvals.
 func BuildIncomingApprovalJSONMap(approvals []*types.UserIncomingApproval) map[string]string {
 	result := make(map[string]string)
@@ -349,6 +401,58 @@ func BuildIncomingApprovalJSONMap(approvals []*types.UserIncomingApproval) map[s
 		jsonBytes, err := json.Marshal(a)
 		if err == nil {
 			result[a.ApprovalId] = string(jsonBytes)
+		}
+	}
+	return result
+}
+
+// buildChangedIncomingApprovalJSONMap marshals only the incoming approvals referenced by
+// changes (new approvals for created/edited, existing approvals for deleted), avoiding
+// redundant JSON serialization for unchanged approvals.
+func buildChangedIncomingApprovalJSONMap(
+	changes []*types.ApprovalChange,
+	existingApprovals []*types.UserIncomingApproval,
+	newApprovals []*types.UserIncomingApproval,
+) map[string]string {
+	if len(changes) == 0 {
+		return nil
+	}
+
+	needNew := make(map[string]struct{}, len(changes))
+	needDeleted := make(map[string]struct{})
+	for _, change := range changes {
+		if change == nil {
+			continue
+		}
+		if change.Action == "deleted" {
+			needDeleted[change.ApprovalId] = struct{}{}
+		} else {
+			needNew[change.ApprovalId] = struct{}{}
+		}
+	}
+
+	result := make(map[string]string, len(changes))
+	if len(needNew) > 0 {
+		for _, a := range newApprovals {
+			if _, ok := needNew[a.ApprovalId]; !ok {
+				continue
+			}
+			if jsonBytes, err := json.Marshal(a); err == nil {
+				result[a.ApprovalId] = string(jsonBytes)
+			}
+		}
+	}
+	if len(needDeleted) > 0 {
+		for _, a := range existingApprovals {
+			if _, ok := needDeleted[a.ApprovalId]; !ok {
+				continue
+			}
+			if _, already := result[a.ApprovalId]; already {
+				continue
+			}
+			if jsonBytes, err := json.Marshal(a); err == nil {
+				result[a.ApprovalId] = string(jsonBytes)
+			}
 		}
 	}
 	return result

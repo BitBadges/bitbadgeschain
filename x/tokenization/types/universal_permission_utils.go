@@ -9,19 +9,27 @@ import (
 	sdkmath "cosmossdk.io/math"
 )
 
-// Helper functions to reduce repetition
-func createDummyUintRange() *UintRange {
-	return &UintRange{
-		Start: sdkmath.NewUint(math.MaxUint64),
-		End:   sdkmath.NewUint(math.MaxUint64),
+var (
+	maxUint64DefaultVal   = sdkmath.NewUint(math.MaxUint64)
+	defaultDummyUintRange = &UintRange{
+		Start: maxUint64DefaultVal,
+		End:   maxUint64DefaultVal,
 	}
-}
-
-func createFullAddressList() *AddressList {
-	return &AddressList{
+	defaultFullAddressList = &AddressList{
 		Addresses: []string{},
 		Whitelist: false,
 	}
+)
+
+// Helper functions to reduce repetition.
+// Callers of AddDefaultsIfNil (UniversalRemoveOverlaps, CheckNotForbiddenForAllOverlaps)
+// treat defaulted UintRange and AddressList fields as read-only.
+func createDummyUintRange() *UintRange {
+	return defaultDummyUintRange
+}
+
+func createFullAddressList() *AddressList {
+	return defaultFullAddressList
 }
 
 func IsAddressListEmpty(list *AddressList) bool {
