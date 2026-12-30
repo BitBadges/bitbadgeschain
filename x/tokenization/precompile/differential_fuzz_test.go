@@ -612,6 +612,15 @@ func TestStaticCallImmutabilityAllMethods(t *testing.T) {
 	viewInputs[GetBalanceForIdAndTimeMethod] = mustPack(GetBalanceForIdAndTimeMethod, `[{"amount":"7","badgeIds":[{"start":"1","end":"10"}],"ownershipTimes":[{"start":"1","end":"100"}]}]`, big.NewInt(5), big.NewInt(50))
 	viewInputs[GetReservedListIdMethod] = mustPack(GetReservedListIdMethod, freshEVM)
 
+	// Only genuinely unseeded lookup methods (no tracker/vote stored for these keys)
+	// may return a not-found error; every seeded view and pure helper MUST succeed.
+	allowUnseededError := map[string]bool{
+		GetApprovalTrackerMethod:  true,
+		GetChallengeTrackerMethod: true,
+		GetVoteMethod:             true,
+		GetVotesMethod:            true,
+	}
+
 	for _, readOnly := range []bool{true, false} {
 		for _, name := range viewMethods {
 			input, ok := viewInputs[name]
@@ -621,7 +630,11 @@ func TestStaticCallImmutabilityAllMethods(t *testing.T) {
 			beforeEntries, beforeHash := snapshotKVStore(env.ctx, env.storeKey)
 
 			c := newPrecompileContract(aliceEVM, input, 5_000_000)
-			_, _ = env.precompile.Execute(env.ctx, c, readOnly)
+			out, execErr := env.precompile.Execute(env.ctx, c, readOnly)
+			if !allowUnseededError[name] {
+				require.NoError(t, execErr, "seeded view/pure method %s (readOnly=%v) must succeed", name, readOnly)
+				require.NotEmpty(t, out, "seeded view/pure method %s (readOnly=%v) must return encoded output", name, readOnly)
+			}
 
 			assertKVSnapshotUnchanged(t, fmt.Sprintf("view %s (readOnly=%v)", name, readOnly), beforeEntries, beforeHash, env.ctx, env.storeKey)
 			require.Empty(t, env.ctx.EventManager().Events(), "view %s (readOnly=%v) must emit zero events", name, readOnly)
@@ -740,13 +753,9 @@ func TestRevertAtomicityAndGasExhaustion(t *testing.T) {
 		}}
 		require.NoError(t, env.keeper.SetCollectionInStore(env.ctx, col, false))
 
-		// Empty, zero, and malformed addresses MUST error instead of returning 7!
+		// Empty and malformed addresses MUST error instead of returning DefaultBalances (7).
 		badAddrs := []string{
 			"",
-			"0x0000000000000000000000000000000000000000",
-			"0X0000000000000000000000000000000000000000",
-			"0000000000000000000000000000000000000000",
-			sdk.AccAddress(make([]byte, 20)).String(), // bb1qqqq... zero bech32
 			"not-a-valid-address",
 			"0x1234",
 			"cosmos1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqnrql8a",
@@ -760,7 +769,32 @@ func TestRevertAtomicityAndGasExhaustion(t *testing.T) {
 			})
 			c := newPrecompileContract(aliceEVM, in, 2_000_000)
 			_, err := env.precompile.Execute(env.ctx, c, true)
-			require.Error(t, err, "getBalanceAmount must reject invalid/zero address %q", bad)
+			require.Error(t, err, "getBalanceAmount must reject invalid/empty address %q", bad)
+		}
+
+		// Canonical zero addresses MUST return 0 (preserving EIP-20/ERC-3643 balanceOf(address(0)) == 0)
+		// without leaking DefaultBalances (7) or writing to KVStore.
+		zeroAddrs := []string{
+			"0x0000000000000000000000000000000000000000",
+			"0X0000000000000000000000000000000000000000",
+			"0000000000000000000000000000000000000000",
+			sdk.AccAddress(make([]byte, 20)).String(), // bb1qqqq... zero bech32
+		}
+		for _, zeroAddr := range zeroAddrs {
+			beforeEntries, beforeHash := snapshotKVStore(env.ctx, env.storeKey)
+			in, m := packJSONCall(t, env.precompile, GetBalanceAmountMethod, map[string]string{
+				"collectionId":  colID.String(),
+				"address":       zeroAddr,
+				"tokenId":       "1",
+				"ownershipTime": "10",
+			})
+			out, err := env.precompile.Execute(env.ctx, newPrecompileContract(aliceEVM, in, 2_000_000), true)
+			require.NoError(t, err, "getBalanceAmount must return 0 cleanly for canonical zero address %q", zeroAddr)
+			unpacked, err := m.Outputs.Unpack(out)
+			require.NoError(t, err)
+			require.Equal(t, "0", unpacked[0].(*big.Int).String(),
+				"zero address %q must return 0 and never leak DefaultBalances", zeroAddr)
+			assertKVSnapshotUnchanged(t, "getBalanceAmount zero "+zeroAddr, beforeEntries, beforeHash, env.ctx, env.storeKey)
 		}
 
 		// Valid non-zero EVM 0x address returns default balance (7) without writing state.
@@ -1482,8 +1516,7 @@ func TestABIDecodingAndUint256Bounds(t *testing.T) {
 		overflowU256 := new(big.Int).Add(maxU256, big.NewInt(1))
 
 		// 1. rangeContains: [1, 10] must NOT contain 2^64 + 5 (which truncates to 5 mod 2^64!).
-		in, m := env.precompile.ABI.Methods[RangeContainsMethod], env.precompile.ABI.Methods[RangeContainsMethod]
-		_ = in
+		m := env.precompile.ABI.Methods[RangeContainsMethod]
 		calldata, err := env.precompile.ABI.Pack(RangeContainsMethod, big.NewInt(1), big.NewInt(10), twoPow64Plus5)
 		require.NoError(t, err)
 		out, err := env.precompile.Execute(env.ctx, newPrecompileContract(aliceEVM, calldata, 500_000), true)

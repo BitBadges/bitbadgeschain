@@ -106,8 +106,8 @@ func ValidateNonOverlappingRanges(ranges []struct {
 	}
 
 	// Single-pass validation and O(n) zero-allocation fast path when ranges are
-	// already strictly sorted and non-overlapping. Fall back to the legacy nested
-	// loop if any range is nil or inverted so edge-case behavior stays identical.
+	// already strictly sorted and non-overlapping. Nil bounds are rejected upfront;
+	// inverted ranges fall back to the legacy nested loop so edge-case behavior stays identical.
 	strictlyDisjoint := true
 	for i, r := range ranges {
 		if r.Start == nil {

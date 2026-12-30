@@ -173,12 +173,14 @@ func buildPayableOrchestratorInitCode(calls []evmSubcall) []byte {
 }
 
 func (suite *PrecompileStaticCallRevertSuite) execTx(to *common.Address, data []byte, value *big.Int, gas uint64) (*evmtypes.MsgEthereumTxResponse, error) {
-	// Each Cosmos tx runs with a fresh gas meter; reset so prior test txs and
-	// KV snapshot scans don't pollute RunNativeAction's initialGas calculation.
-	suite.Ctx = suite.Ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	// Each Cosmos tx runs with a fresh gas meter; reset both before and after so
+	// OOG gas saturation or prior txs never leak into subsequent assertions or txs.
+	txCtx := suite.Ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
 	tx, err := helpers.BuildEVMTransaction(suite.AliceKey, to, data, value, gas, big.NewInt(0), suite.getNonce(suite.AliceEVM), suite.getChainID())
 	suite.Require().NoError(err)
-	return helpers.ExecuteEVMTransaction(suite.Ctx, suite.EVMKeeper, tx)
+	resp, execErr := helpers.ExecuteEVMTransaction(txCtx, suite.EVMKeeper, tx)
+	suite.Ctx = suite.Ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	return resp, execErr
 }
 
 func (suite *PrecompileStaticCallRevertSuite) deployContract(initCode []byte) common.Address {
@@ -414,15 +416,203 @@ func (suite *PrecompileStaticCallRevertSuite) TestRevertAndOOGStateDBRollbackVia
 	suite.Require().NoError(err)
 	suite.Equal(statsBefore.Stats.HolderCount, statsAfter.Stats.HolderCount, "holder count must not drift on outer EVM REVERT")
 
-	// Tight gas budgets (OOG) calling 0x...1001 directly must also leave KVStore untouched.
-	for _, lowGas := range []uint64{25_000, 50_000, 100_000} {
+	// Tight gas budgets calling 0x...1001 directly with a VALID Alice->oogRecipient transfer:
+	// budgets span both pre-RequiredGas rejection and mid-RunNativeAction storetypes.ErrorOutOfGas
+	// (intrinsic tx gas + RequiredGas + small execution slice) so we prove real mid-keeper-write
+	// OOG rolls back atomically with zero KVStore diff and zero holder-count drift.
+	_, oogRecipEVM, oogRecipAcc := helpers.CreateEVMAccount()
+	aliceTransferJSON := fmt.Sprintf(
+		`{"collectionId":%q,"transfers":[{"from":%q,"toAddresses":[%q],"balances":[{"amount":"5","tokenIds":[{"start":"1","end":"1"}],"ownershipTimes":[{"start":"1","end":"1000"}]}]}]}`,
+		suite.CollectionId, suite.AliceEVM.Hex(), oogRecipEVM.Hex())
+	aliceTransferInput, err := helpers.PackMethodWithJSON(&m, aliceTransferJSON)
+	suite.Require().NoError(err)
+
+	reqGas := suite.Precompile.RequiredGas(aliceTransferInput)
+	intrinsicApprox := uint64(21_000) + uint64(len(aliceTransferInput))*16
+	oogBudgets := []uint64{
+		25_000,
+		50_000,
+		100_000,
+		reqGas + 22_000,
+		reqGas + 25_000,
+		reqGas + 35_000,
+		intrinsicApprox + reqGas + 1_000,
+		intrinsicApprox + reqGas + 5_000,
+		intrinsicApprox + reqGas + 15_000,
+	}
+	sawMidExecutionOOG := false
+	for _, lowGas := range oogBudgets {
 		hashPreOOG := suite.tokStoreHash()
-		oogResp, err := suite.execTx(&tokAddr, input, big.NewInt(0), lowGas)
-		if err == nil {
-			suite.Require().NotEmpty(oogResp.VmError, "low gas=%d must revert/OOG", lowGas)
+		statsPreOOG, err := suite.TokenizationKeeper.GetCollectionStats(suite.Ctx, &tokenizationtypes.QueryGetCollectionStatsRequest{CollectionId: suite.CollectionId.String()})
+		suite.Require().NoError(err)
+
+		oogResp, err := suite.execTx(&tokAddr, aliceTransferInput, big.NewInt(0), lowGas)
+		if err == nil && oogResp.VmError == "" {
+			// If a budget happened to be large enough to complete, skip it for the OOG assertion
+			// and stop sweeping upward (we already proved smaller budgets hit OOG).
+			break
+		}
+		if err == nil && oogResp.VmError != "" && lowGas > intrinsicApprox+reqGas {
+			sawMidExecutionOOG = true
 		}
 		suite.Equal(hashPreOOG, suite.tokStoreHash(), "OOG at gas=%d must leave KVStore unchanged", lowGas)
+		statsPostOOG, err := suite.TokenizationKeeper.GetCollectionStats(suite.Ctx, &tokenizationtypes.QueryGetCollectionStatsRequest{CollectionId: suite.CollectionId.String()})
+		suite.Require().NoError(err)
+		suite.Equal(statsPreOOG.Stats.HolderCount, statsPostOOG.Stats.HolderCount, "OOG at gas=%d must not drift holder count", lowGas)
+		balRecip, err := suite.TokenizationKeeper.GetBalanceForToken(suite.Ctx, &tokenizationtypes.QueryGetBalanceForTokenRequest{
+			CollectionId: suite.CollectionId.String(), Address: oogRecipAcc.String(), TokenId: "1", Time: "100",
+		})
+		suite.Require().NoError(err)
+		suite.Equal("0", balRecip.Balance, "OOG at gas=%d must leave recipient balance 0", lowGas)
 	}
+	suite.True(sawMidExecutionOOG, "expected at least one budget above intrinsic+RequiredGas to hit mid-RunNativeAction OOG")
+
+	// Prove the exact same aliceTransferInput succeeds when given ample gas.
+	okResp, err := suite.execTx(&tokAddr, aliceTransferInput, big.NewInt(0), 2_000_000)
+	suite.Require().NoError(err)
+	suite.Require().Empty(okResp.VmError, "valid Alice transfer must succeed with ample gas: %s", okResp.VmError)
+	balRecipAfter, err := suite.TokenizationKeeper.GetBalanceForToken(suite.Ctx, &tokenizationtypes.QueryGetBalanceForTokenRequest{
+		CollectionId: suite.CollectionId.String(), Address: oogRecipAcc.String(), TokenId: "1", Time: "100",
+	})
+	suite.Require().NoError(err)
+	suite.Equal("5", balRecipAfter.Balance)
+}
+
+// TestExecuteMultipleAtomicityViaRealEVM verifies HandleExecuteMultiple's nested
+// evmcompat.NewAtomicContext inside real vm.EVM (IsEvmContext() == true):
+//
+//	(a) Direct executeMultiple partial failure rolls back prior messages' KVStore
+//	    writes and holder-count increments cleanly.
+//	(b) A succeeding executeMultiple inside CallThenRevert followed by an outer EVM
+//	    REVERT rolls back both nested snapshots cleanly without snapshot stack panic.
+func (suite *PrecompileStaticCallRevertSuite) TestExecuteMultipleAtomicityViaRealEVM() {
+	tokAddr := common.HexToAddress(tokenization.TokenizationPrecompileAddress)
+	type batchTuple struct {
+		MessageType string `abi:"messageType"`
+		MsgJson     string `abi:"msgJson"`
+	}
+
+	// Ensure incoming transfers succeed without per-user approval.
+	col, found := suite.TokenizationKeeper.GetCollectionFromStore(suite.Ctx, suite.CollectionId)
+	suite.Require().True(found)
+	col.CollectionApprovals[0].ApprovalCriteria.OverridesToIncomingApprovals = true
+	col.CustomData = "initial-batch-custom"
+	suite.Require().NoError(suite.TokenizationKeeper.SetCollectionInStore(suite.Ctx, col, false))
+
+	// --- (a) Direct executeMultiple partial failure inside real EVM ---
+	_, recipAEVM, recipAAcc := helpers.CreateEVMAccount()
+	partialFailInput, err := suite.Precompile.ABI.Pack(tokenization.ExecuteMultipleMethod, []batchTuple{
+		{
+			MessageType: tokenization.SetCustomDataMethod,
+			MsgJson:     fmt.Sprintf(`{"collectionId":%q,"customData":"should-rollback-a"}`, suite.CollectionId),
+		},
+		{
+			MessageType: tokenization.TransferTokensMethod,
+			MsgJson: fmt.Sprintf(
+				`{"collectionId":%q,"transfers":[{"from":%q,"toAddresses":[%q],"balances":[{"amount":"5","tokenIds":[{"start":"1","end":"1"}],"ownershipTimes":[{"start":"1","end":"1000"}]}]}]}`,
+				suite.CollectionId, suite.AliceEVM.Hex(), recipAEVM.Hex()),
+		},
+		{
+			MessageType: tokenization.TransferTokensMethod,
+			MsgJson: fmt.Sprintf(
+				`{"collectionId":%q,"transfers":[{"from":%q,"toAddresses":[%q],"balances":[{"amount":"999999","tokenIds":[{"start":"1","end":"1"}],"ownershipTimes":[{"start":"1","end":"1000"}]}]}]}`,
+				suite.CollectionId, suite.AliceEVM.Hex(), suite.BobEVM.Hex()),
+		},
+	})
+	suite.Require().NoError(err)
+
+	hashBeforeA := suite.tokStoreHash()
+	statsBeforeA, err := suite.TokenizationKeeper.GetCollectionStats(suite.Ctx, &tokenizationtypes.QueryGetCollectionStatsRequest{CollectionId: suite.CollectionId.String()})
+	suite.Require().NoError(err)
+
+	respA, err := suite.execTx(&tokAddr, partialFailInput, big.NewInt(0), 3_000_000)
+	suite.Require().NoError(err)
+	suite.Require().NotEmpty(respA.VmError, "executeMultiple with failing final msg must revert")
+	suite.Equal(hashBeforeA, suite.tokStoreHash(), "partial executeMultiple failure must roll back all prior KVStore mutations")
+
+	statsAfterA, err := suite.TokenizationKeeper.GetCollectionStats(suite.Ctx, &tokenizationtypes.QueryGetCollectionStatsRequest{CollectionId: suite.CollectionId.String()})
+	suite.Require().NoError(err)
+	suite.Equal(statsBeforeA.Stats.HolderCount, statsAfterA.Stats.HolderCount, "partial executeMultiple failure must not drift holder count")
+	balRecipA, err := suite.TokenizationKeeper.GetBalanceForToken(suite.Ctx, &tokenizationtypes.QueryGetBalanceForTokenRequest{
+		CollectionId: suite.CollectionId.String(), Address: recipAAcc.String(), TokenId: "1", Time: "100",
+	})
+	suite.Require().NoError(err)
+	suite.Equal("0", balRecipA.Balance)
+
+	// --- (b) Succeeding executeMultiple followed by outer EVM REVERT ---
+	nonce := suite.getNonce(suite.AliceEVM)
+	predictedReverter := crypto.CreateAddress(suite.AliceEVM, nonce)
+	reverterAddr := suite.deployContract(buildCallThenRevertInitCode(tokAddr))
+	suite.Require().Equal(predictedReverter, reverterAddr)
+	reverterAcc := sdk.AccAddress(reverterAddr.Bytes()).String()
+
+	// Make reverterAddr manager and give it tokens so both messages inside executeMultiple succeed.
+	msgSrv := tokenizationkeeper.NewMsgServerImpl(suite.TokenizationKeeper)
+	_, err = msgSrv.SetManager(suite.Ctx, &tokenizationtypes.MsgSetManager{
+		Creator:      suite.Alice.String(),
+		CollectionId: suite.CollectionId,
+		Manager:      reverterAcc,
+	})
+	suite.Require().NoError(err)
+	_, err = msgSrv.TransferTokens(suite.Ctx, &tokenizationtypes.MsgTransferTokens{
+		Creator:      suite.Alice.String(),
+		CollectionId: suite.CollectionId,
+		Transfers: []*tokenizationtypes.Transfer{{
+			From:        suite.Alice.String(),
+			ToAddresses: []string{reverterAcc},
+			Balances: []*tokenizationtypes.Balance{{
+				Amount:         sdkmath.NewUint(15),
+				TokenIds:       []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(5)}},
+				OwnershipTimes: []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1_000_000)}},
+			}},
+		}},
+	})
+	suite.Require().NoError(err)
+	_, err = msgSrv.UpdateUserApprovals(suite.Ctx, &tokenizationtypes.MsgUpdateUserApprovals{
+		Creator:      reverterAcc,
+		CollectionId: suite.CollectionId,
+		UpdateAutoApproveSelfInitiatedOutgoingTransfers: true,
+		AutoApproveSelfInitiatedOutgoingTransfers:       true,
+	})
+	suite.Require().NoError(err)
+
+	_, recipBEVM, recipBAcc := helpers.CreateEVMAccount()
+	succeedingBatchInput, err := suite.Precompile.ABI.Pack(tokenization.ExecuteMultipleMethod, []batchTuple{
+		{
+			MessageType: tokenization.SetCustomDataMethod,
+			MsgJson:     fmt.Sprintf(`{"collectionId":%q,"customData":"should-rollback-b"}`, suite.CollectionId),
+		},
+		{
+			MessageType: tokenization.TransferTokensMethod,
+			MsgJson: fmt.Sprintf(
+				`{"collectionId":%q,"transfers":[{"from":%q,"toAddresses":[%q],"balances":[{"amount":"7","tokenIds":[{"start":"1","end":"1"}],"ownershipTimes":[{"start":"1","end":"1000"}]}]}]}`,
+				suite.CollectionId, reverterAddr.Hex(), recipBEVM.Hex()),
+		},
+	})
+	suite.Require().NoError(err)
+
+	hashBeforeB := suite.tokStoreHash()
+	statsBeforeB, err := suite.TokenizationKeeper.GetCollectionStats(suite.Ctx, &tokenizationtypes.QueryGetCollectionStatsRequest{CollectionId: suite.CollectionId.String()})
+	suite.Require().NoError(err)
+
+	respB, err := suite.execTx(&reverterAddr, succeedingBatchInput, big.NewInt(0), 3_000_000)
+	suite.Require().NoError(err)
+	suite.Require().NotEmpty(respB.VmError, "outer CallThenRevert must revert")
+	suite.Require().Len(respB.Ret, 32)
+	suite.Equal(byte(1), respB.Ret[31], "inner executeMultiple must have succeeded before outer REVERT")
+
+	suite.Equal(hashBeforeB, suite.tokStoreHash(), "outer EVM REVERT must roll back committed nested executeMultiple snapshot")
+	statsAfterB, err := suite.TokenizationKeeper.GetCollectionStats(suite.Ctx, &tokenizationtypes.QueryGetCollectionStatsRequest{CollectionId: suite.CollectionId.String()})
+	suite.Require().NoError(err)
+	suite.Equal(statsBeforeB.Stats.HolderCount, statsAfterB.Stats.HolderCount, "holder count must not drift after outer EVM REVERT of executeMultiple")
+	balRecipB, err := suite.TokenizationKeeper.GetBalanceForToken(suite.Ctx, &tokenizationtypes.QueryGetBalanceForTokenRequest{
+		CollectionId: suite.CollectionId.String(), Address: recipBAcc.String(), TokenId: "1", Time: "100",
+	})
+	suite.Require().NoError(err)
+	suite.Equal("0", balRecipB.Balance)
+	colAfterB, found := suite.TokenizationKeeper.GetCollectionFromStore(suite.Ctx, suite.CollectionId)
+	suite.Require().True(found)
+	suite.Equal("initial-batch-custom", colAfterB.CustomData)
 }
 
 // TestStateDBAndKVStoreReconciliationWithAliasesAndPrecompile verifies that combining

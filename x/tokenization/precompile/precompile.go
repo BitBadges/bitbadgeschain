@@ -1643,9 +1643,11 @@ func (p Precompile) HandleGetBalanceAmount(ctx sdk.Context, method *abi.Method, 
 		return nil, ErrInvalidInput(fmt.Sprintf("invalid ownershipTime: %s", err))
 	}
 
-	// Validate and normalize address so empty, zero, or malformed strings are
-	// rejected instead of silently resolving to collection DefaultBalances.
-	normalizedAddr, err := normalizeBalanceQueryAddress(req.Address)
+	// Validate and normalize address so empty and malformed strings are rejected
+	// instead of silently resolving to collection DefaultBalances, while canonical
+	// zero addresses return 0 directly for EIP-20/ERC-3643 balanceOf(address(0))
+	// compatibility without leaking DefaultBalances.
+	normalizedAddr, isZeroAddr, err := normalizeBalanceQueryAddress(req.Address)
 	if err != nil {
 		return nil, err
 	}
@@ -1654,6 +1656,10 @@ func (p Precompile) HandleGetBalanceAmount(ctx sdk.Context, method *abi.Method, 
 	collection, found := p.tokenizationKeeper.GetCollectionFromStore(ctx, collectionId)
 	if !found {
 		return nil, ErrCollectionNotFound(req.CollectionId)
+	}
+
+	if isZeroAddr {
+		return method.Outputs.Pack(big.NewInt(0))
 	}
 
 	// Get user balance store (read-only so no store writes or write gas are incurred)
@@ -1677,35 +1683,39 @@ func (p Precompile) HandleGetBalanceAmount(ctx sdk.Context, method *abi.Method, 
 }
 
 // normalizeBalanceQueryAddress validates and normalizes an address for balance
-// queries. "Mint" and "Total" pass through unchanged, non-zero 20-byte 0x hex
-// addresses are converted to bech32, and valid non-zero bech32 addresses are
-// accepted. Empty, zero, and malformed addresses are rejected.
-func normalizeBalanceQueryAddress(addr string) (string, error) {
+// queries. "Mint" and "Total" pass through unchanged, canonical zero addresses
+// (0x000...000 or all-zero bech32) are flagged via isZero=true so callers can
+// return 0 without consulting DefaultBalances, non-zero 20-byte 0x hex addresses
+// are converted to bech32, and valid non-zero bech32 addresses are accepted.
+// Empty and malformed addresses are rejected.
+func normalizeBalanceQueryAddress(addr string) (normalized string, isZero bool, err error) {
 	if addr == "" {
-		return "", ErrInvalidInput("address cannot be empty")
+		return "", false, ErrInvalidInput("address cannot be empty")
 	}
 	if tokenizationtypes.IsMintOrTotalAddress(addr) {
-		return addr, nil
+		return addr, false, nil
 	}
-	if addr == "0x0000000000000000000000000000000000000000" || addr == "0000000000000000000000000000000000000000" {
-		return "", ErrInvalidInput("address cannot be zero address")
+	if addr == "0x0000000000000000000000000000000000000000" ||
+		addr == "0X0000000000000000000000000000000000000000" ||
+		addr == "0000000000000000000000000000000000000000" {
+		return "", true, nil
 	}
 	if strings.HasPrefix(addr, "0x") || strings.HasPrefix(addr, "0X") {
 		if !common.IsHexAddress(addr) {
-			return "", ErrInvalidInput("invalid address: expected a 20-byte 0x address")
+			return "", false, ErrInvalidInput("invalid address: expected a 20-byte 0x address")
 		}
 		evmAddr := common.HexToAddress(addr)
 		if evmAddr == (common.Address{}) {
-			return "", ErrInvalidInput("address cannot be zero address")
+			return "", true, nil
 		}
-		return sdk.AccAddress(evmAddr.Bytes()).String(), nil
+		return sdk.AccAddress(evmAddr.Bytes()).String(), false, nil
 	}
-	accAddr, err := sdk.AccAddressFromBech32(addr)
-	if err != nil {
-		return "", ErrInvalidInput("invalid address: expected a valid bech32 address, a 0x address, Mint or Total")
+	accAddr, parseErr := sdk.AccAddressFromBech32(addr)
+	if parseErr != nil {
+		return "", false, ErrInvalidInput("invalid address: expected a valid bech32 address, a 0x address, Mint or Total")
 	}
 	if accAddr.Empty() {
-		return "", ErrInvalidInput("address cannot be zero address")
+		return "", true, nil
 	}
 	allZero := true
 	for _, b := range accAddr {
@@ -1715,9 +1725,9 @@ func normalizeBalanceQueryAddress(addr string) (string, error) {
 		}
 	}
 	if allZero {
-		return "", ErrInvalidInput("address cannot be zero address")
+		return "", true, nil
 	}
-	return addr, nil
+	return addr, false, nil
 }
 
 // getBalanceForIdAndTime returns the balance amount for a specific token ID and ownership time.
