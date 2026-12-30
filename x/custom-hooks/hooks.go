@@ -11,7 +11,6 @@ import (
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
-	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	"github.com/bitbadges/bitbadgeschain/x/custom-hooks/keeper"
 	customhookstypes "github.com/bitbadges/bitbadgeschain/x/custom-hooks/types"
 	ibchooks "github.com/bitbadges/bitbadgeschain/x/ibc-hooks"
@@ -102,8 +101,8 @@ func (h *CustomHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware, ctx sdk.Co
 	}
 
 	// IBC transfer succeeded in cached context - now execute hook in same cached context
-	// Extract amount and denom from packet
-	amount, ok := osmomath.NewIntFromString(data.Amount)
+	// Extract amount and denom from already-parsed ICS-20 packet data
+	amountSDK, ok := sdkmath.NewIntFromString(data.Amount)
 	if !ok {
 		h.keeper.Logger(ctx).Error("custom-hooks: failed to parse amount from packet")
 		// Cache context is automatically discarded - no state changes committed
@@ -111,19 +110,12 @@ func (h *CustomHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware, ctx sdk.Co
 	}
 
 	// The packet's denom is the denom in the sender chain. This needs to be converted to the local denom.
-	denom, err := extractDenomFromPacketOnRecv(packet)
-	if err != nil {
-		h.keeper.Logger(ctx).Error("custom-hooks: failed to extract denom from packet", "error", err)
-		// Cache context is automatically discarded - no state changes committed
-		return customhookstypes.NewCustomErrorAcknowledgement(fmt.Sprintf("failed to extract denom from packet: %s", err.Error()))
-	}
+	denom := extractLocalDenomOnRecv(packet, data.Denom)
 
 	// log sender and channel
 	h.keeper.Logger(ctx).Info("custom-hooks: sender", "sender", sender)
 	h.keeper.Logger(ctx).Info("custom-hooks: channel", "channel", channel)
 
-	// Convert osmomath.Int to sdkmath.Int for sdk.Coin
-	amountSDK := sdkmath.NewIntFromBigInt(amount.BigInt())
 	tokenCoin := sdk.NewCoin(denom, amountSDK)
 
 	// Execute hook in the same cached context as IBC transfer
@@ -185,15 +177,10 @@ func isIcs20Packet(data []byte) (bool, transfertypes.FungibleTokenPacketData) {
 	return true, packetData
 }
 
-// extractDenomFromPacketOnRecv resolves the local denom from a received IBC packet.
-// Mirrors the denom resolution logic in ibc-go's OnRecvPacket (relay.go).
-func extractDenomFromPacketOnRecv(packet channeltypes.Packet) (string, error) {
-	var data transfertypes.FungibleTokenPacketData
-	if err := json.Unmarshal(packet.GetData(), &data); err != nil {
-		return "", fmt.Errorf("cannot unmarshal ICS-20 transfer packet data: %w", err)
-	}
-
-	d := transfertypes.ExtractDenomFromPath(data.Denom)
+// extractLocalDenomOnRecv resolves the local denom from a received IBC packet and
+// already-parsed ICS-20 denom field, avoiding a redundant json.Unmarshal of packet.GetData().
+func extractLocalDenomOnRecv(packet channeltypes.Packet, packetDenom string) string {
+	d := transfertypes.ExtractDenomFromPath(packetDenom)
 
 	if d.HasPrefix(packet.GetSourcePort(), packet.GetSourceChannel()) {
 		// Token is returning home — strip the sender's prefix
@@ -203,5 +190,16 @@ func extractDenomFromPacketOnRecv(packet channeltypes.Packet) (string, error) {
 		d.Trace = append([]transfertypes.Hop{transfertypes.NewHop(packet.GetDestPort(), packet.GetDestChannel())}, d.Trace...)
 	}
 
-	return d.IBCDenom(), nil
+	return d.IBCDenom()
+}
+
+// extractDenomFromPacketOnRecv resolves the local denom from a received IBC packet.
+// Mirrors the denom resolution logic in ibc-go's OnRecvPacket (relay.go).
+func extractDenomFromPacketOnRecv(packet channeltypes.Packet) (string, error) {
+	var data transfertypes.FungibleTokenPacketData
+	if err := json.Unmarshal(packet.GetData(), &data); err != nil {
+		return "", fmt.Errorf("cannot unmarshal ICS-20 transfer packet data: %w", err)
+	}
+
+	return extractLocalDenomOnRecv(packet, data.Denom), nil
 }

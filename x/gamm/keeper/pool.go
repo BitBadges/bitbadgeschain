@@ -85,11 +85,10 @@ func (k Keeper) HasPoolForDenomPrefix(ctx sdk.Context, denomPrefix string) (bool
 func (k Keeper) GetPoolAndPoke(ctx sdk.Context, poolId uint64) (types.CFMMPoolI, error) {
 	store := ctx.KVStore(k.storeKey)
 	poolKey := types.GetKeyPrefixPools(poolId)
-	if !store.Has(poolKey) {
+	bz := store.Get(poolKey)
+	if bz == nil {
 		return nil, types.PoolDoesNotExistError{PoolId: poolId}
 	}
-
-	bz := store.Get(poolKey)
 
 	pool, err := k.UnmarshalPool(bz)
 	if err != nil {

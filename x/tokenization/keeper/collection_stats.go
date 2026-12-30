@@ -112,16 +112,40 @@ func (k Keeper) IncrementCirculatingSupplyOnMint(
 	collectionId sdkmath.Uint,
 	mintedBalances []*types.Balance,
 ) error {
-	if len(mintedBalances) == 0 {
+	return k.applyMintCollectionStats(ctx, collectionId, mintedBalances, 0)
+}
+
+// applyMintCollectionStats updates circulating supply and holder count delta in a
+// single CollectionStats KVStore read+write for mint transfers.
+func (k Keeper) applyMintCollectionStats(
+	ctx sdk.Context,
+	collectionId sdkmath.Uint,
+	mintedBalances []*types.Balance,
+	holderDelta int64,
+) error {
+	if len(mintedBalances) == 0 && holderDelta == 0 {
 		return nil
 	}
 
 	stats, _ := k.GetCollectionStatsFromStore(ctx, collectionId)
 
-	var err error
-	stats.Balances, err = types.AddBalances(ctx, mintedBalances, stats.Balances)
-	if err != nil {
-		return err
+	if holderDelta > 0 {
+		stats.HolderCount = stats.HolderCount.AddUint64(uint64(holderDelta))
+	} else if holderDelta < 0 {
+		dec := uint64(-holderDelta)
+		if stats.HolderCount.GT(types.NewUintFromU64(dec)) {
+			stats.HolderCount = stats.HolderCount.SubUint64(dec)
+		} else {
+			stats.HolderCount = zeroUint
+		}
+	}
+
+	if len(mintedBalances) > 0 {
+		var err error
+		stats.Balances, err = types.AddBalances(ctx, mintedBalances, stats.Balances)
+		if err != nil {
+			return err
+		}
 	}
 
 	return k.SetCollectionStatsInStore(ctx, collectionId, stats)

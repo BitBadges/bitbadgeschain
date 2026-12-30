@@ -9,9 +9,10 @@ import (
 	"cosmossdk.io/core/store"
 	"cosmossdk.io/log/v2"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
-	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/store/v2/prefix"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	ibckeeper "github.com/lfdt-ibc/ibc-go/v11/modules/core/keeper"
 )
@@ -25,7 +26,11 @@ type (
 	Keeper struct {
 		cdc          codec.BinaryCodec
 		storeService store.KVStoreService
-		logger       log.Logger
+		// Optional direct StoreKey wired by app initialization; when set, kvStore(ctx)
+		// calls ctx.KVStore(k.storeKey) directly without boxing sdk.Context into
+		// context.Context or allocating coreKVStore/KVStoreAdapter wrappers.
+		storeKey storetypes.StoreKey
+		logger   log.Logger
 
 		// the address capable of executing a MsgUpdateParams message. Typically, this
 		// should be the x/gov module account.
@@ -93,6 +98,12 @@ func NewKeeper(
 		customGlobalTransferCheckerProviders: []func(ctx sdk.Context, from string, to string, initiatedBy string, collection *types.TokenCollection, transferBalances []*types.Balance, memo string) []GlobalTransferChecker{},
 		customCollectionVerifiers:            []CollectionVerifier{},
 	}
+}
+
+// SetStoreKey configures the underlying StoreKey for zero-allocation direct
+// ctx.KVStore(storeKey) access (with automatic fallback to storeService when unset).
+func (k *Keeper) SetStoreKey(storeKey storetypes.StoreKey) {
+	k.storeKey = storeKey
 }
 
 // SetGammKeeper sets the gamm keeper (optional)

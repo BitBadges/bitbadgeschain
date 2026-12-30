@@ -207,6 +207,12 @@ func CalcTakerFeeExactOut(tokenIn sdk.Coin, takerFee osmomath.Dec) (sdk.Coin, sd
 // Returns:
 // - An error if the total taker fee share percentage is greater than 1, or if there's an error in increasing the accumulator for the denomination pair.
 func (k Keeper) TakerFeeSkim(ctx sdk.Context, denomsInvolvedInRoute []string, totalTakerFees sdk.Coins) error {
+	// Early return before sorting or querying KVStore share agreements when no taker fees were charged
+	// (processShareAgreements also returns nil immediately on zero totalTakerFees).
+	if totalTakerFees.IsZero() {
+		return nil
+	}
+
 	// Sort the denoms involved in the route lexicographically.
 	osmoutils.SortSlice(denomsInvolvedInRoute)
 

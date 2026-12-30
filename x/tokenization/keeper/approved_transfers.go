@@ -230,7 +230,7 @@ func (k Keeper) deductAndGetUserApprovals(
 		userApprovalsToCheck = []*UserApprovalsToCheck{}
 	}
 	currTimeU64 := uint64(ctx.BlockTime().UnixMilli())
-	hasCustomCheckers := len(k.customCheckerProviders) > 0
+	hasCustomCheckerProviders := len(k.customCheckerProviders) > 0
 	remainingDirty := false
 
 	for idx, approval := range approvals {
@@ -355,6 +355,18 @@ func (k Keeper) deductAndGetUserApprovals(
 			// Use AtomicContext only when approvalCriteria can mutate KVStore, emit events,
 			// or record coin transfers. Read-only criteria run directly on ctx with identical
 			// GasMeter accounting and zero CacheMultiStore allocation overhead.
+			// Probe customCheckerProviders per-approval (matching transfers.go) so a registered
+			// no-op provider that returns nil does not force a CacheMultiStore allocation on
+			// every read-only approval.
+			hasCustomCheckers := false
+			if hasCustomCheckerProviders {
+				for _, provider := range k.customCheckerProviders {
+					if len(provider(approval)) > 0 {
+						hasCustomCheckers = true
+						break
+					}
+				}
+			}
 			var (
 				atomic     *evmcompat.AtomicContext
 				cachedCtx  sdk.Context
@@ -567,7 +579,10 @@ func (k Keeper) deductAndGetUserApprovals(
 
 			// Get max balances allowed for this approvalCriteria element
 			// Use original context for GetMaxPossible since it reads current approval tracker state
-			// (which may have been modified by previous transfers in the same transaction)
+			// (which may have been modified by previous transfers in the same transaction).
+			// Cache each slot's raw + reset ApprovalTracker and computed tally so
+			// IncrementApprovalsAndAssertWithinThreshold reuses them without redundant KV reads.
+			var preloadedTrackers [4]cachedAmountsTracker
 			failed := false
 			for i, trackerType := range trackerTypeNames {
 				var maxPossible []*types.Balance
@@ -577,7 +592,7 @@ func (k Keeper) deductAndGetUserApprovals(
 					maxPossible = transfer.Balances
 				} else {
 					var detErrMsg string
-					detErrMsg, maxPossible, err = k.GetMaxPossible(
+					detErrMsg, maxPossible, err = k.getMaxPossibleWithCache(
 						cachedCtx,
 						collection,
 						approval,
@@ -588,6 +603,7 @@ func (k Keeper) deductAndGetUserApprovals(
 						transferMetadata,
 						trackerType,
 						approvedAddresses[i],
+						&preloadedTrackers[i],
 					)
 					if err != nil {
 						if detErrMsg != "" {
@@ -638,7 +654,7 @@ func (k Keeper) deductAndGetUserApprovals(
 				if hasPredeterminedBalances {
 					origForTracker = getOriginalTransferBalances()
 				}
-				detErrMsg, err := k.IncrementApprovalsAndAssertWithinThreshold(cachedCtx, collection, approval, origForTracker, approvedAmounts[i], maxNumTransfers[i], transferBalancesToCheck, challengeNumIncrements, transferMetadata, trackerType, approvedAddresses[i], precalculationOptions)
+				detErrMsg, err := k.incrementApprovalsAndAssertWithinThresholdWithCache(cachedCtx, collection, approval, origForTracker, approvedAmounts[i], maxNumTransfers[i], transferBalancesToCheck, challengeNumIncrements, transferMetadata, trackerType, approvedAddresses[i], precalculationOptions, &preloadedTrackers[i])
 				if err != nil {
 					if detErrMsg != "" {
 						addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
@@ -805,6 +821,21 @@ func (k Keeper) GetApprovalTrackerFromStoreAndResetIfNeeded(ctx sdk.Context, col
 	return k.ResetApprovalTrackerIfNeeded(ctx, &approvalTracker, resetTimeIntervals, isNumTransfers), nil
 }
 
+// cachedAmountsTracker holds the ApprovalTracker loaded during getMaxPossibleWithCache
+// for a single tracker slot (overall/to/from/initiatedBy) so the immediately following
+// incrementApprovalsAndAssertWithinThresholdWithCache avoids redundant KVStore reads and
+// GetBalancesForIds recomputation. rawTracker preserves the pre-reset state (including
+// LastUpdatedAt) so an independent MaxNumTransfers ResetTimeIntervals check on the same
+// AmountTrackerId produces identical reset semantics.
+type cachedAmountsTracker struct {
+	loaded        bool
+	found         bool
+	rawTracker    types.ApprovalTracker
+	amountsReset  types.ApprovalTracker
+	currTally     []*types.Balance
+	amountsTrkID  string
+}
+
 // GetMaxPossible calculates the maximum possible transfer amounts based on approval criteria
 // Returns (deterministicErrorMsg, balances, error) where deterministicErrorMsg is a deterministic error string
 func (k Keeper) GetMaxPossible(
@@ -819,14 +850,40 @@ func (k Keeper) GetMaxPossible(
 	trackerType string,
 	address string,
 ) (string, []*types.Balance, error) {
+	return k.getMaxPossibleWithCache(
+		ctx,
+		collection,
+		approval,
+		transfer,
+		originalTransferBalances,
+		approvedAmount,
+		challengeNumIncrements,
+		transferMetadata,
+		trackerType,
+		address,
+		nil,
+	)
+}
+
+func (k Keeper) getMaxPossibleWithCache(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	approval *types.CollectionApproval,
+	transfer *types.Transfer,
+	originalTransferBalances []*types.Balance,
+	approvedAmount sdkmath.Uint,
+	challengeNumIncrements sdkmath.Uint,
+	transferMetadata TransferMetadata,
+	trackerType string,
+	address string,
+	cacheOut *cachedAmountsTracker,
+) (string, []*types.Balance, error) {
 	approverAddress := transferMetadata.ApproverAddress
 	approvalLevel := transferMetadata.ApprovalLevel
-	// Initialize with transfer balances
-	transferBalances := types.DeepCopyBalances(transfer.Balances)
 
 	// If no amount restrictions, return full transfer balances
 	if approvedAmount.IsNil() || isUintZero(approvedAmount) {
-		return "", transferBalances, nil
+		return "", types.DeepCopyBalances(transfer.Balances), nil
 	}
 
 	// Get approval tracker details
@@ -836,8 +893,8 @@ func (k Keeper) GetMaxPossible(
 	}
 	amountsTrackerId := approval.ApprovalCriteria.ApprovalAmounts.AmountTrackerId
 
-	// Fetch current approval tracker state
-	amountsTrackerDetails, err := k.GetApprovalTrackerFromStoreAndResetIfNeeded(
+	// Fetch current approval tracker state (preserving raw pre-reset state for cache reuse)
+	rawTracker, found := k.GetApprovalTrackerFromStore(
 		ctx,
 		collection.CollectionId,
 		approverAddress,
@@ -846,11 +903,17 @@ func (k Keeper) GetMaxPossible(
 		approvalLevel,
 		trackerType,
 		address,
-		approval.ApprovalCriteria.ApprovalAmounts.ResetTimeIntervals,
-		false,
 	)
-	if err != nil {
-		return "", nil, err
+	var amountsTrackerDetails types.ApprovalTracker
+	if !found {
+		amountsTrackerDetails = types.ApprovalTracker{
+			Amounts:       []*types.Balance{},
+			NumTransfers:  zeroUint,
+			LastUpdatedAt: types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+		}
+	} else {
+		rawCopy := rawTracker
+		amountsTrackerDetails = k.ResetApprovalTrackerIfNeeded(ctx, &rawCopy, approval.ApprovalCriteria.ApprovalAmounts.ResetTimeIntervals, false)
 	}
 
 	// Calculate current tally for specific IDs and times
@@ -862,6 +925,17 @@ func (k Keeper) GetMaxPossible(
 	)
 	if err != nil {
 		return "", nil, err
+	}
+
+	if cacheOut != nil {
+		*cacheOut = cachedAmountsTracker{
+			loaded:       true,
+			found:        found,
+			rawTracker:   rawTracker,
+			amountsReset: amountsTrackerDetails,
+			currTally:    currTallyForCurrentIdsAndTimes,
+			amountsTrkID: amountsTrackerId,
+		}
 	}
 
 	// Calculate maximum balances that can be added without exceeding threshold
@@ -989,6 +1063,38 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 	address string,
 	precalculationOptions *types.PrecalculationOptions,
 ) (string, error) {
+	return k.incrementApprovalsAndAssertWithinThresholdWithCache(
+		ctx,
+		collection,
+		approval,
+		originalTransferBalances,
+		approvedAmount,
+		maxNumTransfers,
+		transferBalances,
+		challengeNumIncrements,
+		transferMetadata,
+		trackerType,
+		address,
+		precalculationOptions,
+		nil,
+	)
+}
+
+func (k Keeper) incrementApprovalsAndAssertWithinThresholdWithCache(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	approval *types.CollectionApproval,
+	originalTransferBalances []*types.Balance,
+	approvedAmount sdkmath.Uint,
+	maxNumTransfers sdkmath.Uint,
+	transferBalances []*types.Balance,
+	challengeNumIncrements sdkmath.Uint,
+	transferMetadata TransferMetadata,
+	trackerType string,
+	address string,
+	precalculationOptions *types.PrecalculationOptions,
+	preloaded *cachedAmountsTracker,
+) (string, error) {
 	approverAddress := transferMetadata.ApproverAddress
 	approvalLevel := transferMetadata.ApprovalLevel
 	approvalCriteria := approval.ApprovalCriteria
@@ -1021,29 +1127,47 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 
 	var amountsTrackerDetails types.ApprovalTracker
 	var maxNumTransfersTrackerDetails types.ApprovalTracker
+	var precomputedCurrTally []*types.Balance
+	var rawAmountsTracker types.ApprovalTracker
+	var rawAmountsFound bool
+	var hasRawAmounts bool
 	trackerNumTransfers := zeroUint
 
 	var err error
 	if needToFetchApprovalTrackerDetails {
 		if amountsActive {
-			var resetTimeIntervals *types.ResetTimeIntervals
-			if approvalCriteria.ApprovalAmounts != nil {
-				resetTimeIntervals = approvalCriteria.ApprovalAmounts.ResetTimeIntervals
-			}
-			amountsTrackerDetails, err = k.GetApprovalTrackerFromStoreAndResetIfNeeded(
-				ctx,
-				collection.CollectionId,
-				approverAddress,
-				approval.ApprovalId,
-				amountsTrackerId,
-				approvalLevel,
-				trackerType,
-				address,
-				resetTimeIntervals,
-				false,
-			)
-			if err != nil {
-				return "", err
+			if preloaded != nil && preloaded.loaded && preloaded.amountsTrkID == amountsTrackerId {
+				amountsTrackerDetails = preloaded.amountsReset
+				precomputedCurrTally = preloaded.currTally
+				rawAmountsTracker = preloaded.rawTracker
+				rawAmountsFound = preloaded.found
+				hasRawAmounts = true
+			} else {
+				var resetTimeIntervals *types.ResetTimeIntervals
+				if approvalCriteria.ApprovalAmounts != nil {
+					resetTimeIntervals = approvalCriteria.ApprovalAmounts.ResetTimeIntervals
+				}
+				rawAmountsTracker, rawAmountsFound = k.GetApprovalTrackerFromStore(
+					ctx,
+					collection.CollectionId,
+					approverAddress,
+					approval.ApprovalId,
+					amountsTrackerId,
+					approvalLevel,
+					trackerType,
+					address,
+				)
+				hasRawAmounts = true
+				if !rawAmountsFound {
+					amountsTrackerDetails = types.ApprovalTracker{
+						Amounts:       []*types.Balance{},
+						NumTransfers:  zeroUint,
+						LastUpdatedAt: types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+					}
+				} else {
+					rawCopy := rawAmountsTracker
+					amountsTrackerDetails = k.ResetApprovalTrackerIfNeeded(ctx, &rawCopy, resetTimeIntervals, false)
+				}
 			}
 		}
 
@@ -1052,20 +1176,35 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 			if approvalCriteria.MaxNumTransfers != nil {
 				maxNumTransfersResetTimeIntervals = approvalCriteria.MaxNumTransfers.ResetTimeIntervals
 			}
-			maxNumTransfersTrackerDetails, err = k.GetApprovalTrackerFromStoreAndResetIfNeeded(
-				ctx,
-				collection.CollectionId,
-				approverAddress,
-				approval.ApprovalId,
-				maxNumTransfersTrackerId,
-				approvalLevel,
-				trackerType,
-				address,
-				maxNumTransfersResetTimeIntervals,
-				true,
-			)
-			if err != nil {
-				return "", err
+			if hasRawAmounts && amountsTrackerId == maxNumTransfersTrackerId {
+				// Same KV key was already read for amountsActive; apply MaxNumTransfers
+				// reset intervals independently against the pre-reset raw snapshot.
+				if !rawAmountsFound {
+					maxNumTransfersTrackerDetails = types.ApprovalTracker{
+						Amounts:       []*types.Balance{},
+						NumTransfers:  zeroUint,
+						LastUpdatedAt: types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+					}
+				} else {
+					rawCopy := rawAmountsTracker
+					maxNumTransfersTrackerDetails = k.ResetApprovalTrackerIfNeeded(ctx, &rawCopy, maxNumTransfersResetTimeIntervals, true)
+				}
+			} else {
+				maxNumTransfersTrackerDetails, err = k.GetApprovalTrackerFromStoreAndResetIfNeeded(
+					ctx,
+					collection.CollectionId,
+					approverAddress,
+					approval.ApprovalId,
+					maxNumTransfersTrackerId,
+					approvalLevel,
+					trackerType,
+					address,
+					maxNumTransfersResetTimeIntervals,
+					true,
+				)
+				if err != nil {
+					return "", err
+				}
 			}
 			trackerNumTransfers = maxNumTransfersTrackerDetails.NumTransfers
 		}
@@ -1088,14 +1227,17 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 
 	// Handle amount approvals
 	if amountsActive {
-		currTallyForCurrentIdsAndTimes, err := types.GetBalancesForIds(
-			ctx,
-			approval.TokenIds,
-			approval.OwnershipTimes,
-			amountsTrackerDetails.Amounts,
-		)
-		if err != nil {
-			return "", err
+		currTallyForCurrentIdsAndTimes := precomputedCurrTally
+		if currTallyForCurrentIdsAndTimes == nil {
+			currTallyForCurrentIdsAndTimes, err = types.GetBalancesForIds(
+				ctx,
+				approval.TokenIds,
+				approval.OwnershipTimes,
+				amountsTrackerDetails.Amounts,
+			)
+			if err != nil {
+				return "", err
+			}
 		}
 
 		thresholdAmounts := []*types.Balance{{

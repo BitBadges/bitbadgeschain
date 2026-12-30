@@ -12,6 +12,10 @@ import (
 	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
+type tokenizationMsgServerWithCollection interface {
+	TransferTokensWithCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, msg *tokenizationtypes.MsgTransferTokens) (*tokenizationtypes.MsgTransferTokensResponse, error)
+}
+
 // ExecuteTransferTokens executes a TransferTokensAction hook.
 // It mints/transfers BitBadges tokens on behalf of the IBC intermediate sender.
 func (k Keeper) ExecuteTransferTokens(ctx sdk.Context, sender sdk.AccAddress, action *types.TransferTokensAction, tokenIn sdk.Coin, originalSender string) ibcexported.Acknowledgement {
@@ -45,16 +49,19 @@ func (k Keeper) ExecuteTransferTokens(ctx sdk.Context, sender sdk.AccAddress, ac
 	}
 
 	// 4. Get collection and set auto-approval flags for intermediate sender
-	collection, found := k.tokenizationKeeper.GetCollectionFromStore(ctx, sdkmath.NewUint(collectionId))
+	collectionIdUint := sdkmath.NewUint(collectionId)
+	collection, found := k.tokenizationKeeper.GetCollectionFromStore(ctx, collectionIdUint)
 	if !found {
 		return types.NewCustomErrorAcknowledgement(fmt.Sprintf("transfer_tokens collection not found: %s", action.CollectionId))
 	}
+
+	senderStr := sender.String()
 
 	// Set all auto-approval flags for the intermediate sender on this collection.
 	// Uses main ctx (not cacheCtx) intentionally — these flags are idempotent and
 	// intermediate addresses are NEVER controllable by users, so persisting them
 	// even on transfer failure is safe and avoids redundant writes on retry.
-	err = k.tokenizationKeeper.SetAllAutoApprovalFlagsForIntermediateAddress(ctx, collection, sender.String())
+	err = k.tokenizationKeeper.SetAllAutoApprovalFlagsForIntermediateAddress(ctx, collection, senderStr)
 	if err != nil {
 		return types.NewCustomErrorAcknowledgement(fmt.Sprintf("failed to set auto-approve for intermediate address on collection %s", action.CollectionId))
 	}
@@ -70,8 +77,8 @@ func (k Keeper) ExecuteTransferTokens(ctx sdk.Context, sender sdk.AccAddress, ac
 
 	// 6. Construct MsgTransferTokens
 	msg := &tokenizationtypes.MsgTransferTokens{
-		Creator:      sender.String(),
-		CollectionId: sdkmath.NewUint(collectionId),
+		Creator:      senderStr,
+		CollectionId: collectionIdUint,
 		Transfers:    protoTransfers,
 	}
 
@@ -79,10 +86,14 @@ func (k Keeper) ExecuteTransferTokens(ctx sdk.Context, sender sdk.AccAddress, ac
 	cacheCtx, writeCache := ctx.CacheContext()
 	types.ClearDeterministicError(cacheCtx)
 
-	_, err = k.tokenizationMsgServer.TransferTokens(cacheCtx, msg)
+	if withCol, ok := k.tokenizationMsgServer.(tokenizationMsgServerWithCollection); ok {
+		_, err = withCol.TransferTokensWithCollection(cacheCtx, collection, msg)
+	} else {
+		_, err = k.tokenizationMsgServer.TransferTokens(cacheCtx, msg)
+	}
 	if err != nil {
 		// Transfer failed
-		transferErrMsg := fmt.Sprintf("transfer_tokens failed: collection=%s, sender=%s (derived from %s)", action.CollectionId, sender.String(), originalSender)
+		transferErrMsg := fmt.Sprintf("transfer_tokens failed: collection=%s, sender=%s (derived from %s)", action.CollectionId, senderStr, originalSender)
 
 		// Only use deterministic error from transient store — never use err.Error() directly
 		// as it may contain stack traces or non-deterministic content that would halt consensus
@@ -117,7 +128,7 @@ func (k Keeper) ExecuteTransferTokens(ctx sdk.Context, sender sdk.AccAddress, ac
 	ctx.EventManager().EmitEvent(sdk.NewEvent(
 		"transfer_tokens_success",
 		sdk.NewAttribute("module", "custom-hooks"),
-		sdk.NewAttribute("sender", sender.String()),
+		sdk.NewAttribute("sender", senderStr),
 		sdk.NewAttribute("original_sender", originalSender),
 		sdk.NewAttribute("collection_id", action.CollectionId),
 		sdk.NewAttribute("num_transfers", strconv.Itoa(len(protoTransfers))),

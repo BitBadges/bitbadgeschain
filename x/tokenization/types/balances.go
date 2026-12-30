@@ -597,6 +597,14 @@ type balance2DScratch struct {
 	oldNext  []balanceRect2DU64
 	inNew    []balanceRect2DU64
 	newNext  []balanceRect2DU64
+
+	// High-water marks of written elements per slice so putBalance2DScratch clears
+	// only the prefix actually populated instead of zeroing full slice capacity.
+	usedOverlaps int
+	usedInOld    int
+	usedOldNext  int
+	usedInNew    int
+	usedNewNext  int
 }
 
 const maxPooledBalance2DCap = 256
@@ -617,37 +625,29 @@ func getBalance2DScratch() *balance2DScratch {
 	return balance2DScratchPool.Get().(*balance2DScratch)
 }
 
+func resetScratchSlice(s *[]balanceRect2DU64, used *int) {
+	if cap(*s) > maxPooledBalance2DCap {
+		*s = make([]balanceRect2DU64, 0, 16)
+		*used = 0
+		return
+	}
+	n := *used
+	if l := len(*s); l > n {
+		n = l
+	}
+	if n > 0 {
+		clear((*s)[:n])
+	}
+	*s = (*s)[:0]
+	*used = 0
+}
+
 func putBalance2DScratch(s *balance2DScratch) {
-	if cap(s.overlaps) > maxPooledBalance2DCap {
-		s.overlaps = make([]balanceRect2DU64, 0, 16)
-	} else {
-		clear(s.overlaps[:cap(s.overlaps)])
-		s.overlaps = s.overlaps[:0]
-	}
-	if cap(s.inOld) > maxPooledBalance2DCap {
-		s.inOld = make([]balanceRect2DU64, 0, 16)
-	} else {
-		clear(s.inOld[:cap(s.inOld)])
-		s.inOld = s.inOld[:0]
-	}
-	if cap(s.oldNext) > maxPooledBalance2DCap {
-		s.oldNext = make([]balanceRect2DU64, 0, 16)
-	} else {
-		clear(s.oldNext[:cap(s.oldNext)])
-		s.oldNext = s.oldNext[:0]
-	}
-	if cap(s.inNew) > maxPooledBalance2DCap {
-		s.inNew = make([]balanceRect2DU64, 0, 16)
-	} else {
-		clear(s.inNew[:cap(s.inNew)])
-		s.inNew = s.inNew[:0]
-	}
-	if cap(s.newNext) > maxPooledBalance2DCap {
-		s.newNext = make([]balanceRect2DU64, 0, 16)
-	} else {
-		clear(s.newNext[:cap(s.newNext)])
-		s.newNext = s.newNext[:0]
-	}
+	resetScratchSlice(&s.overlaps, &s.usedOverlaps)
+	resetScratchSlice(&s.inOld, &s.usedInOld)
+	resetScratchSlice(&s.oldNext, &s.usedOldNext)
+	resetScratchSlice(&s.inNew, &s.usedInNew)
+	resetScratchSlice(&s.newNext, &s.usedNewNext)
 	balance2DScratchPool.Put(s)
 }
 
@@ -675,6 +675,9 @@ func overlapsAndNonOverlaps2DU64(
 		computeNew = true
 	}
 
+	if len(s.overlaps) > s.usedOverlaps {
+		s.usedOverlaps = len(s.overlaps)
+	}
 	s.overlaps = s.overlaps[:0]
 
 	pairHi, pairCount := bits.Mul64(uint64(len(first)), uint64(len(second)))
@@ -736,21 +739,39 @@ func overlapsAndNonOverlaps2DU64(
 		}
 	}
 
+	if len(s.overlaps) > s.usedOverlaps {
+		s.usedOverlaps = len(s.overlaps)
+	}
 	if len(s.overlaps) == 0 {
 		return false
 	}
 
 	if computeOld {
+		if len(s.inOld) > s.usedInOld {
+			s.usedInOld = len(s.inOld)
+		}
 		s.inOld = append(s.inOld[:0], first...)
+		if len(s.inOld) > s.usedInOld {
+			s.usedInOld = len(s.inOld)
+		}
 	}
 	if computeNew {
+		if len(s.inNew) > s.usedInNew {
+			s.usedInNew = len(s.inNew)
+		}
 		s.inNew = append(s.inNew[:0], second...)
+		if len(s.inNew) > s.usedInNew {
+			s.usedInNew = len(s.inNew)
+		}
 	}
 
 	for k := range s.overlaps {
 		ov := &s.overlaps[k]
 
 		if computeOld {
+			if len(s.oldNext) > s.usedOldNext {
+				s.usedOldNext = len(s.oldNext)
+			}
 			s.oldNext = s.oldNext[:0]
 			oldHi, oldGas := bits.Mul64(uint64(len(s.inOld)), 20)
 			if !meterGas || (oldHi == 0 && canBatchGas(gm, oldGas)) {
@@ -766,10 +787,17 @@ func overlapsAndNonOverlaps2DU64(
 					s.oldNext = removeRect2DU64Into(ov, &s.inOld[m], s.oldNext)
 				}
 			}
+			if len(s.oldNext) > s.usedOldNext {
+				s.usedOldNext = len(s.oldNext)
+			}
 			s.inOld, s.oldNext = s.oldNext, s.inOld
+			s.usedInOld, s.usedOldNext = s.usedOldNext, s.usedInOld
 		}
 
 		if computeNew {
+			if len(s.newNext) > s.usedNewNext {
+				s.usedNewNext = len(s.newNext)
+			}
 			s.newNext = s.newNext[:0]
 			newHi, newGas := bits.Mul64(uint64(len(s.inNew)), 20)
 			if !meterGas || (newHi == 0 && canBatchGas(gm, newGas)) {
@@ -785,7 +813,11 @@ func overlapsAndNonOverlaps2DU64(
 					s.newNext = removeRect2DU64Into(ov, &s.inNew[m], s.newNext)
 				}
 			}
+			if len(s.newNext) > s.usedNewNext {
+				s.usedNewNext = len(s.newNext)
+			}
 			s.inNew, s.newNext = s.newNext, s.inNew
+			s.usedInNew, s.usedNewNext = s.usedNewNext, s.usedInNew
 		}
 	}
 
@@ -858,32 +890,68 @@ func getBalancesForIdsU64(ctx sdk.Context, idRanges []*UintRange, times []*UintR
 	}
 	second = appendBalanceRectsU64(second, idRanges, times, sdkmath.Uint{})
 
-	scratch := getBalance2DScratch()
-	var overlaps, inNewButNotOld []balanceRect2DU64
-	if overlapsAndNonOverlaps2DU64(ctx, first, second, scratch, false, true) {
-		overlaps = scratch.overlaps
-		inNewButNotOld = scratch.inNew
+	var (
+		scratch        *balance2DScratch
+		overlaps       []balanceRect2DU64
+		inNewButNotOld []balanceRect2DU64
+		ov1x1          [1]balanceRect2DU64
+		inNew1x1       [4]balanceRect2DU64
+	)
+	if len(first) == 1 && len(second) == 1 {
+		// Fast 1x1 path: avoids sync.Pool Get/Put and scratch slice clearing while
+		// preserving exact UniversalRemoveOverlaps gas metering (20 on miss; 20+20+20 on hit).
+		meterGas := !ctx.IsZero()
+		var gm storetypes.GasMeter
+		if meterGas {
+			gm = ctx.GasMeter()
+			gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+		}
+		if ov, ok := overlapRect2DU64(&second[0], &first[0]); ok {
+			if meterGas {
+				gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+				gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+			}
+			ov1x1[0] = ov
+			overlaps = ov1x1[:1]
+			inNewButNotOld = removeRect2DU64Into(&ov, &second[0], inNew1x1[:0])
+		} else {
+			inNewButNotOld = second
+		}
 	} else {
-		inNewButNotOld = second
+		scratch = getBalance2DScratch()
+		if overlapsAndNonOverlaps2DU64(ctx, first, second, scratch, false, true) {
+			overlaps = scratch.overlaps
+			inNewButNotOld = scratch.inNew
+		} else {
+			inNewButNotOld = second
+		}
 	}
 
 	totalOut := len(overlaps) + len(inNewButNotOld)
 	if totalOut == 0 {
-		putBalance2DScratch(scratch)
+		if scratch != nil {
+			putBalance2DScratch(scratch)
+		}
 		return []*Balance{}, nil
 	}
 	if totalOut == 1 {
 		if len(overlaps) == 1 {
 			if overlaps[0].amount.IsNil() {
-				putBalance2DScratch(scratch)
+				if scratch != nil {
+					putBalance2DScratch(scratch)
+				}
 				return nil, errorsmod.Wrap(ErrAmountNilInArbitraryValue, "")
 			}
 			out := materializeSingleBalanceRect(&overlaps[0], overlaps[0].amount)
-			putBalance2DScratch(scratch)
+			if scratch != nil {
+				putBalance2DScratch(scratch)
+			}
 			return out, nil
 		}
 		out := materializeSingleBalanceRect(&inNewButNotOld[0], zeroBalanceUint)
-		putBalance2DScratch(scratch)
+		if scratch != nil {
+			putBalance2DScratch(scratch)
+		}
 		return out, nil
 	}
 
@@ -892,7 +960,9 @@ func getBalancesForIdsU64(ctx sdk.Context, idRanges []*UintRange, times []*UintR
 	splitRanges := 0
 	for i := range overlaps {
 		if overlaps[i].amount.IsNil() {
-			putBalance2DScratch(scratch)
+			if scratch != nil {
+				putBalance2DScratch(scratch)
+			}
 			return nil, errorsmod.Wrap(ErrAmountNilInArbitraryValue, "")
 		}
 		if overlaps[i].origTokenId == nil {
@@ -970,7 +1040,9 @@ func getBalancesForIdsU64(ctx sdk.Context, idRanges []*UintRange, times []*UintR
 		fetchedBalances[outIdx] = &balSlab[outIdx]
 		outIdx++
 	}
-	putBalance2DScratch(scratch)
+	if scratch != nil {
+		putBalance2DScratch(scratch)
+	}
 	return fetchedBalances, nil
 }
 
@@ -1218,13 +1290,19 @@ func deleteBalancesU64(ctx sdk.Context, rangesToDelete []*UintRange, timesToDele
 
 	var currArr [16]balanceRect2DU64
 	currBuf := currArr[:0]
-	scratch := getBalance2DScratch()
+	var scratch *balance2DScratch
 	var outArr [16]balanceRect2DU64
 	var outRects []balanceRect2DU64
 	if len(balances) <= len(outArr) {
 		outRects = outArr[:0]
 	} else {
 		outRects = make([]balanceRect2DU64, 0, len(balances))
+	}
+
+	meterGas := !ctx.IsZero()
+	var gm storetypes.GasMeter
+	if meterGas {
+		gm = ctx.GasMeter()
 	}
 
 	for _, balanceObj := range balances {
@@ -1247,13 +1325,34 @@ func deleteBalancesU64(ctx sdk.Context, rangesToDelete []*UintRange, timesToDele
 			toDeleteReady = true
 		}
 
+		if len(currBuf) == 1 && len(toDelete) == 1 {
+			if meterGas {
+				gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+			}
+			if ov, ok := overlapRect2DU64(&toDelete[0], &currBuf[0]); ok {
+				if meterGas {
+					gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+					gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+				}
+				outRects = removeRect2DU64Into(&ov, &currBuf[0], outRects)
+			} else {
+				outRects = append(outRects, currBuf[0])
+			}
+			continue
+		}
+
+		if scratch == nil {
+			scratch = getBalance2DScratch()
+		}
 		if overlapsAndNonOverlaps2DU64(ctx, currBuf, toDelete, scratch, true, false) {
 			outRects = append(outRects, scratch.inOld...)
 		} else {
 			outRects = append(outRects, currBuf...)
 		}
 	}
-	putBalance2DScratch(scratch)
+	if scratch != nil {
+		putBalance2DScratch(scratch)
+	}
 
 	if len(outRects) == 0 {
 		return []*Balance{}, nil

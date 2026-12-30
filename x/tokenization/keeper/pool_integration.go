@@ -147,13 +147,23 @@ func (k *Keeper) sendNativeTokensToAddressWithPoolApprovals(ctx sdk.Context, fro
 	if err != nil {
 		return err
 	}
-	return k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, fromAddress, poolAddress, denom, amount)
+	_, _, err = k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, fromAddress, poolAddress, denom, amount)
+	return err
 }
 
-func (k *Keeper) sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, fromAddress string, poolAddress string, denom string, amount sdkmath.Uint) error {
+// AliasPoolTransferHint carries the already-resolved TokenCollection and exact
+// post-transfer pool UserBalanceStore from a GAMM swap's alias-routing leg so
+// CheckPoolLiquidityInvariant can verify the invariant without redundant KVStore reads.
+type AliasPoolTransferHint struct {
+	Denom       string
+	Collection  *tokenizationtypes.TokenCollection
+	PoolBalance *tokenizationtypes.UserBalanceStore // non-nil only when captured cleanly
+}
+
+func (k *Keeper) sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, fromAddress string, poolAddress string, denom string, amount sdkmath.Uint) (*tokenizationtypes.UserBalanceStore, bool, error) {
 	balancesToTransfer, err := GetBalancesToTransferWithAlias(collection, denom, amount)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 
 	// Important: We should only allow auto-scanned approvals here
@@ -170,10 +180,12 @@ func (k *Keeper) sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx sdk
 		},
 	}
 
-	_, err = k.executeTransferTokensForCollection(ctx, collection, msg, &transferExecutionOptions{
+	opts := &transferExecutionOptions{
 		ensureCleanSystemRecipient: true,
-	})
-	return err
+		captureAddress:             poolAddress,
+	}
+	_, err = k.executeTransferTokensForCollection(ctx, collection, msg, opts)
+	return opts.capturedBalance, opts.capturedClean, err
 }
 
 // SendNativeTokensFromAddressWithPoolApprovals sends native tokenization tokens from a pool address
@@ -191,13 +203,14 @@ func (k *Keeper) SendNativeTokensFromAddressWithPoolApprovals(ctx sdk.Context, f
 	if err != nil {
 		return err
 	}
-	return k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, fromAddress, recipientAddress, denom, amount)
+	_, _, err = k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, fromAddress, recipientAddress, denom, amount)
+	return err
 }
 
-func (k *Keeper) sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, fromAddress string, recipientAddress string, denom string, amount sdkmath.Uint) error {
+func (k *Keeper) sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, fromAddress string, recipientAddress string, denom string, amount sdkmath.Uint) (*tokenizationtypes.UserBalanceStore, bool, error) {
 	balancesToTransfer, err := GetBalancesToTransferWithAlias(collection, denom, amount)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 
 	poolAuth := &poolWithdrawalAuth{
@@ -226,14 +239,16 @@ func (k *Keeper) sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx s
 		},
 	}
 
-	_, err = k.executeTransferTokensForCollection(ctx, collection, msg, &transferExecutionOptions{
-		poolAuth: poolAuth,
-	})
+	opts := &transferExecutionOptions{
+		poolAuth:       poolAuth,
+		captureAddress: fromAddress,
+	}
+	_, err = k.executeTransferTokensForCollection(ctx, collection, msg, opts)
 	if err != nil {
-		return sdkerrors.Wrapf(err, "transfer failed for pool withdrawal on collection %s", collection.CollectionId.String())
+		return nil, false, sdkerrors.Wrapf(err, "transfer failed for pool withdrawal on collection %s", collection.CollectionId.String())
 	}
 
-	return nil
+	return opts.capturedBalance, opts.capturedClean, nil
 }
 
 // SendNativeTokensViaAliasDenom sends native tokens via alias denom routing
@@ -305,66 +320,100 @@ func (k *Keeper) SpendFromCommunityPoolViaAliasDenom(ctx sdk.Context, fromAddres
 // IMPORTANT: Should ONLY be called when to address is a pool address
 // bankKeeper is required for sending non-tokenization coins
 func (k *Keeper) SendCoinsToPoolWithAliasRouting(ctx sdk.Context, from sdk.AccAddress, to sdk.AccAddress, coins sdk.Coins) error {
+	_, err := k.SendCoinsToPoolWithAliasRoutingWithHints(ctx, from, to, coins)
+	return err
+}
+
+// SendCoinsToPoolWithAliasRoutingWithHints sends coins to a pool and returns any
+// resolved alias collection + clean post-transfer pool balance hints for callers
+// that immediately validate CheckPoolLiquidityInvariant.
+func (k *Keeper) SendCoinsToPoolWithAliasRoutingWithHints(ctx sdk.Context, from sdk.AccAddress, to sdk.AccAddress, coins sdk.Coins) ([]AliasPoolTransferHint, error) {
+	var hints []AliasPoolTransferHint
 	// if denom is a tokenization denom, wrap it
 	for _, coin := range coins {
 		if coin.Amount.IsNil() || coin.Amount.IsNegative() {
-			return sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "invalid coin amount for %s", coin.Denom)
+			return nil, sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "invalid coin amount for %s", coin.Denom)
 		}
 		if CheckStartsWithAliasDenom(coin.Denom) {
 			collection, _, ok := k.ResolveAliasCollection(ctx, coin.Denom)
 			if !ok {
-				return sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed to pool", coin.Denom)
+				return nil, sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed to pool", coin.Denom)
 			}
-			err := k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
+			poolBal, clean, err := k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
 			if err != nil {
-				return err
+				return nil, err
 			}
+			hint := AliasPoolTransferHint{
+				Denom:      coin.Denom,
+				Collection: collection,
+			}
+			if clean {
+				hint.PoolBalance = poolBal
+			}
+			hints = append(hints, hint)
 		} else {
 			// otherwise, send the coins normally
 			err := k.sendManagerKeeper.SendCoinWithAliasRouting(ctx, from, to, &coin)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
-	return nil
+	return hints, nil
 }
 
 // SendCoinsFromPoolWithAliasRouting sends coins from a pool, unwrapping tokenization denoms if needed.
 // IMPORTANT: Should ONLY be called when from address is a pool address
 // bankKeeper is required for sending non-tokenization coins
 func (k *Keeper) SendCoinsFromPoolWithAliasRouting(ctx sdk.Context, from sdk.AccAddress, to sdk.AccAddress, coins sdk.Coins) error {
+	_, err := k.SendCoinsFromPoolWithAliasRoutingWithHints(ctx, from, to, coins)
+	return err
+}
+
+// SendCoinsFromPoolWithAliasRoutingWithHints sends coins from a pool and returns
+// resolved alias collection + clean post-transfer pool balance hints.
+func (k *Keeper) SendCoinsFromPoolWithAliasRoutingWithHints(ctx sdk.Context, from sdk.AccAddress, to sdk.AccAddress, coins sdk.Coins) ([]AliasPoolTransferHint, error) {
 	if k.bankKeeper.BlockedAddr(to) {
-		return sdkerrors.Wrapf(tokenizationtypes.ErrInvalidAddress, "recipient %s is a blocked address", to.String())
+		return nil, sdkerrors.Wrapf(tokenizationtypes.ErrInvalidAddress, "recipient %s is a blocked address", to.String())
 	}
 
+	var hints []AliasPoolTransferHint
 	// if denom is a tokenization denom, unwrap it
 	for _, coin := range coins {
 		if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
-			return sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "invalid coin amount for %s", coin.Denom)
-		}
-		if err := k.bankKeeper.IsSendEnabledCoins(ctx, coin); err != nil {
-			return err
+			return nil, sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "invalid coin amount for %s", coin.Denom)
 		}
 		if CheckStartsWithAliasDenom(coin.Denom) {
+			if err := k.bankKeeper.IsSendEnabledCoins(ctx, coin); err != nil {
+				return nil, err
+			}
 			collection, _, ok := k.ResolveAliasCollection(ctx, coin.Denom)
 			if !ok {
-				return sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed from pool", coin.Denom)
+				return nil, sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed from pool", coin.Denom)
 			}
-			err := k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
+			poolBal, clean, err := k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
 			if err != nil {
-				return err
+				return nil, err
 			}
+			hint := AliasPoolTransferHint{
+				Denom:      coin.Denom,
+				Collection: collection,
+			}
+			if clean {
+				hint.PoolBalance = poolBal
+			}
+			hints = append(hints, hint)
 		} else {
-			// otherwise, send the coins normally
+			// SendCoinWithAliasRouting enforces BlockedAddr + IsSendEnabledCoins for non-alias denoms,
+			// avoiding a duplicate IsSendEnabledCoins KVStore lookup on bank-routed swap outputs.
 			err := k.sendManagerKeeper.SendCoinWithAliasRouting(ctx, from, to, &coin)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 
-	return nil
+	return hints, nil
 }
 
 func (k *Keeper) GetSpendableCoinAmountTokenizationLPOnly(ctx sdk.Context, address sdk.AccAddress, denom string) (sdkmath.Int, error) {

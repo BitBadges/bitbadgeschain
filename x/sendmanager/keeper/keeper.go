@@ -144,6 +144,16 @@ func (k Keeper) SendCoinWithAliasRouting(
 	toAddressAcc sdk.AccAddress,
 	coin *sdk.Coin,
 ) error {
+	return k.sendCoinWithAliasRouting(ctx, fromAddressAcc, toAddressAcc, coin, false)
+}
+
+func (k Keeper) sendCoinWithAliasRouting(
+	ctx sdk.Context,
+	fromAddressAcc sdk.AccAddress,
+	toAddressAcc sdk.AccAddress,
+	coin *sdk.Coin,
+	checkedRecipientAndSendEnabled bool,
+) error {
 	if coin == nil {
 		return sdkerrors.Wrap(types.ErrInvalidRequest, "coin cannot be nil")
 	}
@@ -160,11 +170,13 @@ func (k Keeper) SendCoinWithAliasRouting(
 		return sdkerrors.Wrapf(types.ErrInvalidRequest, "coin amount must be positive: %s", coin.Denom)
 	}
 
-	if k.bankKeeper.BlockedAddr(toAddressAcc) {
-		return sdkerrors.Wrap(types.ErrInvalidRequest, "recipient is a blocked module account")
-	}
-	if err := k.bankKeeper.IsSendEnabledCoins(ctx, *coin); err != nil {
-		return err
+	if !checkedRecipientAndSendEnabled {
+		if k.bankKeeper.BlockedAddr(toAddressAcc) {
+			return sdkerrors.Wrap(types.ErrInvalidRequest, "recipient is a blocked module account")
+		}
+		if err := k.bankKeeper.IsSendEnabledCoins(ctx, *coin); err != nil {
+			return err
+		}
 	}
 
 	router, found := k.getRouterForDenom(ctx, coin.Denom)
@@ -196,7 +208,7 @@ func (k Keeper) SendCoinsWithAliasRouting(
 		return err
 	}
 	for _, coin := range coins {
-		if err := k.SendCoinWithAliasRouting(ctx, fromAddressAcc, toAddressAcc, &coin); err != nil {
+		if err := k.sendCoinWithAliasRouting(ctx, fromAddressAcc, toAddressAcc, &coin, true); err != nil {
 			return err
 		}
 	}
