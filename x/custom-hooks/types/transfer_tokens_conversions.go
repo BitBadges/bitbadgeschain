@@ -237,7 +237,10 @@ func (n *jsonKeyNormalizer) normalizeValue(depth int) error {
 	case 'n':
 		return n.copyLiteral("null")
 	default:
-		return n.copyNumber()
+		// Zero fields in types.Transfer use JSON numbers (all Uint fields are JSON
+		// strings); delegate numeric values to the legacy path so float64 overflow
+		// errors (e.g. 1e309 in unknown fields) match []interface{} unmarshaling.
+		return errFallbackToLegacy
 	}
 }
 
@@ -424,27 +427,6 @@ func (n *jsonKeyNormalizer) copyString() error {
 	}
 	n.out = append(n.out, n.src[start:end+1]...)
 	n.pos = end + 1
-	return nil
-}
-
-func (n *jsonKeyNormalizer) copyNumber() error {
-	start := n.pos
-	if n.pos < len(n.src) && n.src[n.pos] == '-' {
-		n.pos++
-	}
-	digitStart := n.pos
-	for n.pos < len(n.src) {
-		c := n.src[n.pos]
-		if (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-' {
-			n.pos++
-			continue
-		}
-		break
-	}
-	if n.pos == digitStart {
-		return errFallbackToLegacy
-	}
-	n.out = append(n.out, n.src[start:n.pos]...)
 	return nil
 }
 

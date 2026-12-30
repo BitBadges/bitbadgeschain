@@ -66,6 +66,10 @@ func TestUnmarshalTransfersFromJSON_DifferentialParity(t *testing.T) {
 			[]byte(`[{"from":"Mint","unknown_field":01}]`),
 		},
 		{
+			"overflow_float_in_skipped_field",
+			[]byte(`[{"from":"Mint","unknown":1e309}]`),
+		},
+		{
 			"malformed_key_leading_underscore",
 			[]byte(`[{"_from":"Mint"}]`),
 		},
