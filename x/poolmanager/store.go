@@ -182,7 +182,12 @@ func (k Keeper) GetAllTakerFeeShareAccumulators(ctx sdk.Context) ([]types.TakerF
 			denoms = append(denoms, tierDenom)
 		}
 
-		takerFeeAgreementDenomToCoins[tierDenom] = currentCoins.Add(sdk.NewCoin(takerFeeDenom, accruedValueInt))
+		coin := sdk.NewCoin(takerFeeDenom, accruedValueInt)
+		if coin.Amount.IsPositive() && (len(currentCoins) == 0 || currentCoins[len(currentCoins)-1].Denom < takerFeeDenom) {
+			takerFeeAgreementDenomToCoins[tierDenom] = append(currentCoins, coin)
+		} else {
+			takerFeeAgreementDenomToCoins[tierDenom] = currentCoins.Add(coin)
+		}
 	}
 
 	takerFeeSkimAccumulators := []types.TakerFeeSkimAccumulator{}

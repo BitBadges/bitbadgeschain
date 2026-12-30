@@ -213,28 +213,16 @@ func (k Keeper) CheckRateLimit(ctx sdk.Context, channelID string, denom string, 
 				now, windowDuration := windowClock(ctx, limit.TimeframeType, limit.TimeframeDuration)
 				window, found := k.GetUniqueSendersWindow(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
 
-				var currentSenders []string
+				var currentSenderCount int
+				var senderExists bool
 				if found && !isWindowExpired(now, window.WindowStart, windowDuration) {
-					senders, _ := k.GetUniqueSenders(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-					currentSenders = senders.Senders
+					currentSenderCount, senderExists = k.getUniqueSendersCountAndContains(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, senderAddr)
 				}
 
-				// Check if sender is already in the list
-				senderExists := false
-				for _, addr := range currentSenders {
-					if addr == senderAddr {
-						senderExists = true
-						break
-					}
-				}
-
-				// If sender doesn't exist, check if adding them would exceed limit
-				if !senderExists {
-					if int64(len(currentSenders)) >= limit.MaxUniqueSenders {
-						return types.NewCustomErrorAcknowledgement(
-							fmt.Sprintf("rate limit exceeded: unique sender limit exceeded: channel=%s, denom=%s, sender=%s, current_unique_senders=%d, max_unique_senders=%d", flowChannel, denom, senderAddr, len(currentSenders), limit.MaxUniqueSenders),
-						)
-					}
+				if !senderExists && int64(currentSenderCount) >= limit.MaxUniqueSenders {
+					return types.NewCustomErrorAcknowledgement(
+						fmt.Sprintf("rate limit exceeded: unique sender limit exceeded: channel=%s, denom=%s, sender=%s, current_unique_senders=%d, max_unique_senders=%d", flowChannel, denom, senderAddr, currentSenderCount, limit.MaxUniqueSenders),
+					)
 				}
 			}
 		}

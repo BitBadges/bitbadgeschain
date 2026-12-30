@@ -143,6 +143,7 @@ func MaximalExactRatioJoin(p types.CFMMPoolI, ctx sdk.Context, tokensIn sdk.Coin
 	remCoins = sdk.Coins{}
 	// if we have multiple share values, calculate remainingCoins
 	if !minShareRatio.Equal(maxShareRatio) {
+		remCoins = make(sdk.Coins, 0, len(tokensIn))
 		// we have to calculate remCoins
 		for i, coin := range tokensIn {
 			// if coinShareRatios[i] == minShareRatio, no remainder
@@ -166,7 +167,11 @@ func MaximalExactRatioJoin(p types.CFMMPoolI, ctx sdk.Context, tokensIn sdk.Coin
 			newAmt := coin.Amount.Sub(usedAmount)
 			// if newAmt is non-zero, add to RemCoins. (It could be zero due to rounding)
 			if !newAmt.IsZero() {
-				remCoins = remCoins.Add(sdk.Coin{Denom: coin.Denom, Amount: newAmt})
+				if newAmt.IsPositive() && (len(remCoins) == 0 || remCoins[len(remCoins)-1].Denom < coin.Denom) {
+					remCoins = append(remCoins, sdk.Coin{Denom: coin.Denom, Amount: newAmt})
+				} else {
+					remCoins = remCoins.Add(sdk.Coin{Denom: coin.Denom, Amount: newAmt})
+				}
 			}
 		}
 	}

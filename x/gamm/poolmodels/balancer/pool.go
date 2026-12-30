@@ -851,14 +851,18 @@ func (p *Pool) CalcJoinPoolNoSwapShares(ctx sdk.Context, tokensIn sdk.Coins, spr
 // or error if fails to calculate join for any of the tokensIn.
 func (p *Pool) calcJoinSingleAssetTokensIn(ctx sdk.Context, tokensIn sdk.Coins, totalShares osmomath.Int, poolAssetsByDenom map[string]PoolAsset, spreadFactor osmomath.Dec) (osmomath.Int, sdk.Coins, error) {
 	totalNewShares := osmomath.ZeroInt()
-	totalNewLiquidity := sdk.NewCoins()
+	totalNewLiquidity := make(sdk.Coins, 0, len(tokensIn))
 	for _, coin := range tokensIn {
 		newShares, err := p.calcSingleAssetJoin(ctx, coin, spreadFactor, poolAssetsByDenom[coin.Denom], totalShares.Add(totalNewShares))
 		if err != nil {
 			return osmomath.ZeroInt(), sdk.Coins{}, err
 		}
 
-		totalNewLiquidity = totalNewLiquidity.Add(coin)
+		if coin.Amount.IsPositive() && (len(totalNewLiquidity) == 0 || totalNewLiquidity[len(totalNewLiquidity)-1].Denom < coin.Denom) {
+			totalNewLiquidity = append(totalNewLiquidity, coin)
+		} else {
+			totalNewLiquidity = totalNewLiquidity.Add(coin)
+		}
 		totalNewShares = totalNewShares.Add(newShares)
 	}
 	return totalNewShares, totalNewLiquidity, nil

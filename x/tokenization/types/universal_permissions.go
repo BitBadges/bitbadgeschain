@@ -111,6 +111,57 @@ func UniversalRemoveOverlapFromValues(ctx sdk.Context, overlap *UniversalPermiss
 	return newValuesToCheck, removed
 }
 
+// removeUintRangeInline computes the exact same (afterRemoval, removed) as
+// RemoveUintRangeFromUintRange without allocating intermediate []*UintRange slices.
+// After-removal contains remLen in {0, 1, 2} elements (rem0, rem1).
+// removed is nil iff RemoveUintRangeFromUintRange returns an empty removed slice.
+func removeUintRangeInline(idxsToRemove, rangeObject *UintRange) (rem0, rem1 *UintRange, remLen int, removed *UintRange) {
+	if idxsToRemove.End.LT(rangeObject.Start) || idxsToRemove.Start.GT(rangeObject.End) {
+		return rangeObject, nil, 1, nil
+	}
+	if idxsToRemove.Start.LTE(rangeObject.Start) && idxsToRemove.End.GTE(rangeObject.End) {
+		return nil, nil, 0, rangeObject
+	}
+	startGT := idxsToRemove.Start.GT(rangeObject.Start)
+	endLT := idxsToRemove.End.LT(rangeObject.End)
+	if startGT && endLT {
+		return &UintRange{
+				Start: rangeObject.Start,
+				End:   idxsToRemove.Start.SubUint64(1),
+			}, &UintRange{
+				Start: idxsToRemove.End.AddUint64(1),
+				End:   rangeObject.End,
+			}, 2, idxsToRemove
+	}
+	if startGT {
+		minEnd := idxsToRemove.End
+		if idxsToRemove.End.GT(rangeObject.End) {
+			minEnd = rangeObject.End
+		}
+		return &UintRange{
+				Start: rangeObject.Start,
+				End:   idxsToRemove.Start.SubUint64(1),
+			}, nil, 1, &UintRange{
+				Start: idxsToRemove.Start,
+				End:   minEnd,
+			}
+	}
+	if endLT {
+		maxStart := idxsToRemove.Start
+		if idxsToRemove.Start.LT(rangeObject.Start) {
+			maxStart = rangeObject.Start
+		}
+		return &UintRange{
+				Start: idxsToRemove.End.AddUint64(1),
+				End:   rangeObject.End,
+			}, nil, 1, &UintRange{
+				Start: maxStart,
+				End:   idxsToRemove.End,
+			}
+	}
+	return nil, nil, 0, nil
+}
+
 func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetails, base *UniversalPermissionDetails) ([]*UniversalPermissionDetails, []*UniversalPermissionDetails) {
 	if !ctx.IsZero() {
 		// Pure in-memory bigint/range arithmetic, no state access. Anchored just
@@ -122,72 +173,71 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 
 	toRemove = AddDefaultsIfNil(toRemove)
 	base = AddDefaultsIfNil(base)
-	remaining := []*UniversalPermissionDetails{}
 
-	timelineTimesAfterRemoval, removedTimelineTimes := RemoveUintRangeFromUintRange(toRemove.TimelineTime, base.TimelineTime)
-	if len(removedTimelineTimes) == 0 {
-		remaining = append(remaining, base)
-		return remaining, []*UniversalPermissionDetails{}
+	tlRem0, tlRem1, tlRemLen, removedTimelineTime := removeUintRangeInline(toRemove.TimelineTime, base.TimelineTime)
+	if removedTimelineTime == nil {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
 	}
 
-	tokensAfterRemoval, removedTokens := RemoveUintRangeFromUintRange(toRemove.TokenId, base.TokenId)
-	if len(removedTokens) == 0 {
-		remaining = append(remaining, base)
-		return remaining, []*UniversalPermissionDetails{}
+	tokRem0, tokRem1, tokRemLen, removedToken := removeUintRangeInline(toRemove.TokenId, base.TokenId)
+	if removedToken == nil {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
 	}
 
-	transferTimesAfterRemoval, removedTransferTimes := RemoveUintRangeFromUintRange(toRemove.TransferTime, base.TransferTime)
-	if len(removedTransferTimes) == 0 {
-		remaining = append(remaining, base)
-		return remaining, []*UniversalPermissionDetails{}
+	trRem0, trRem1, trRemLen, removedTransferTime := removeUintRangeInline(toRemove.TransferTime, base.TransferTime)
+	if removedTransferTime == nil {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
 	}
 
-	ownershipTimesAfterRemoval, removedOwnershipTimes := RemoveUintRangeFromUintRange(toRemove.OwnershipTime, base.OwnershipTime)
-	if len(removedOwnershipTimes) == 0 {
-		remaining = append(remaining, base)
-		return remaining, []*UniversalPermissionDetails{}
+	owRem0, owRem1, owRemLen, removedOwnershipTime := removeUintRangeInline(toRemove.OwnershipTime, base.OwnershipTime)
+	if removedOwnershipTime == nil {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
 	}
 
 	toListAfterRemoval, removedToList := RemoveAddressListFromAddressList(toRemove.ToList, base.ToList)
-	fromListAfterRemoval, removedFromList := RemoveAddressListFromAddressList(toRemove.FromList, base.FromList)
-	initiatedByListAfterRemoval, removedInitiatedByList := RemoveAddressListFromAddressList(toRemove.InitiatedByList, base.InitiatedByList)
-
-	approvalIdListAfterRemoval, removedApprovalIdList := RemoveAddressListFromAddressList(toRemove.ApprovalIdList, base.ApprovalIdList)
-
-	toListRemoved := !IsAddressListEmpty(removedToList)
-	fromListRemoved := !IsAddressListEmpty(removedFromList)
-	initiatedByListRemoved := !IsAddressListEmpty(removedInitiatedByList)
-	approvalIdListRemoved := !IsAddressListEmpty(removedApprovalIdList)
-
-	//Approach: Iterate through each field one by one. Attempt to remove the overlap. We'll call each field by an ID number corresponding to its order
-	//					Order doesn't matter as long as all fields are toRemove
-	//          For each field N, we have the following the cases:
-	//            1. For anything remaining after removal for field N is attempted (i.e. the stuff that does not overlap), we need to add
-	//               it to the returned array with (0 to N-1) fields filled with removed values and (N+1 to end) fields filled with the original values
-	//
-	// 						   We only use the removed values of fields 0 to N - 1 because we already toRemove the other fields (via this step in previous iterations)
-	//               and we don't want to double count.
-	//							 Ex: [0: {1 to 10}, 1: {1 to 10}, 2: {1 to 10}] and we are removing [0: {1 to 5}, 1: {1 to 5}, 2: {1 to 5}]
-	//							  	 Let's say we are on field 1. We would add [0: {1 to 5}, 1: {6 to 10}, 2: {1 to 10}] to the returned array
-	//						2. If we have removed anything at all, we need to continue to test field N + 1 (i.e. the next field) for overlap
-	//							 This is because we have not yet toRemove the cases for values which overlap with field N and field N + 1
-	//					  3. If we have not removed anything, we add the original value as outlined in 1) but we do not need to continue to test field N + 1
-	//							 because there are no cases untoRemove now where values overlap with field N and field N + 1 because nothing overlaps with N.
-	//							 If we do end up with this case, it means we end up with the original values because to overlap, it needs to overlap with all fields
-	//
-	//							 We optimize step 3) by checking right away if something does not overlap with some field. If it does not overlap with some field,
-	//							 we can just add the original values and be done with it. If it does overlap with all fields, we need to execute the algorithm
-
-	// If some field does not overlap, we simply end up with the original values because it is only considered an overlap if all fields overlap.
-	// The function would work fine without this but it makes it more efficient and less complicated because it will not get broken down further
-	if len(removedTimelineTimes) == 0 || len(removedTokens) == 0 || len(removedTransferTimes) == 0 || len(removedOwnershipTimes) == 0 || !toListRemoved || !fromListRemoved || !initiatedByListRemoved || !approvalIdListRemoved {
-		remaining = append(remaining, base)
-		return remaining, []*UniversalPermissionDetails{}
+	if IsAddressListEmpty(removedToList) {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
 	}
 
-	for _, timelineTimeAfterRemoval := range timelineTimesAfterRemoval {
+	fromListAfterRemoval, removedFromList := RemoveAddressListFromAddressList(toRemove.FromList, base.FromList)
+	if IsAddressListEmpty(removedFromList) {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
+	}
+
+	initiatedByListAfterRemoval, removedInitiatedByList := RemoveAddressListFromAddressList(toRemove.InitiatedByList, base.InitiatedByList)
+	if IsAddressListEmpty(removedInitiatedByList) {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
+	}
+
+	approvalIdListAfterRemoval, removedApprovalIdList := RemoveAddressListFromAddressList(toRemove.ApprovalIdList, base.ApprovalIdList)
+	if IsAddressListEmpty(removedApprovalIdList) {
+		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
+	}
+
+	hasToRem := !IsAddressListEmpty(toListAfterRemoval)
+	hasFromRem := !IsAddressListEmpty(fromListAfterRemoval)
+	hasInitRem := !IsAddressListEmpty(initiatedByListAfterRemoval)
+	hasAppRem := !IsAddressListEmpty(approvalIdListAfterRemoval)
+
+	remCap := tlRemLen + tokRemLen + trRemLen + owRemLen
+	if hasToRem {
+		remCap++
+	}
+	if hasFromRem {
+		remCap++
+	}
+	if hasInitRem {
+		remCap++
+	}
+	if hasAppRem {
+		remCap++
+	}
+
+	remaining := make([]*UniversalPermissionDetails, 0, remCap)
+
+	if tlRemLen >= 1 {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    timelineTimeAfterRemoval,
+			TimelineTime:    tlRem0,
 			TokenId:         base.TokenId,
 			TransferTime:    base.TransferTime,
 			OwnershipTime:   base.OwnershipTime,
@@ -197,12 +247,25 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
 		})
+		if tlRemLen == 2 {
+			remaining = append(remaining, &UniversalPermissionDetails{
+				TimelineTime:    tlRem1,
+				TokenId:         base.TokenId,
+				TransferTime:    base.TransferTime,
+				OwnershipTime:   base.OwnershipTime,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
 	}
 
-	for _, tokenAfterRemoval := range tokensAfterRemoval {
+	if tokRemLen >= 1 {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    removedTimelineTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			TokenId:         tokenAfterRemoval,
+			TimelineTime:    removedTimelineTime,
+			TokenId:         tokRem0,
 			TransferTime:    base.TransferTime,
 			OwnershipTime:   base.OwnershipTime,
 			ToList:          base.ToList,
@@ -211,13 +274,26 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
 		})
+		if tokRemLen == 2 {
+			remaining = append(remaining, &UniversalPermissionDetails{
+				TimelineTime:    removedTimelineTime,
+				TokenId:         tokRem1,
+				TransferTime:    base.TransferTime,
+				OwnershipTime:   base.OwnershipTime,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
 	}
 
-	for _, transferTimeAfterRemoval := range transferTimesAfterRemoval {
+	if trRemLen >= 1 {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    removedTimelineTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			TokenId:         removedTokens[0],        // We know there is only one because there can only be one interesection between two ranges
-			TransferTime:    transferTimeAfterRemoval,
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    trRem0,
 			OwnershipTime:   base.OwnershipTime,
 			ToList:          base.ToList,
 			FromList:        base.FromList,
@@ -225,28 +301,54 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
 		})
+		if trRemLen == 2 {
+			remaining = append(remaining, &UniversalPermissionDetails{
+				TimelineTime:    removedTimelineTime,
+				TokenId:         removedToken,
+				TransferTime:    trRem1,
+				OwnershipTime:   base.OwnershipTime,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
 	}
 
-	for _, ownershipTimeAfterRemoval := range ownershipTimesAfterRemoval {
+	if owRemLen >= 1 {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    removedTimelineTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			TokenId:         removedTokens[0],        // We know there is only one because there can only be one interesection between two ranges
-			TransferTime:    removedTransferTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			OwnershipTime:   ownershipTimeAfterRemoval,
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   owRem0,
 			ToList:          base.ToList,
 			FromList:        base.FromList,
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
 		})
+		if owRemLen == 2 {
+			remaining = append(remaining, &UniversalPermissionDetails{
+				TimelineTime:    removedTimelineTime,
+				TokenId:         removedToken,
+				TransferTime:    removedTransferTime,
+				OwnershipTime:   owRem1,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
 	}
 
-	if !IsAddressListEmpty(toListAfterRemoval) {
+	if hasToRem {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    removedTimelineTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			TokenId:         removedTokens[0],        // We know there is only one because there can only be one interesection between two ranges
-			TransferTime:    removedTransferTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			OwnershipTime:   removedOwnershipTimes[0],
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
 			ToList:          toListAfterRemoval,
 			FromList:        base.FromList,
 			InitiatedByList: base.InitiatedByList,
@@ -255,12 +357,12 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 		})
 	}
 
-	if !IsAddressListEmpty(fromListAfterRemoval) {
+	if hasFromRem {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    removedTimelineTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			TokenId:         removedTokens[0],        // We know there is only one because there can only be one interesection between two ranges
-			TransferTime:    removedTransferTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			OwnershipTime:   removedOwnershipTimes[0],
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
 			ToList:          removedToList,
 			FromList:        fromListAfterRemoval,
 			InitiatedByList: base.InitiatedByList,
@@ -269,12 +371,12 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 		})
 	}
 
-	if !IsAddressListEmpty(initiatedByListAfterRemoval) {
+	if hasInitRem {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    removedTimelineTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			TokenId:         removedTokens[0],        // We know there is only one because there can only be one interesection between two ranges
-			TransferTime:    removedTransferTimes[0], // We know there is only one because there can only be one interesection between two ranges
-			OwnershipTime:   removedOwnershipTimes[0],
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
 			ToList:          removedToList,
 			FromList:        removedFromList,
 			InitiatedByList: initiatedByListAfterRemoval,
@@ -283,41 +385,32 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 		})
 	}
 
-	if !IsAddressListEmpty(approvalIdListAfterRemoval) {
+	if hasAppRem {
 		remaining = append(remaining, &UniversalPermissionDetails{
-			TimelineTime:    removedTimelineTimes[0],
-			TokenId:         removedTokens[0],
-			TransferTime:    removedTransferTimes[0],
-			OwnershipTime:   removedOwnershipTimes[0],
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
 			ToList:          removedToList,
 			FromList:        removedFromList,
 			InitiatedByList: removedInitiatedByList,
 			ApprovalIdList:  approvalIdListAfterRemoval,
-
-			ArbitraryValue: base.ArbitraryValue,
+			ArbitraryValue:  base.ArbitraryValue,
 		})
 	}
 
-	removedDetails := []*UniversalPermissionDetails{}
-	for _, removedTimelineTime := range removedTimelineTimes {
-		for _, removedToken := range removedTokens {
-			for _, removedTransferTime := range removedTransferTimes {
-				for _, removedOwnershipTime := range removedOwnershipTimes {
-					removedDetails = append(removedDetails, &UniversalPermissionDetails{
-						TimelineTime:    removedTimelineTime,
-						TokenId:         removedToken,
-						TransferTime:    removedTransferTime,
-						OwnershipTime:   removedOwnershipTime,
-						ToList:          removedToList,
-						FromList:        removedFromList,
-						InitiatedByList: removedInitiatedByList,
-						ApprovalIdList:  removedApprovalIdList,
-
-						ArbitraryValue: base.ArbitraryValue,
-					})
-				}
-			}
-		}
+	removedDetails := []*UniversalPermissionDetails{
+		{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
+			ToList:          removedToList,
+			FromList:        removedFromList,
+			InitiatedByList: removedInitiatedByList,
+			ApprovalIdList:  removedApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		},
 	}
 
 	return remaining, removedDetails

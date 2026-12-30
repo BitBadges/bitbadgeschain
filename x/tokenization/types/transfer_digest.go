@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -156,6 +157,10 @@ func CanonicalizeBalancesForDigestWithCtx(ctx sdk.Context, balances []*Balance) 
 		return nil, sdkerrors.Wrap(err, "failed to canonicalize balances for transfer digest")
 	}
 
+	return canonicalizeReducedBalancesForDigest(ctx, reduced)
+}
+
+func canonicalizeReducedBalancesForDigest(ctx sdk.Context, reduced []*Balance) ([]*Balance, error) {
 	entriesByAmount := make(map[string][]*Balance)
 	distinctAmounts := make([]sdkmath.Uint, 0)
 	for _, b := range reduced {
@@ -197,30 +202,20 @@ func CanonicalizeBalancesForDigestWithCtx(ctx sdk.Context, balances []*Balance) 
 	for _, amount := range distinctAmounts {
 		entries := entriesByAmount[amount.String()]
 
-		// Collect all OwnershipTimes boundary points using arbitrary-precision big.Int so
-		// r.End + 1 (including math.MaxUint64 + 1) never overflows.
-		rawBounds := make([]*big.Int, 0, len(entries)*2)
+		allUint64 := true
+		totalRanges := 0
 		for _, e := range entries {
 			if err := addSlabRangeWork(uint64(len(e.OwnershipTimes))); err != nil {
 				return nil, err
 			}
-			for _, r := range e.OwnershipTimes {
-				rawBounds = append(rawBounds,
-					new(big.Int).Set(r.Start.BigInt()),
-					new(big.Int).Add(r.End.BigInt(), bigOne),
-				)
-			}
-		}
-
-		consumeTransferDigestGas(ctx, rangeSortGas(len(rawBounds)), "transfer digest boundary sort")
-		sort.Slice(rawBounds, func(i, j int) bool {
-			return rawBounds[i].Cmp(rawBounds[j]) < 0
-		})
-
-		uniqueBounds := rawBounds[:0]
-		for _, b := range rawBounds {
-			if len(uniqueBounds) == 0 || uniqueBounds[len(uniqueBounds)-1].Cmp(b) != 0 {
-				uniqueBounds = append(uniqueBounds, b)
+			totalRanges += len(e.OwnershipTimes)
+			if allUint64 {
+				for _, r := range e.OwnershipTimes {
+					if !r.End.BigIntMut().IsUint64() {
+						allUint64 = false
+						break
+					}
+				}
 			}
 		}
 
@@ -228,33 +223,135 @@ func CanonicalizeBalancesForDigestWithCtx(ctx sdk.Context, balances []*Balance) 
 		timesByKey := make(map[string][]*UintRange)
 		keyOrder := make([]string, 0)
 
-		for i := 0; i+1 < len(uniqueBounds); i++ {
-			yStart := sdkmath.NewUintFromBigInt(uniqueBounds[i])
-			yEnd := sdkmath.NewUintFromBigInt(new(big.Int).Sub(uniqueBounds[i+1], bigOne))
+		activeIdx := make([]int, 0, len(entries))
+		activePos := make([]int, len(entries))
+		for i := range activePos {
+			activePos[i] = -1
+		}
+		var activeTokenCount uint64
+		var coveringBuf []*UintRange
+		singleEntryKeys := make([]string, len(entries))
+		hasSingleKey := make([]bool, len(entries))
 
-			var coveringTokenIds []*UintRange
-			for _, e := range entries {
+		addActive := func(eIdx int) {
+			if activePos[eIdx] >= 0 {
+				return
+			}
+			activePos[eIdx] = len(activeIdx)
+			activeIdx = append(activeIdx, eIdx)
+			activeTokenCount += uint64(len(entries[eIdx].TokenIds))
+		}
+		removeActive := func(eIdx int) {
+			pos := activePos[eIdx]
+			if pos < 0 {
+				return
+			}
+			lastPos := len(activeIdx) - 1
+			lastIdx := activeIdx[lastPos]
+			activeIdx[pos] = lastIdx
+			activePos[lastIdx] = pos
+			activeIdx = activeIdx[:lastPos]
+			activePos[eIdx] = -1
+			activeTokenCount -= uint64(len(entries[eIdx].TokenIds))
+		}
+
+		processSlab := func(getSlabBounds func() (sdkmath.Uint, sdkmath.Uint)) error {
+			slabStepGas := mulUint64Saturating(uint64(len(entries)), TransferDigestSlabStepGas)
+			rangeCopyGas := mulUint64Saturating(activeTokenCount, TransferDigestRangeCopyGas)
+			slabTotalGas, carry := bits.Add64(slabStepGas, rangeCopyGas, 0)
+
+			workFits := activeTokenCount <= MaxDigestSlabRangeWork && totalSlabRangeWork <= MaxDigestSlabRangeWork-activeTokenCount
+			canBatchGas := workFits && carry == 0 && slabStepGas != math.MaxUint64 && rangeCopyGas != math.MaxUint64
+			if canBatchGas {
+				if gm := ctx.GasMeter(); gm != nil {
+					canBatchGas = !gm.IsPastLimit() &&
+						slabTotalGas <= gm.GasRemaining() &&
+						slabTotalGas <= math.MaxUint64-gm.GasConsumed()
+				}
+			}
+
+			if canBatchGas {
+				totalSlabRangeWork += activeTokenCount
+				consumeTransferDigestGas(ctx, slabTotalGas, "transfer digest slab scan")
+				if len(activeIdx) == 0 {
+					return nil
+				}
+
+				yStart, yEnd := getSlabBounds()
+
+				if len(activeIdx) == 1 {
+					eIdx := activeIdx[0]
+					e := entries[eIdx]
+					consumeTransferDigestGas(ctx, rangeSortGas(len(e.TokenIds)), "transfer digest range merge")
+					if !hasSingleKey[eIdx] {
+						singleEntryKeys[eIdx] = formatUintRangesKey(e.TokenIds)
+						hasSingleKey[eIdx] = true
+					}
+					xKey := singleEntryKeys[eIdx]
+					consumeTransferDigestGas(
+						ctx,
+						mulUint64Saturating(uint64(len(xKey)), TransferDigestKeyFormatPerByteGas),
+						"transfer digest key format",
+					)
+					if _, exists := xByKey[xKey]; !exists {
+						xByKey[xKey] = e.TokenIds
+						keyOrder = append(keyOrder, xKey)
+					}
+					timesByKey[xKey] = append(timesByKey[xKey], CreateUintRange(yStart, yEnd))
+					return nil
+				}
+
+				coveringBuf = coveringBuf[:0]
+				if cap(coveringBuf) < int(activeTokenCount) {
+					coveringBuf = make([]*UintRange, 0, activeTokenCount)
+				}
+				for _, eIdx := range activeIdx {
+					coveringBuf = append(coveringBuf, entries[eIdx].TokenIds...)
+				}
+
+				consumeTransferDigestGas(ctx, rangeSortGas(len(coveringBuf)), "transfer digest range merge")
+				mergedX := SortUintRangesAndMergeAdjacentAndIntersecting(coveringBuf)
+				xKey := formatUintRangesKey(mergedX)
+				consumeTransferDigestGas(
+					ctx,
+					mulUint64Saturating(uint64(len(xKey)), TransferDigestKeyFormatPerByteGas),
+					"transfer digest key format",
+				)
+				if _, exists := xByKey[xKey]; !exists {
+					xByKey[xKey] = mergedX
+					keyOrder = append(keyOrder, xKey)
+				}
+				timesByKey[xKey] = append(timesByKey[xKey], CreateUintRange(yStart, yEnd))
+				return nil
+			}
+
+			// Exact entry-by-entry fallback when this slab would exceed MaxDigestSlabRangeWork
+			// or trigger OOG/overflow on a finite GasMeter, preserving exact GasConsumed and
+			// panic descriptor parity.
+			coveringBuf = coveringBuf[:0]
+			for eIdx, e := range entries {
 				consumeTransferDigestGas(ctx, TransferDigestSlabStepGas, "transfer digest slab scan")
-				if ownershipTimesCoverInterval(e.OwnershipTimes, yStart, yEnd) {
+				if activePos[eIdx] >= 0 {
 					tokenCount := uint64(len(e.TokenIds))
 					if err := addSlabRangeWork(tokenCount); err != nil {
-						return nil, err
+						return err
 					}
 					consumeTransferDigestGas(
 						ctx,
 						mulUint64Saturating(tokenCount, TransferDigestRangeCopyGas),
 						"transfer digest range copy",
 					)
-					coveringTokenIds = append(coveringTokenIds, DeepCopyRanges(e.TokenIds)...)
+					coveringBuf = append(coveringBuf, e.TokenIds...)
 				}
 			}
 
-			if len(coveringTokenIds) == 0 {
-				continue
+			if len(coveringBuf) == 0 {
+				return nil
 			}
 
-			consumeTransferDigestGas(ctx, rangeSortGas(len(coveringTokenIds)), "transfer digest range merge")
-			mergedX := SortUintRangesAndMergeAdjacentAndIntersecting(coveringTokenIds)
+			yStart, yEnd := getSlabBounds()
+			consumeTransferDigestGas(ctx, rangeSortGas(len(coveringBuf)), "transfer digest range merge")
+			mergedX := SortUintRangesAndMergeAdjacentAndIntersecting(coveringBuf)
 			xKey := formatUintRangesKey(mergedX)
 			consumeTransferDigestGas(
 				ctx,
@@ -266,6 +363,94 @@ func CanonicalizeBalancesForDigestWithCtx(ctx sdk.Context, balances []*Balance) 
 				keyOrder = append(keyOrder, xKey)
 			}
 			timesByKey[xKey] = append(timesByKey[xKey], CreateUintRange(yStart, yEnd))
+			return nil
+		}
+
+		if allUint64 {
+			events := make([]slabEventU64, 0, totalRanges*2)
+			for eIdx, e := range entries {
+				for _, r := range e.OwnershipTimes {
+					startU64 := r.Start.BigIntMut().Uint64()
+					endU64 := r.End.BigIntMut().Uint64()
+					var endBound slabBoundU64
+					if endU64 == math.MaxUint64 {
+						endBound = slabBoundU64{overflow: true}
+					} else {
+						endBound = slabBoundU64{val: endU64 + 1}
+					}
+					events = append(events,
+						slabEventU64{bound: slabBoundU64{val: startU64}, entryIdx: eIdx, isEnd: false},
+						slabEventU64{bound: endBound, entryIdx: eIdx, isEnd: true},
+					)
+				}
+			}
+
+			consumeTransferDigestGas(ctx, rangeSortGas(len(events)), "transfer digest boundary sort")
+			slices.SortFunc(events, cmpSlabEventU64)
+
+			for evPtr := 0; evPtr < len(events); {
+				curBound := events[evPtr].bound
+				for evPtr < len(events) && events[evPtr].bound == curBound {
+					if events[evPtr].isEnd {
+						removeActive(events[evPtr].entryIdx)
+					} else {
+						addActive(events[evPtr].entryIdx)
+					}
+					evPtr++
+				}
+				if evPtr >= len(events) {
+					break
+				}
+				nextBound := events[evPtr].bound
+				if err := processSlab(func() (sdkmath.Uint, sdkmath.Uint) {
+					yStart := sdkmath.NewUint(curBound.val)
+					var yEnd sdkmath.Uint
+					if nextBound.overflow {
+						yEnd = sdkmath.NewUint(math.MaxUint64)
+					} else {
+						yEnd = sdkmath.NewUint(nextBound.val - 1)
+					}
+					return yStart, yEnd
+				}); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			events := make([]slabEventBig, 0, totalRanges*2)
+			for eIdx, e := range entries {
+				for _, r := range e.OwnershipTimes {
+					events = append(events,
+						slabEventBig{bound: new(big.Int).Set(r.Start.BigIntMut()), entryIdx: eIdx, isEnd: false},
+						slabEventBig{bound: new(big.Int).Add(r.End.BigIntMut(), bigOne), entryIdx: eIdx, isEnd: true},
+					)
+				}
+			}
+
+			consumeTransferDigestGas(ctx, rangeSortGas(len(events)), "transfer digest boundary sort")
+			slices.SortFunc(events, cmpSlabEventBig)
+
+			for evPtr := 0; evPtr < len(events); {
+				curBound := events[evPtr].bound
+				for evPtr < len(events) && events[evPtr].bound.Cmp(curBound) == 0 {
+					if events[evPtr].isEnd {
+						removeActive(events[evPtr].entryIdx)
+					} else {
+						addActive(events[evPtr].entryIdx)
+					}
+					evPtr++
+				}
+				if evPtr >= len(events) {
+					break
+				}
+				nextBound := events[evPtr].bound
+				if err := processSlab(func() (sdkmath.Uint, sdkmath.Uint) {
+					yStart := sdkmath.NewUintFromBigInt(curBound)
+					yEnd := sdkmath.NewUintFromBigInt(new(big.Int).Sub(nextBound, bigOne))
+					return yStart, yEnd
+				}); err != nil {
+					return nil, err
+				}
+			}
 		}
 
 		for _, xKey := range keyOrder {
@@ -365,25 +550,92 @@ func ComputeTransferDigestWithCtx(ctx sdk.Context, from string, to string, balan
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func ownershipTimesCoverInterval(ranges []*UintRange, start, end sdkmath.Uint) bool {
-	idx := sort.Search(len(ranges), func(i int) bool {
-		return ranges[i].End.GTE(start)
-	})
-	if idx >= len(ranges) {
-		return false
+type slabBoundU64 struct {
+	val      uint64
+	overflow bool // true represents 2^64 (math.MaxUint64 + 1)
+}
+
+type slabEventU64 struct {
+	bound    slabBoundU64
+	entryIdx int
+	isEnd    bool
+}
+
+func cmpSlabEventU64(a, b slabEventU64) int {
+	if a.bound.overflow != b.bound.overflow {
+		if a.bound.overflow {
+			return 1
+		}
+		return -1
 	}
-	return ranges[idx].Start.LTE(start) && ranges[idx].End.GTE(end)
+	if a.bound.val < b.bound.val {
+		return -1
+	}
+	if a.bound.val > b.bound.val {
+		return 1
+	}
+	if a.isEnd != b.isEnd {
+		if a.isEnd {
+			return -1
+		}
+		return 1
+	}
+	if a.entryIdx < b.entryIdx {
+		return -1
+	}
+	if a.entryIdx > b.entryIdx {
+		return 1
+	}
+	return 0
+}
+
+type slabEventBig struct {
+	bound    *big.Int
+	entryIdx int
+	isEnd    bool
+}
+
+func cmpSlabEventBig(a, b slabEventBig) int {
+	if c := a.bound.Cmp(b.bound); c != 0 {
+		return c
+	}
+	if a.isEnd != b.isEnd {
+		if a.isEnd {
+			return -1
+		}
+		return 1
+	}
+	if a.entryIdx < b.entryIdx {
+		return -1
+	}
+	if a.entryIdx > b.entryIdx {
+		return 1
+	}
+	return 0
 }
 
 func formatUintRangesKey(ranges []*UintRange) string {
+	if len(ranges) == 0 {
+		return ""
+	}
 	var b strings.Builder
+	b.Grow(len(ranges) * 16)
+	var numBuf [20]byte
 	for i, r := range ranges {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(r.Start.String())
+		if sBI := r.Start.BigIntMut(); sBI.IsUint64() {
+			b.Write(strconv.AppendUint(numBuf[:0], sBI.Uint64(), 10))
+		} else {
+			b.WriteString(r.Start.String())
+		}
 		b.WriteByte('-')
-		b.WriteString(r.End.String())
+		if eBI := r.End.BigIntMut(); eBI.IsUint64() {
+			b.Write(strconv.AppendUint(numBuf[:0], eBI.Uint64(), 10))
+		} else {
+			b.WriteString(r.End.String())
+		}
 	}
 	return b.String()
 }
