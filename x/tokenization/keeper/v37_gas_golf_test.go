@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	approvalcriteria "github.com/bitbadges/bitbadgeschain/x/tokenization/approval_criteria"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -335,4 +336,324 @@ func (suite *V37GasGolfTestSuite) TestBatchTransfer_CoalescedFromWriteHolderCoun
 		}},
 	})
 	suite.Require().Error(err, "mid-batch MustOwnTokens must see post-recipient-1 deducted balance of sender and fail")
+}
+
+type noopMatchedCustomChecker struct {
+	calls *int
+}
+
+func (c *noopMatchedCustomChecker) Name() string { return "noopMatchedCustomChecker" }
+
+func (c *noopMatchedCustomChecker) Check(
+	ctx sdk.Context,
+	approval *types.CollectionApproval,
+	collection *types.TokenCollection,
+	to string,
+	from string,
+	initiator string,
+	approvalLevel string,
+	approverAddress string,
+	merkleProofs []*types.MerkleProof,
+	ethSignatureProofs []*types.ETHSignatureProof,
+	memo string,
+	isPrioritized bool,
+) (string, error) {
+	if c.calls != nil {
+		*c.calls++
+	}
+	return "", nil
+}
+
+// TestBatchTransfer_CustomIncomingApprovalCheckerNeverClobbersFromBalance reproduces
+// the P0 supply-inflation counterexample: a custom approval criteria checker provider
+// matches recipient #2's incoming approval ("charlie-custom-in") in a 2-recipient batch
+// transfer [bob, charlie] from alice (10 minted, 5 each). Before the fix, fromDirty was
+// not flushed before charlie's HandleTransfer and ranCustomApprovalChecker reloaded stale
+// KVStore state (alice=10) over the in-memory balance (alice=5), leaving alice=5, bob=5,
+// charlie=5 (total 15 instead of 10). After the fix, final balances must conserve supply:
+// alice=0, bob=5, charlie=5.
+func (suite *V37GasGolfTestSuite) TestBatchTransfer_CustomIncomingApprovalCheckerNeverClobbersFromBalance() {
+	wctx := sdk.WrapSDKContext(suite.ctx)
+	k := suite.app.TokenizationKeeper
+
+	// Register a custom approval criteria checker provider that matches ONLY
+	// recipient charlie's user-level incoming approval ("charlie-custom-in").
+	active := true
+	defer func() { active = false }()
+	checkerCalls := 0
+	k.RegisterCustomApprovalCriteriaChecker(func(approval *types.CollectionApproval) []approvalcriteria.ApprovalCriteriaChecker {
+		if active && approval != nil && approval.ApprovalId == "charlie-custom-in" {
+			return []approvalcriteria.ApprovalCriteriaChecker{&noopMatchedCustomChecker{calls: &checkerCalls}}
+		}
+		return nil
+	})
+
+	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	collectionsToCreate[0].Transfers = nil
+	collectionsToCreate[0].CollectionApprovals = append(collectionsToCreate[0].CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "user-transfer-no-override",
+		TransferTimes:     GetFullUintRanges(),
+		OwnershipTimes:    GetFullUintRanges(),
+		TokenIds:          GetOneUintRange(),
+		FromListId:        "AllWithoutMint",
+		ToListId:          "AllWithoutMint",
+		InitiatedByListId: "AllWithoutMint",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			OverridesFromOutgoingApprovals: false,
+			OverridesToIncomingApprovals:   false,
+		},
+	})
+	suite.Require().NoError(CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate))
+
+	colID := sdkmath.NewUint(1)
+	col, found := k.GetCollectionFromStore(suite.ctx, colID)
+	suite.Require().True(found)
+	col.DefaultBalances.AutoApproveAllIncomingTransfers = true
+	col.DefaultBalances.AutoApproveSelfInitiatedOutgoingTransfers = true
+	suite.Require().NoError(k.SetCollectionInStore(suite.ctx, col, false))
+
+	// Mint 10 tokens to alice.
+	suite.Require().NoError(TransferTokens(&suite.BaseTestSuite, wctx, &types.MsgTransferTokens{
+		Creator:      bob,
+		CollectionId: colID,
+		Transfers: []*types.Transfer{{
+			From:        types.MintAddress,
+			ToAddresses: []string{alice},
+			Balances: []*types.Balance{{
+				Amount:         sdkmath.NewUint(10),
+				TokenIds:       GetOneUintRange(),
+				OwnershipTimes: GetFullUintRanges(),
+			}},
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{{
+				ApprovalId:      "mint-test",
+				ApprovalLevel:   "collection",
+				ApproverAddress: "",
+				Version:         sdkmath.NewUint(0),
+			}},
+		}},
+	}))
+
+	// Configure bob to auto-approve incoming, and charlie to opt out of auto-approve
+	// incoming and require his explicit incoming approval "charlie-custom-in" (with
+	// non-nil ApprovalCriteria so runApprovalCriteriaCheckers invokes the custom checker).
+	suite.Require().NoError(UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                               bob,
+		CollectionId:                          colID,
+		UpdateAutoApproveAllIncomingTransfers: true,
+		AutoApproveAllIncomingTransfers:       true,
+	}))
+	suite.Require().NoError(UpdateUserApprovals(&suite.BaseTestSuite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                               charlie,
+		CollectionId:                          colID,
+		UpdateAutoApproveAllIncomingTransfers: true,
+		AutoApproveAllIncomingTransfers:       false,
+		UpdateIncomingApprovals:               true,
+		IncomingApprovals: []*types.UserIncomingApproval{{
+			ApprovalId:        "charlie-custom-in",
+			FromListId:        "AllWithoutMint",
+			InitiatedByListId: "AllWithoutMint",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          GetOneUintRange(),
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria:  &types.IncomingApprovalCriteria{},
+		}},
+	}))
+
+	// Batch transfer 5 tokens each from alice to [bob, charlie].
+	suite.Require().NoError(TransferTokens(&suite.BaseTestSuite, wctx, &types.MsgTransferTokens{
+		Creator:      alice,
+		CollectionId: colID,
+		Transfers: []*types.Transfer{{
+			From:        alice,
+			ToAddresses: []string{bob, charlie},
+			Balances: []*types.Balance{{
+				Amount:         sdkmath.NewUint(5),
+				TokenIds:       GetOneUintRange(),
+				OwnershipTimes: GetFullUintRanges(),
+			}},
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{{
+				ApprovalId:      "charlie-custom-in",
+				ApprovalLevel:   "incoming",
+				ApproverAddress: charlie,
+				Version:         sdkmath.NewUint(0),
+			}},
+		}},
+	}))
+
+	suite.Require().GreaterOrEqual(checkerCalls, 1, "custom incoming approval checker must have executed")
+
+	// Assert exact conservation of supply: alice=0, bob=5, charlie=5 (total 10).
+	aliceBal, found := k.GetUserBalanceFromStore(suite.ctx, keeper.ConstructBalanceKey(alice, colID))
+	suite.Require().True(found)
+	suite.Require().Empty(types.FilterZeroBalances(aliceBal.Balances), "alice must have 0 balance after sending 5+5 of 10")
+
+	bobBal, found := k.GetUserBalanceFromStore(suite.ctx, keeper.ConstructBalanceKey(bob, colID))
+	suite.Require().True(found)
+	suite.Require().Len(bobBal.Balances, 1)
+	suite.Require().Equal(sdkmath.NewUint(5), bobBal.Balances[0].Amount)
+
+	charlieBal, found := k.GetUserBalanceFromStore(suite.ctx, keeper.ConstructBalanceKey(charlie, colID))
+	suite.Require().True(found)
+	suite.Require().Len(charlieBal.Balances, 1)
+	suite.Require().Equal(sdkmath.NewUint(5), charlieBal.Balances[0].Amount)
+}
+
+// TestFundCommunityPoolViaAliasDenom_MustOwnTokensOnNonEmptyDefaultBalances verifies
+// that ensureCleanSystemRecipient persists an empty clean store for an uninitialized
+// system recipient BEFORE MustOwnTokens runs, so a collection with non-empty
+// DefaultBalances.Balances cannot erroneously satisfy MustOwnTokens(recipient, [1, 1000]).
+func (suite *V37GasGolfTestSuite) TestFundCommunityPoolViaAliasDenom_MustOwnTokensOnNonEmptyDefaultBalances() {
+	wctx := sdk.WrapSDKContext(suite.ctx)
+	k := suite.app.TokenizationKeeper
+
+	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	collectionsToCreate[0].Transfers = nil
+	collectionsToCreate[0].DefaultBalances = []*types.Balance{{
+		Amount:         sdkmath.NewUint(100),
+		TokenIds:       GetOneUintRange(),
+		OwnershipTimes: GetFullUintRanges(),
+	}}
+	collectionsToCreate[0].AliasPathsToAdd = []*types.AliasPathAddObject{{
+		Denom: "cpooltest",
+		Conversion: &types.ConversionWithoutDenom{
+			SideA: &types.ConversionSideA{Amount: sdkmath.NewUint(1)},
+			SideB: []*types.Balance{{
+				Amount:         sdkmath.NewUint(1),
+				OwnershipTimes: GetFullUintRanges(),
+				TokenIds:       GetOneUintRange(),
+			}},
+		},
+		Symbol:     "CPL",
+		DenomUnits: []*types.DenomUnit{{Decimals: sdkmath.NewUint(6), Symbol: "cpooltest", IsDefaultDisplay: true}},
+	}}
+	// Replace non-mint collection approvals with one requiring the recipient to own [1, 1000].
+	collectionsToCreate[0].CollectionApprovals = []*types.CollectionApproval{
+		collectionsToCreate[0].CollectionApprovals[0], // mint-test
+		{
+			ApprovalId:        "require-recipient-owns-token",
+			TransferTimes:     GetFullUintRanges(),
+			OwnershipTimes:    GetFullUintRanges(),
+			TokenIds:          GetOneUintRange(),
+			FromListId:        "AllWithoutMint",
+			ToListId:          "AllWithoutMint",
+			InitiatedByListId: "AllWithoutMint",
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+				MustOwnTokens: []*types.MustOwnTokens{{
+					CollectionId:            sdkmath.NewUint(1),
+					AmountRange:             &types.UintRange{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1000)},
+					TokenIds:                GetOneUintRange(),
+					OwnershipTimes:          GetFullUintRanges(),
+					OverrideWithCurrentTime: false,
+					MustSatisfyForAllAssets: true,
+					OwnershipCheckParty:     "recipient",
+				}},
+			},
+		},
+	}
+
+	suite.Require().NoError(CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate))
+
+	col, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
+	suite.Require().NoError(err)
+	aliasDenom := keeper.AliasDenomPrefix + col.CollectionId.String() + ":cpooltest"
+
+	// Mint 10 tokens to bob so bob has balance to send.
+	suite.Require().NoError(TransferTokens(&suite.BaseTestSuite, wctx, &types.MsgTransferTokens{
+		Creator:      bob,
+		CollectionId: col.CollectionId,
+		Transfers: []*types.Transfer{{
+			From:        types.MintAddress,
+			ToAddresses: []string{bob},
+			Balances: []*types.Balance{{
+				Amount:         sdkmath.NewUint(10),
+				TokenIds:       GetOneUintRange(),
+				OwnershipTimes: GetFullUintRanges(),
+			}},
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{{
+				ApprovalId:      "mint-test",
+				ApprovalLevel:   "collection",
+				ApproverAddress: "",
+				Version:         sdkmath.NewUint(0),
+			}},
+		}},
+	}))
+
+	// Fresh unreserved system recipient address that has never held tokens.
+	// Because ensureCleanSystemRecipient persists an empty store before MustOwnTokens runs,
+	// MustOwnTokens(recipient, [1, 1000]) MUST see 0 balance (NOT DefaultBalances=100) and REJECT.
+	freshAddrBytes := make([]byte, 20)
+	freshAddrBytes[0] = 0x77
+	freshAddrBytes[19] = 0x01
+	freshCommunityPoolAddr := sdk.AccAddress(freshAddrBytes).String()
+
+	err = k.FundCommunityPoolViaAliasDenom(suite.ctx, bob, freshCommunityPoolAddr, aliasDenom, sdkmath.NewUint(1))
+	suite.Require().Error(err, "FundCommunityPoolViaAliasDenom must reject when MustOwnTokens(recipient) requires balance and recipient has no stored balance despite non-empty DefaultBalances")
+}
+
+// TestPoolWithdrawal_DirectLoadPreventsDefaultBalancesInheritanceOnUnreservedAddress
+// verifies that SendNativeTokensFromAddressWithPoolApprovals loads the sender directly
+// via GetUserBalanceFromStore, so an unreserved address with no stored balance neither
+// inherits DefaultBalances.Balances nor writes ApprovalVersion keys for DefaultBalances approvals.
+func (suite *V37GasGolfTestSuite) TestPoolWithdrawal_DirectLoadPreventsDefaultBalancesInheritanceOnUnreservedAddress() {
+	wctx := sdk.WrapSDKContext(suite.ctx)
+	k := suite.app.TokenizationKeeper
+
+	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	collectionsToCreate[0].Transfers = nil
+	collectionsToCreate[0].DefaultBalances = []*types.Balance{{
+		Amount:         sdkmath.NewUint(100),
+		TokenIds:       GetOneUintRange(),
+		OwnershipTimes: GetFullUintRanges(),
+	}}
+	collectionsToCreate[0].AliasPathsToAdd = []*types.AliasPathAddObject{{
+		Denom: "directload",
+		Conversion: &types.ConversionWithoutDenom{
+			SideA: &types.ConversionSideA{Amount: sdkmath.NewUint(1)},
+			SideB: []*types.Balance{{
+				Amount:         sdkmath.NewUint(1),
+				OwnershipTimes: GetFullUintRanges(),
+				TokenIds:       GetOneUintRange(),
+			}},
+		},
+		Symbol:     "DRL",
+		DenomUnits: []*types.DenomUnit{{Decimals: sdkmath.NewUint(6), Symbol: "directload", IsDefaultDisplay: true}},
+	}}
+	collectionsToCreate[0].CollectionApprovals = append(collectionsToCreate[0].CollectionApprovals, &types.CollectionApproval{
+		ApprovalId:        "open-transfer",
+		TransferTimes:     GetFullUintRanges(),
+		OwnershipTimes:    GetFullUintRanges(),
+		TokenIds:          GetOneUintRange(),
+		FromListId:        "AllWithoutMint",
+		ToListId:          "AllWithoutMint",
+		InitiatedByListId: "AllWithoutMint",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			OverridesFromOutgoingApprovals: false,
+			OverridesToIncomingApprovals:   true,
+		},
+	})
+	suite.Require().NoError(CreateCollections(&suite.BaseTestSuite, wctx, collectionsToCreate))
+
+	col, err := GetCollection(&suite.BaseTestSuite, wctx, sdkmath.NewUint(1))
+	suite.Require().NoError(err)
+	aliasDenom := keeper.AliasDenomPrefix + col.CollectionId.String() + ":directload"
+
+	// Fresh unreserved address with NO stored UserBalanceStore.
+	unreservedBytes := make([]byte, 20)
+	unreservedBytes[0] = 0x88
+	unreservedBytes[19] = 0x02
+	unreservedPoolAddr := sdk.AccAddress(unreservedBytes).String()
+
+	_, versionsBefore, err := k.GetApprovalTrackerVersionsFromStore(suite.ctx)
+	suite.Require().NoError(err)
+
+	// Must fail with inadequate balances (must NOT inherit DefaultBalances=100) and
+	// must NOT write any ApprovalVersion keys for DefaultBalances' default approvals.
+	err = k.SendNativeTokensFromAddressWithPoolApprovals(suite.ctx, unreservedPoolAddr, alice, aliasDenom, sdkmath.NewUint(1))
+	suite.Require().Error(err, "unreserved pool sender with no stored balance must NOT inherit DefaultBalances")
+
+	_, versionsAfter, err := k.GetApprovalTrackerVersionsFromStore(suite.ctx)
+	suite.Require().NoError(err)
+	suite.Require().Equal(versionsBefore, versionsAfter, "failed pool withdrawal on unreserved address must NOT write ApprovalVersion keys")
 }

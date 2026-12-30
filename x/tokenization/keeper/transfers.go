@@ -139,6 +139,57 @@ func outgoingApprovalsMayReadBalanceOrAliasTransfer(approvals []*types.UserOutgo
 	return false
 }
 
+func (k Keeper) hasCustomCheckerForApprovals(approvals []*types.CollectionApproval) bool {
+	if len(k.customCheckerProviders) == 0 || len(approvals) == 0 {
+		return false
+	}
+	for _, ap := range approvals {
+		if ap == nil || ap.ApprovalCriteria == nil {
+			continue
+		}
+		for _, provider := range k.customCheckerProviders {
+			if len(provider(ap)) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (k Keeper) hasCustomCheckerForOutgoingApprovals(approvals []*types.UserOutgoingApproval, from string) bool {
+	if len(k.customCheckerProviders) == 0 || len(approvals) == 0 {
+		return false
+	}
+	hasCriteria := false
+	for _, ap := range approvals {
+		if ap != nil && ap.ApprovalCriteria != nil {
+			hasCriteria = true
+			break
+		}
+	}
+	if !hasCriteria {
+		return false
+	}
+	return k.hasCustomCheckerForApprovals(types.CastOutgoingTransfersToCollectionTransfers(approvals, from))
+}
+
+func (k Keeper) hasCustomCheckerForIncomingApprovals(approvals []*types.UserIncomingApproval, to string) bool {
+	if len(k.customCheckerProviders) == 0 || len(approvals) == 0 {
+		return false
+	}
+	hasCriteria := false
+	for _, ap := range approvals {
+		if ap != nil && ap.ApprovalCriteria != nil {
+			hasCriteria = true
+			break
+		}
+	}
+	if !hasCriteria {
+		return false
+	}
+	return k.hasCustomCheckerForApprovals(types.CastIncomingTransfersToCollectionTransfers(approvals, to))
+}
+
 func incomingApprovalsMayReadBalanceOrAliasTransfer(approvals []*types.UserIncomingApproval) bool {
 	for _, ap := range approvals {
 		if ap == nil || ap.ApprovalCriteria == nil {
@@ -241,23 +292,7 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 	}
 
 	collectionMayReadOrAlias := collectionApprovalsMayReadBalanceOrAliasTransfer(collection.CollectionApprovals)
-	hasCustomCollectionChecker := false
-	if len(k.customCheckerProviders) > 0 {
-		for _, ap := range collection.CollectionApprovals {
-			if ap == nil || ap.ApprovalCriteria == nil {
-				continue
-			}
-			for _, provider := range k.customCheckerProviders {
-				if len(provider(ap)) > 0 {
-					hasCustomCollectionChecker = true
-					break
-				}
-			}
-			if hasCustomCollectionChecker {
-				break
-			}
-		}
-	}
+	hasCustomCollectionChecker := k.hasCustomCheckerForApprovals(collection.CollectionApprovals)
 
 	for _, transfer := range transfers {
 		// New supply (minting or unbacking) may only be created for ids in ValidTokenIds.
@@ -268,25 +303,42 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			}
 		}
 
-		fromUserBalance, fromAppliedDefault, fromOldHadBalance, err := k.getBalanceOrApplyDefaultWithHolderState(ctx, collection, transfer.From, true)
-		if err != nil {
-			return err
-		}
-
-		// For scoped GAMM pool withdrawals, ensure the pool balance store has clean
-		// system auto-approval flags and no dangling outgoing approvals in memory
-		// without an extra pre-transfer write.
+		var (
+			fromUserBalance   *types.UserBalanceStore
+			fromOldHadBalance bool
+		)
+		// For scoped GAMM pool withdrawals, load directly from KVStore (mirroring
+		// ensureCleanSystemRecipient) so pool senders never inherit collection
+		// DefaultBalances or write ApprovalVersion keys even if unreserved.
 		if opts != nil && opts.poolAuth != nil && transfer.From == opts.poolAuth.from &&
 			!types.IsMintAddress(transfer.From) && !types.IsTotalAddress(transfer.From) && !k.IsSpecialBackedAddress(ctx, collection, transfer.From) {
-			if fromAppliedDefault {
-				fromUserBalance.IncomingApprovals = nil
-				fromUserBalance.UserPermissions = &types.UserPermissions{}
+			balanceKey := ConstructBalanceKey(transfer.From, collection.CollectionId)
+			var found bool
+			fromUserBalance, found = k.GetUserBalanceFromStore(ctx, balanceKey)
+			fromOldHadBalance = found && hasNonZeroBalance(fromUserBalance)
+			if !found {
+				fromUserBalance = &types.UserBalanceStore{
+					Balances:        []*types.Balance{},
+					UserPermissions: &types.UserPermissions{},
+				}
+			} else {
+				if fromUserBalance.UserPermissions == nil {
+					fromUserBalance.UserPermissions = &types.UserPermissions{}
+				}
+				fromUserBalance.OutgoingApprovals = nil
 			}
-			fromUserBalance.OutgoingApprovals = nil
 			setAutoApprovalFlagsIfNeeded(fromUserBalance)
+		} else {
+			fromUserBalance, _, fromOldHadBalance, err = k.getBalanceOrApplyDefaultWithHolderState(ctx, collection, transfer.From, true)
+			if err != nil {
+				return err
+			}
 		}
 
 		totalMinted := []*types.Balance{}
+
+		fromOutgoingMayReadOrAlias := outgoingApprovalsMayReadBalanceOrAliasTransfer(fromUserBalance.OutgoingApprovals)
+		hasCustomOutgoingChecker := k.hasCustomCheckerForOutgoingApprovals(fromUserBalance.OutgoingApprovals, transfer.From)
 
 		// Deferring fromUserBalance KVStore writes across a multi-recipient transfer
 		// coalesces N writes into 1 while remaining 100% equivalent when no approval
@@ -295,8 +347,9 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			!types.IsMintAddress(transfer.From) &&
 			!k.IsBackedOrWrappingPathAddress(ctx, collection, transfer.From) &&
 			!hasCustomCollectionChecker &&
+			!hasCustomOutgoingChecker &&
 			!collectionMayReadOrAlias &&
-			!outgoingApprovalsMayReadBalanceOrAliasTransfer(fromUserBalance.OutgoingApprovals)
+			!fromOutgoingMayReadOrAlias
 
 		fromDirty := false
 		flushFromBalance := func() error {
@@ -323,8 +376,9 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			}
 
 			var (
-				toUserBalance   *types.UserBalanceStore
-				toOldHadBalance bool
+				toUserBalance    *types.UserBalanceStore
+				toOldHadBalance  bool
+				recipientChanged bool
 			)
 			if opts != nil && opts.ensureCleanSystemRecipient &&
 				!types.IsMintAddress(to) && !types.IsTotalAddress(to) && !k.IsSpecialBackedAddress(ctx, collection, to) {
@@ -337,14 +391,35 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 						Balances:        []*types.Balance{},
 						UserPermissions: &types.UserPermissions{},
 					}
+					recipientChanged = true
 				} else {
 					if toUserBalance.UserPermissions == nil {
 						toUserBalance.UserPermissions = &types.UserPermissions{}
 					}
-					toUserBalance.OutgoingApprovals = nil
-					toUserBalance.IncomingApprovals = nil
+					if len(toUserBalance.OutgoingApprovals) > 0 {
+						toUserBalance.OutgoingApprovals = nil
+						recipientChanged = true
+					}
+					if len(toUserBalance.IncomingApprovals) > 0 {
+						toUserBalance.IncomingApprovals = nil
+						recipientChanged = true
+					}
 				}
-				setAutoApprovalFlagsIfNeeded(toUserBalance)
+				if setAutoApprovalFlagsIfNeeded(toUserBalance) {
+					recipientChanged = true
+				}
+
+				// If we mutated a clean system recipient (e.g., first-time community pool or
+				// pool initialization) and any approval checker can read KVStore, persist the
+				// clean store before checks run so MustOwnTokens/EvmQueryChallenges never fall
+				// back to collection.DefaultBalances.
+				if recipientChanged && (collectionMayReadOrAlias || hasCustomCollectionChecker || fromOutgoingMayReadOrAlias || hasCustomOutgoingChecker) {
+					if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, to, toUserBalance, toOldHadBalance); err != nil {
+						return err
+					}
+					toOldHadBalance = hasNonZeroBalance(toUserBalance)
+					recipientChanged = false
+				}
 			} else {
 				toUserBalance, _, toOldHadBalance, err = k.getBalanceOrApplyDefaultWithHolderState(ctx, collection, to, true)
 				if err != nil {
@@ -443,10 +518,13 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				}
 			}
 
-			// If from has unflushed deductions and this recipient's incoming approvals or
-			// special path handling could read from's balance in KVStore, flush first.
+			// If from has unflushed deductions and this recipient's incoming approvals,
+			// custom approval checkers, or special path handling could read from's balance
+			// in KVStore or trigger a post-deduction reload, flush first.
 			toIsSpecial := k.IsBackedOrWrappingPathAddress(ctx, collection, to)
-			if fromDirty && (toIsSpecial || incomingApprovalsMayReadBalanceOrAliasTransfer(toUserBalance.IncomingApprovals)) {
+			if fromDirty && (toIsSpecial ||
+				incomingApprovalsMayReadBalanceOrAliasTransfer(toUserBalance.IncomingApprovals) ||
+				k.hasCustomCheckerForIncomingApprovals(toUserBalance.IncomingApprovals, to)) {
 				if err := flushFromBalance(); err != nil {
 					return err
 				}
@@ -464,6 +542,13 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 						if err := flushFromBalance(); err != nil {
 							return err
 						}
+					}
+					if recipientChanged {
+						if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, to, toUserBalance, toOldHadBalance); err != nil {
+							return err
+						}
+						toOldHadBalance = hasNonZeroBalance(toUserBalance)
+						recipientChanged = false
 					}
 				}
 				for _, checker := range checkers {
@@ -490,6 +575,7 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				initiatedBy,
 				eventTracking,
 				opts,
+				fromDirty,
 				&fromOldHadBalance,
 				&toOldHadBalance,
 			)
@@ -602,6 +688,7 @@ func (k Keeper) HandleTransfer(
 		initiatedBy,
 		eventTracking,
 		nil,
+		false,
 		nil,
 		nil,
 	)
@@ -619,6 +706,7 @@ func (k Keeper) handleTransferWithOpts(
 	initiatedBy string,
 	eventTracking *EventTracking,
 	opts *transferExecutionOptions,
+	fromDirty bool,
 	fromOldHadBalance *bool,
 	toOldHadBalance *bool,
 ) (*types.UserBalanceStore, *types.UserBalanceStore, bool, error) {
@@ -761,9 +849,11 @@ func (k Keeper) handleTransferWithOpts(
 
 	// Reload fromUserBalance and toUserBalance from KVStore only when a nested alias coin
 	// transfer or custom approval criteria checker could have mutated UserBalance state.
+	// Structural invariant: never reload into fromUserBalance while fromDirty is true so
+	// stale KVStore balances can never clobber unflushed in-memory deductions.
 	ranCustomApprovalChecker := eventTracking != nil && eventTracking.RanCustomApprovalChecker
 	if hasAliasCoinTransfer || ranCustomApprovalChecker {
-		if !types.IsMintAddress(from) && !k.IsSpecialBackedAddress(ctx, collection, from) {
+		if !fromDirty && !types.IsMintAddress(from) && !k.IsSpecialBackedAddress(ctx, collection, from) {
 			if latestFrom, found := k.GetUserBalanceFromStore(ctx, ConstructBalanceKey(from, collection.CollectionId)); found {
 				fromUserBalance = latestFrom
 				if fromOldHadBalance != nil {
