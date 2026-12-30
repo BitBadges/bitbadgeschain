@@ -346,7 +346,7 @@ func universalAddressListGas(toRemove, base *UniversalPermissionDetails) uint64 
 }
 
 func chargeUniversalAddressListGas(ctx sdk.Context, toRemove, base *UniversalPermissionDetails) {
-	if ctx.IsZero() {
+	if ctx.IsZero() || ctx.GasMeter() == nil {
 		return
 	}
 	if gas := universalAddressListGas(toRemove, base); gas > 0 {

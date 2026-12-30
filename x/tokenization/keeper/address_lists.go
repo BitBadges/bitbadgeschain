@@ -124,6 +124,21 @@ func parseInversionPattern(listId string, allowParentheses bool) (bool, string, 
 	return inverted, listId, originalId
 }
 
+func chargeColonAddressListGas(ctx sdk.Context, s string) {
+	if ctx.IsZero() || ctx.GasMeter() == nil {
+		return
+	}
+	count := strings.Count(s, ":") + 1
+	if count <= ColonAddressListFreeEntries {
+		return
+	}
+	hi, gas := bits.Mul64(uint64(count-ColonAddressListFreeEntries), ColonAddressListCheckGas)
+	if hi != 0 {
+		panic(storetypes.ErrorGasOverflow{Descriptor: "colon address list check"})
+	}
+	ctx.GasMeter().ConsumeGas(gas, "colon address list check")
+}
+
 func getReservedListById(ctx sdk.Context, addressListId string, allowAliases bool) (*types.AddressList, error) {
 	// Handle special reserved IDs
 	switch {
@@ -136,14 +151,9 @@ func getReservedListById(ctx sdk.Context, addressListId string, allowAliases boo
 
 	case strings.HasPrefix(addressListId, "AllWithout"):
 		const allWithoutPrefix = "AllWithout"
-		addresses := strings.Split(addressListId[len(allWithoutPrefix):], ":")
-		if len(addresses) > ColonAddressListFreeEntries && !ctx.IsZero() && ctx.GasMeter() != nil {
-			hi, gas := bits.Mul64(uint64(len(addresses)-ColonAddressListFreeEntries), ColonAddressListCheckGas)
-			if hi != 0 {
-				panic(storetypes.ErrorGasOverflow{Descriptor: "colon address list check"})
-			}
-			ctx.GasMeter().ConsumeGas(gas, "colon address list check")
-		}
+		rest := addressListId[len(allWithoutPrefix):]
+		chargeColonAddressListGas(ctx, rest)
+		addresses := strings.Split(rest, ":")
 		for _, address := range addresses {
 			if err := types.ValidateAddress(address, true); err != nil {
 				return nil, sdkerrors.Wrapf(ErrInvalidAddressListId, "address list cannot contain invalid addresses")
@@ -170,16 +180,11 @@ func getReservedListById(ctx sdk.Context, addressListId string, allowAliases boo
 		}, nil
 	}
 
-	// Handle colon-separated addresses
+	// Handle colon-separated addresses (meter strictly before strings.Split on all paths,
+	// including allowAliases == true for tracker lists).
+	chargeColonAddressListGas(ctx, addressListId)
 	addresses := strings.Split(addressListId, ":")
 	if !allowAliases {
-		if len(addresses) > ColonAddressListFreeEntries && !ctx.IsZero() && ctx.GasMeter() != nil {
-			hi, gas := bits.Mul64(uint64(len(addresses)-ColonAddressListFreeEntries), ColonAddressListCheckGas)
-			if hi != 0 {
-				panic(storetypes.ErrorGasOverflow{Descriptor: "colon address list check"})
-			}
-			ctx.GasMeter().ConsumeGas(gas, "colon address list check")
-		}
 		for _, address := range addresses {
 			if err := types.ValidateAddress(address, true); err != nil {
 				return nil, sdkerrors.Wrapf(ErrInvalidAddressListId, "address list cannot contain invalid addresses")

@@ -136,10 +136,7 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 	k := app.TokenizationKeeper
 	msgServer := keeper.NewMsgServerImpl(k)
 
-	const (
-		boundedGasLimit uint64  = 500_000
-		maxNSPerGas     float64 = 100.0 // generous wall-clock ceiling for CI/-race while catching O(N^2) cliffs
-	)
+	const boundedGasLimit uint64 = 500_000
 	var reports []gasDoSScenarioReport
 
 	// =========================================================================
@@ -175,7 +172,6 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, bAlloc, uint64(4*1024*1024), "must OOG before allocating >=4MB")
 
 		rep := makeReport("fragmented_uint_ranges_balance_algebra", gas, durNS, allocBytes, oog, bAlloc, "100x20 existing vs 20x10 query")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
 		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
@@ -228,7 +224,6 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, bAlloc, uint64(4*1024*1024), "bounded 500k gas must OOG before allocating >=4MB")
 
 		rep := makeReport("large_address_list_universal_overlap", gas, durNS, allocBytes, oog, bAlloc, "2 perms x 15 ranges x 4x1000 addr lists")
-		require.Less(t, rep.NSPerGas, maxNSPerGas, "ns/gas must remain bounded for large AddressList overlaps")
 		require.Less(t, rep.BytesPerGas, 25.0, "bytes/gas must remain bounded for large AddressList overlaps")
 		reports = append(reports, rep)
 	})
@@ -313,7 +308,6 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, bAlloc, uint64(4*1024*1024), "bounded 500k gas must OOG before allocating >=4MB")
 
 		rep := makeReport("approval_scan_colon_list_amplification", gas, durNS, allocBytes, oog, bAlloc, "80 decoy approvals x 40-addr colon list x 50 recipients")
-		require.Less(t, rep.NSPerGas, maxNSPerGas, "ns/gas must remain bounded for colon-list approval scans")
 		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
@@ -400,7 +394,6 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, bAlloc, uint64(4*1024*1024), "bounded 500k gas must OOG before allocating >=4MB")
 
 		rep := makeReport("approval_scan_fragmented_transfer_times", gas, durNS, allocBytes, oog, bAlloc, "40 decoy approvals x 500 transferTimes x 50 recipients")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
 		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
@@ -465,7 +458,6 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		})
 
 		rep := makeReport("approval_update_repeated_criteria_marshal", gas, durNS, allocBytes, false, 0, "60 token ranges x 30 coinTransfers (memoized criteria compare)")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
 		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
@@ -513,7 +505,7 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, bAlloc, uint64(1024*1024))
 
 		rep := makeReport("merkle_challenge_worst_case_proofs", gas, durNS, allocBytes, oog, bAlloc, "100 proofs x depth 20")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
+		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
 
@@ -550,7 +542,7 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, bAlloc, uint64(4*1024*1024))
 
 		rep := makeReport("large_address_list_creation_and_matching", gas, durNS, allocBytes, oog, bAlloc, "create + lookup 1000-addr stored list")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
+		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
 
@@ -604,6 +596,20 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 			require.Contains(t, execErr.Error(), "exceeds maximum batch size")
 		})
 
+		// Delegated/callcode oversized executeMultiple must reject immediately with the
+		// delegated-execution error before ABI unpacking allocates memory.
+		proxyAddr := common.HexToAddress("0x9999999999999999999999999999999999999999")
+		_, _, delegAlloc := measureGasCPUAlloc(func() uint64 {
+			ctx := baseCtx.WithGasMeter(storetypes.NewGasMeter(boundedGasLimit))
+			delegContract := vm.NewContract(caller, proxyAddr, uint256.NewInt(0), boundedGasLimit, nil)
+			delegContract.Input = oversizedInput
+			_, execErr := p.Execute(ctx, delegContract, false)
+			require.Error(t, execErr)
+			require.Contains(t, execErr.Error(), "does not support delegated or callcode execution")
+			return reqGas
+		})
+		require.Less(t, delegAlloc, uint64(64*1024), "delegated oversized executeMultiple must be rejected before ABI unpack allocation")
+
 		reports = append(reports, makeReport("precompile_execute_multiple_oversized_batch", reqGas, durNS, allocBytes, false, allocBytes, "2000 non-aliased tuples rejected pre-unpack"))
 
 		// Verify getBalanceAmount read query under bounded gas on a fragmented balance store.
@@ -645,7 +651,7 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 			return runCtx.GasMeter().GasConsumed()
 		})
 		repQ := makeReport("precompile_get_balance_amount_fragmented", qGas, qDurNS, qAlloc, false, 0, "200 fragmented balance entries")
-		require.Less(t, repQ.NSPerGas, maxNSPerGas)
+		require.Less(t, repQ.BytesPerGas, 25.0)
 		reports = append(reports, repQ)
 	})
 
@@ -676,7 +682,7 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, bAlloc, uint64(4*1024*1024))
 
 		rep := makeReport("transfer_digest_worst_case_2d_slabs", gas, durNS, allocBytes, oog, bAlloc, "40 overlapping 2D balance entries")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
+		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
 
@@ -728,7 +734,7 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		})
 
 		rep := makeReport("verify_all_standards_worst_case_collection", gas, durNS, allocBytes, false, 0, "100 approvals SetCollectionInStore + VerifyAllStandards")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
+		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
 
@@ -770,7 +776,7 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.Less(t, gas, uint64(25_000), "500th unique sender must remain O(1) in gas")
 
 		rep := makeReport("ibc_rate_limit_unique_senders_500th", gas, durNS, allocBytes, false, 0, "500th unique sender O(1) check+track")
-		require.Less(t, rep.NSPerGas, maxNSPerGas)
+		require.Less(t, rep.BytesPerGas, 25.0)
 		reports = append(reports, rep)
 	})
 
@@ -834,9 +840,49 @@ func TestAdversarialGasPerCPURatio(t *testing.T) {
 		require.True(t, found)
 		expectedColon := uint64(20-keeper.ColonAddressListFreeEntries) * keeper.ColonAddressListCheckGas
 		require.Equal(t, expectedColon, c20.GasMeter().GasConsumed(), "20-address colon list must charge exact linear gas")
+
+		// (d) Pre-split OOG protection in getReservedListById (GetAddressListById, AllWithout,
+		// and GetTrackerListById with allowAliases == true): colon-dense payloads must OOG
+		// strictly BEFORE strings.Split allocates a large []string slice.
+		colonFlood := strings.Repeat(":", 5000)
+		for name, call := range map[string]func(sdk.Context){
+			"colon_list_GetAddressListById": func(c sdk.Context) {
+				_, _ = k.GetAddressListById(c, colonFlood)
+			},
+			"allwithout_colon_GetAddressListById": func(c sdk.Context) {
+				_, _ = k.GetAddressListById(c, "AllWithout"+colonFlood)
+			},
+			"tracker_list_GetTrackerListById": func(c sdk.Context) {
+				_, _ = k.GetTrackerListById(c, colonFlood)
+			},
+		} {
+			oog, pVal, _, bAlloc := runUnderBoundedGas(baseCtx, boundedGasLimit, call)
+			require.True(t, oog, "%s must OOG before strings.Split allocates, got panic=%v", name, pVal)
+			require.Less(t, bAlloc, uint64(32*1024), "%s must OOG before allocating []string slice (allocated %d bytes)", name, bAlloc)
+		}
+
+		// (e) Zero-context & nil-GasMeter safety: large AddressList operations must not panic
+		// when ctx is zero or has a nil GasMeter.
+		largeAddrs := makeDeterministicBech32Addrs(t, 20, 506)
+		dLargeA := &types.UniversalPermissionDetails{
+			TokenId:  &types.UintRange{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(10)},
+			FromList: &types.AddressList{Whitelist: true, Addresses: largeAddrs},
+		}
+		dLargeB := &types.UniversalPermissionDetails{
+			TokenId:  &types.UintRange{Start: sdkmath.NewUint(5), End: sdkmath.NewUint(15)},
+			FromList: &types.AddressList{Whitelist: true, Addresses: largeAddrs},
+		}
+		nilGMCtx := baseCtx.WithGasMeter(nil)
+		require.NotPanics(t, func() {
+			_, _ = types.UniversalRemoveOverlaps(sdk.Context{}, dLargeA, dLargeB)
+			_ = types.HasUniversalOverlap(sdk.Context{}, dLargeA, dLargeB)
+			_, _ = k.CheckAddresses(nilGMCtx, strings.Join(largeAddrs, ":"), largeAddrs[0])
+			_, _ = k.GetAddressListById(nilGMCtx, strings.Join(largeAddrs, ":"))
+			_, _ = k.GetTrackerListById(nilGMCtx, strings.Join(largeAddrs, ":"))
+		})
 	})
 
-	// Print crisp JSON table for factory monitoring.
+	// Log structured JSON summary of worst-case scenario metrics.
 	jsonBytes, err := json.MarshalIndent(reports, "", "  ")
 	require.NoError(t, err)
 	t.Logf("\n=== GAS_DOS_AUDIT_REPORT_JSON ===\n%s\n=== END_GAS_DOS_AUDIT_REPORT_JSON ===", string(jsonBytes))

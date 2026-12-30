@@ -454,8 +454,11 @@ func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract
 		if v := contract.Value(); v != nil && v.Sign() > 0 {
 			return nil, "unknown", fmt.Errorf("tokenization precompile is non-payable: cannot accept msg.value %s", v.String())
 		}
-		if !readOnly && contract.Address() == p.Address() && len(contract.Input) >= 4 {
+		if !readOnly && len(contract.Input) >= 4 {
 			if m, ok := p.ABI.Methods[ExecuteMultipleMethod]; ok && bytes.Equal(contract.Input[:4], m.ID) {
+				if contract.Address() != p.Address() {
+					return nil, ExecuteMultipleMethod, fmt.Errorf("tokenization precompile state-changing method %s does not support delegated or callcode execution", ExecuteMultipleMethod)
+				}
 				if err := precheckExecuteMultipleBatchSize(contract.Input[4:]); err != nil {
 					return nil, ExecuteMultipleMethod, err
 				}
