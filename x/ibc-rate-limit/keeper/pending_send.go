@@ -8,6 +8,7 @@ import (
 
 // SetPendingSendWindow records the window start an outbound debit landed in for one limit of a packet
 func (k Keeper) SetPendingSendWindow(ctx sdk.Context, port, channel string, sequence uint64, scope string, timeframeType types.TimeframeType, timeframeDuration int64, windowStart int64) {
+	markMutated(ctx)
 	store := ctx.KVStore(k.storeKey)
 	key := types.PendingSendKey(port, channel, sequence, scope, int32(timeframeType), timeframeDuration)
 	store.Set(key, sdk.Uint64ToBigEndian(uint64(windowStart)))
@@ -33,6 +34,9 @@ func (k Keeper) DeletePendingSend(ctx sdk.Context, port, channel string, sequenc
 		keys = append(keys, append([]byte(nil), iterator.Key()...))
 	}
 	iterator.Close()
+	if len(keys) > 0 {
+		markMutated(ctx)
+	}
 	for _, key := range keys {
 		store.Delete(key)
 	}

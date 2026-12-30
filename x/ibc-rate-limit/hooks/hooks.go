@@ -131,9 +131,9 @@ func (h *RateLimitOverrideHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware,
 	// Extract sender address (from packet data)
 	senderAddr := data.Sender
 
-	// Check rate limit for inflow
+	// Check rate limit for inflow and capture request-scoped snapshot
 	channelID := packet.GetDestChannel()
-	rateLimitAck := h.keeper.CheckRateLimit(ctx, channelID, denom, amount, true, senderAddr)
+	rateLimitAck, snap := h.keeper.CheckRateLimitWithSnapshot(ctx, channelID, denom, amount, true, senderAddr)
 	if !rateLimitAck.Success() {
 		// Rate limit exceeded - reject packet
 		h.keeper.Logger(ctx).Error("rate limit exceeded, rejecting packet",
@@ -146,15 +146,30 @@ func (h *RateLimitOverrideHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware,
 		return rateLimitAck
 	}
 
-	// Rate limit check passed, process packet
-	ack := im.App.OnRecvPacket(ctx, channelVersion, packet, relayer)
+	// Track any re-entrant rate-limit KVStore mutations performed during
+	// im.App.OnRecvPacket (e.g. PFM forward or custom-hooks outbound sends).
+	execCtx, tracker := keeper.WithMutationTracker(ctx)
 
-	// If packet was successful, update all tracking
+	// Rate limit check passed, process packet
+	ack := im.App.OnRecvPacket(execCtx, channelVersion, packet, relayer)
+
+	// If packet was successful, update all tracking (and pending record if async)
 	if ack == nil || ack.Success() {
-		h.updateTrackingAfterTransfer(ctx, channelID, denom, amount, true, senderAddr)
-		if ack == nil {
-			h.recordPendingTransfer(ctx, packet.GetDestPort(), channelID, packet.GetSequence(), denom, senderAddr, true)
+		if tracker.Mutated() {
+			snap = nil
 		}
+		h.keeper.ApplyTransferTracking(
+			ctx,
+			packet.GetDestPort(),
+			channelID,
+			packet.GetSequence(),
+			denom,
+			amount,
+			true,
+			senderAddr,
+			ack == nil,
+			snap,
+		)
 	}
 
 	return ack
@@ -182,8 +197,8 @@ func (h *RateLimitOverrideHooks) SendPacketOverride(i ibchooks.ICS4Middleware, c
 	// Extract sender address (from packet data)
 	senderAddr := packetData.Sender
 
-	// Check rate limit for outflow
-	ack := h.keeper.CheckRateLimit(ctx, sourceChannel, denom, amount, false, senderAddr)
+	// Check rate limit for outflow and capture request-scoped snapshot
+	ack, snap := h.keeper.CheckRateLimitWithSnapshot(ctx, sourceChannel, denom, amount, false, senderAddr)
 	if !ack.Success() {
 		// Rate limit exceeded - reject send
 		h.keeper.Logger(ctx).Error("rate limit exceeded, rejecting send",
@@ -203,12 +218,27 @@ func (h *RateLimitOverrideHooks) SendPacketOverride(i ibchooks.ICS4Middleware, c
 		return 0, fmt.Errorf("rate limit exceeded: channel=%s, denom=%s, amount=%s, sender=%s", sourceChannel, denom, amount.String(), senderAddr)
 	}
 
+	execCtx, tracker := keeper.WithMutationTracker(ctx)
+
 	// Rate limit check passed, send packet
-	seq, err := i.SendPacketNext(ctx, sourcePort, sourceChannel, timeoutHeight, timeoutTimestamp, data)
+	seq, err := i.SendPacketNext(execCtx, sourcePort, sourceChannel, timeoutHeight, timeoutTimestamp, data)
 	if err == nil {
-		// Update all tracking (negative for outflow)
-		h.updateTrackingAfterTransfer(ctx, sourceChannel, denom, amount.Neg(), false, senderAddr)
-		h.recordPendingSend(ctx, sourcePort, sourceChannel, seq, denom, senderAddr)
+		if tracker.Mutated() {
+			snap = nil
+		}
+		// Update all tracking (negative for outflow) and record pending send in one pass
+		h.keeper.ApplyTransferTracking(
+			ctx,
+			sourcePort,
+			sourceChannel,
+			seq,
+			denom,
+			amount.Neg(),
+			false,
+			senderAddr,
+			true,
+			snap,
+		)
 	}
 
 	return seq, err
@@ -371,8 +401,7 @@ func (h *RateLimitOverrideHooks) refundTransferTracking(ctx sdk.Context, packet 
 			if !found {
 				continue
 			}
-			h.keeper.ResetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-			window, _ := h.keeper.GetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+			window := h.keeper.ResetAndGetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
 			if window.WindowStart != debitedAt {
 				continue
 			}
@@ -391,8 +420,7 @@ func (h *RateLimitOverrideHooks) refundTransferTracking(ctx sdk.Context, packet 
 				if !found {
 					continue
 				}
-				h.keeper.ResetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-				window, _ := h.keeper.GetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				window := h.keeper.ResetAndGetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
 				if window.WindowStart != debitedAt {
 					continue
 				}
@@ -417,49 +445,7 @@ func (h *RateLimitOverrideHooks) refundTransferTracking(ctx sdk.Context, packet 
 
 // updateTrackingAfterTransfer updates all tracking across every matching config after a successful transfer
 func (h *RateLimitOverrideHooks) updateTrackingAfterTransfer(ctx sdk.Context, channelID, denom string, amount sdkmath.Int, isInflow bool, senderAddr string) {
-	params := h.keeper.GetParams(ctx)
-	configs := params.FindMatchingConfigs(channelID, denom)
-
-	if len(configs) == 0 {
-		return // No config, no tracking
-	}
-
-	for _, config := range configs {
-		flowChannel := config.FlowChannelID(channelID)
-
-		// Update multiple timeframe supply shift limits
-		for _, limit := range config.SupplyShiftLimits {
-			if limit.MaxAmount.IsZero() {
-				continue
-			}
-			h.keeper.ResetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-			flow, _ := h.keeper.GetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-			flow.NetFlow = flow.NetFlow.Add(amount)
-			h.keeper.SetChannelFlowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, flow)
-		}
-
-		// Update unique sender tracking (only for inflows)
-		if isInflow && senderAddr != "" {
-			for _, limit := range config.UniqueSenderLimits {
-				if limit.MaxUniqueSenders == 0 {
-					continue
-				}
-				h.keeper.ResetUniqueSendersWindow(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-				h.keeper.AddUniqueSender(ctx, flowChannel, denom, senderAddr, limit.TimeframeType, limit.TimeframeDuration)
-			}
-		}
-
-		// Update per-address tracking
-		if senderAddr != "" {
-			for _, limit := range config.AddressLimits {
-				h.keeper.ResetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-				data, _ := h.keeper.GetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-				data.TransferCount++
-				data.TotalAmount = data.TotalAmount.Add(amount.Abs()) // Use absolute value for tracking
-				h.keeper.SetAddressTransferData(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration, data)
-			}
-		}
-	}
+	h.keeper.ApplyTransferTracking(ctx, "", channelID, 0, denom, amount, isInflow, senderAddr, false, nil)
 }
 
 // extractDenomFromPacketOnRecv extracts the local denom from a received packet
