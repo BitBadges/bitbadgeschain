@@ -15,7 +15,6 @@ import (
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
 	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
-	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
 // SwapExactAmountIn is an internal method for swapping an exact amount of tokens
@@ -346,41 +345,16 @@ func (k Keeper) updatePoolForSwap(
 		}
 	}
 
-	var (
-		colByDenom     map[string]*tokenizationtypes.TokenCollection
-		poolBalByColID map[string]*tokenizationtypes.UserBalanceStore
-		balHintsValid  = true
-	)
-	recordAliasHints := func(hints []tokenizationkeeper.AliasPoolTransferHint) {
-		for _, h := range hints {
-			if h.Collection != nil {
-				if colByDenom == nil {
-					colByDenom = make(map[string]*tokenizationtypes.TokenCollection, 2)
-				}
-				colByDenom[h.Denom] = h.Collection
-			}
-			if h.PoolBalance == nil {
-				// Nested alias transfer or custom checker may have mutated balances;
-				// invalidate all cached pool balances so invariant check reloads from KVStore.
-				balHintsValid = false
-				poolBalByColID = nil
-				continue
-			}
-			if balHintsValid && h.Collection != nil {
-				if poolBalByColID == nil {
-					poolBalByColID = make(map[string]*tokenizationtypes.UserBalanceStore, 2)
-				}
-				poolBalByColID[h.Collection.CollectionId.String()] = h.PoolBalance
-			}
-		}
-	}
+	var aliasHintsArr [2]tokenizationkeeper.AliasPoolTransferHint
+	aliasHints := aliasHintsArr[:0]
+	balHintsValid := true
 
 	// 2. Send tokenIn from sender to pool
 	inHints, err := k.tokenizationKeeper.SendCoinsToPoolWithAliasRoutingWithHints(ctx, sender, poolAddress, tokensIn)
 	if err != nil {
 		return err
 	}
-	recordAliasHints(inHints)
+	aliasHints = appendAliasHints(aliasHints, &balHintsValid, inHints)
 
 	// 3. Send (tokenOut - fees) from pool to sender
 	tokenOutToSender := tokenOut.Amount.Sub(totalFeeAmount)
@@ -390,7 +364,7 @@ func (k Keeper) updatePoolForSwap(
 		if err != nil {
 			return err
 		}
-		recordAliasHints(outHints)
+		aliasHints = appendAliasHints(aliasHints, &balHintsValid, outHints)
 	}
 
 	// 4. Send fees from pool to affiliates
@@ -407,7 +381,7 @@ func (k Keeper) updatePoolForSwap(
 				if err != nil {
 					return fmt.Errorf("failed to send affiliate fee to %s: %w", affiliate.Address, err)
 				}
-				recordAliasHints(affHints)
+				aliasHints = appendAliasHints(aliasHints, &balHintsValid, affHints)
 
 				// Emit event for affiliate fee distribution
 				ctx.EventManager().EmitEvent(
@@ -435,7 +409,7 @@ func (k Keeper) updatePoolForSwap(
 
 	// Global pool invariant check: ensure pool has enough underlying assets for all recorded liquidity
 	// This check happens after liquidity increments/decrements
-	err = k.checkPoolLiquidityInvariantWithHints(ctx, pool, colByDenom, poolBalByColID)
+	err = k.checkPoolLiquidityInvariantWithHints(ctx, pool, aliasHints, balHintsValid)
 	if err != nil {
 		return err
 	}

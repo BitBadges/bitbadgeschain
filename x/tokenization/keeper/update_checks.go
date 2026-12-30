@@ -82,6 +82,9 @@ func addTimelineTimeToDetails(details *types.UniversalPermissionDetails, timelin
 }
 
 func (k Keeper) CheckIfActionPermissionPermits(ctx sdk.Context, permissions []*types.ActionPermission, permissionStr string) error {
+	if len(permissions) == 0 {
+		return nil
+	}
 	castedPermissions, err := k.CastActionPermissionToUniversalPermission(permissions)
 	if err != nil {
 		return err
@@ -93,6 +96,9 @@ func (k Keeper) CheckIfActionPermissionPermits(ctx sdk.Context, permissions []*t
 }
 
 func (k Keeper) CheckIfTokenIdsActionPermissionPermits(ctx sdk.Context, detailsToCheck []*types.UniversalPermissionDetails, permissions []*types.TokenIdsActionPermission, permissionStr string) error {
+	if len(permissions) == 0 || len(detailsToCheck) == 0 {
+		return nil
+	}
 	castedPermissions, err := k.CastTokenIdsActionPermissionToUniversalPermission(permissions)
 	if err != nil {
 		return err
@@ -102,6 +108,9 @@ func (k Keeper) CheckIfTokenIdsActionPermissionPermits(ctx sdk.Context, detailsT
 }
 
 func (k Keeper) CheckIfCollectionApprovalPermissionPermits(ctx sdk.Context, detailsToCheck []*types.UniversalPermissionDetails, permissions []*types.CollectionApprovalPermission, permissionStr string) error {
+	if len(permissions) == 0 || len(detailsToCheck) == 0 {
+		return nil
+	}
 	castedPermissions, err := k.CastCollectionApprovalPermissionToUniversalPermission(ctx, permissions)
 	if err != nil {
 		return err
@@ -111,6 +120,9 @@ func (k Keeper) CheckIfCollectionApprovalPermissionPermits(ctx sdk.Context, deta
 }
 
 func (k Keeper) CheckIfUserOutgoingApprovalPermissionPermits(ctx sdk.Context, detailsToCheck []*types.UniversalPermissionDetails, permissions []*types.UserOutgoingApprovalPermission, permissionStr string) error {
+	if len(permissions) == 0 || len(detailsToCheck) == 0 {
+		return nil
+	}
 	castedPermissions, err := k.CastUserOutgoingApprovalPermissionToUniversalPermission(ctx, permissions)
 	if err != nil {
 		return err
@@ -120,6 +132,9 @@ func (k Keeper) CheckIfUserOutgoingApprovalPermissionPermits(ctx sdk.Context, de
 }
 
 func (k Keeper) CheckIfUserIncomingApprovalPermissionPermits(ctx sdk.Context, detailsToCheck []*types.UniversalPermissionDetails, permissions []*types.UserIncomingApprovalPermission, permissionStr string) error {
+	if len(permissions) == 0 || len(detailsToCheck) == 0 {
+		return nil
+	}
 	castedPermissions, err := k.CastUserIncomingApprovalPermissionToUniversalPermission(ctx, permissions)
 	if err != nil {
 		return err
@@ -129,8 +144,14 @@ func (k Keeper) CheckIfUserIncomingApprovalPermissionPermits(ctx sdk.Context, de
 }
 
 func CheckNotForbiddenForAllOverlaps(ctx sdk.Context, castedPermissions []*types.UniversalPermission, detailsToCheck []*types.UniversalPermissionDetails, permissionStr string) error {
+	if len(castedPermissions) == 0 || len(detailsToCheck) == 0 {
+		return nil
+	}
 	// Get the permissions first match only and apply dummy values to detailsToCheck if nil or missing
 	permissionDetails := types.GetFirstMatchOnly(ctx, castedPermissions)
+	if len(permissionDetails) == 0 {
+		return nil
+	}
 	for i, detailToCheck := range detailsToCheck {
 		detailsToCheck[i] = types.AddDefaultsIfNil(detailToCheck)
 	}

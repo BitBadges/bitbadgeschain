@@ -138,6 +138,57 @@ func (k Keeper) DeductAndGetUserApprovals(
 	)
 }
 
+type recordedApprovalError struct {
+	idx int
+	msg string
+}
+
+type approvalErrorRecorder struct {
+	potentialErrors []string
+	recordedErrors  []recordedApprovalError
+}
+
+func (r *approvalErrorRecorder) add(isExplicitlyPrioritized bool, idx int, errorMsg string) {
+	r.recordedErrors = append(r.recordedErrors, recordedApprovalError{idx: idx, msg: errorMsg})
+	if isExplicitlyPrioritized {
+		r.potentialErrors = append(r.potentialErrors, errorMsg)
+	}
+}
+
+type lazyTransferDigest struct {
+	fromAddress              string
+	toAddress                string
+	originalTransferBalances []*types.Balance
+	origBalancesCopy         *[]*types.Balance
+	cachedDigest             string
+	hasDigest                bool
+}
+
+func (d *lazyTransferDigest) get(evalCtx sdk.Context) (string, error) {
+	if d.hasDigest {
+		return d.cachedDigest, nil
+	}
+	if *d.origBalancesCopy == nil {
+		*d.origBalancesCopy = types.DeepCopyBalances(d.originalTransferBalances)
+	}
+	digest, err := types.ComputeTransferDigestWithCtx(evalCtx, d.fromAddress, d.toAddress, *d.origBalancesCopy)
+	if err != nil {
+		return "", err
+	}
+	d.cachedDigest = digest
+	d.hasDigest = true
+	return d.cachedDigest, nil
+}
+
+func rollbackApprovalAtomic(atomic *evmcompat.AtomicContext, eventTracking *EventTracking, coinTransfersStart int) {
+	if atomic != nil {
+		atomic.Rollback()
+		if eventTracking != nil && eventTracking.CoinTransfers != nil {
+			*eventTracking.CoinTransfers = (*eventTracking.CoinTransfers)[:coinTransfersStart]
+		}
+	}
+}
+
 func (k Keeper) deductAndGetUserApprovals(
 	ctx sdk.Context,
 	collection *types.TokenCollection,
@@ -159,19 +210,13 @@ func (k Keeper) deductAndGetUserApprovals(
 	// Lazily isolate originalTransferBalances only when an approval with ApprovalCriteria
 	// actually references it (digest, predetermined balances, or approval trackers).
 	var origBalancesCopy []*types.Balance
-	getOriginalTransferBalances := func() []*types.Balance {
-		if origBalancesCopy == nil {
-			origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
-		}
-		return origBalancesCopy
-	}
 
 	remainingBalances := types.DeepCopyNonZeroBalances(transfer.Balances) // Keep a running tally of all the tokens we still have to handle
 	if len(remainingBalances) == 0 {
 		return []*UserApprovalsToCheck{}, sdkerrors.Wrapf(types.ErrInvalidTransfers, "transfer balances cannot be empty")
 	}
-	prioritizedByID := buildPrioritizedApprovalsMap(transfer.PrioritizedApprovals, approvalLevel, approverAddress)
-	approvals, err := filterApprovalsWithPrioritizedMap(_approvals, transfer, approvalLevel, approverAddress, prioritizedByID)
+	prioritized := buildPrioritizedApprovalsLookup(transfer.PrioritizedApprovals, approvalLevel, approverAddress)
+	approvals, err := filterApprovalsWithPrioritizedLookup(_approvals, transfer, approvalLevel, approverAddress, &prioritized)
 	if err != nil {
 		return []*UserApprovalsToCheck{}, err
 	}
@@ -179,38 +224,12 @@ func (k Keeper) deductAndGetUserApprovals(
 	// Lazily compute and cache the canonical transfer digest at most once per
 	// (fromAddress, toAddress, originalTransferBalances) leg across all approvals,
 	// VotingChallenges, ETHSignatureChallenges, and resetAfterExecution.
-	var (
-		cachedTransferDigest string
-		hasTransferDigest    bool
-	)
-	getTransferDigest := func(evalCtx sdk.Context) (string, error) {
-		if hasTransferDigest {
-			return cachedTransferDigest, nil
-		}
-		digest, digestErr := types.ComputeTransferDigestWithCtx(evalCtx, fromAddress, toAddress, getOriginalTransferBalances())
-		if digestErr != nil {
-			return "", digestErr
-		}
-		cachedTransferDigest = digest
-		hasTransferDigest = true
-		return cachedTransferDigest, nil
-	}
+	// Allocated only when an approval actually has VotingChallenges or ETHSignatureChallenges,
+	// preventing closure capture from escaping local variables to the heap on the hot path.
+	var digestState *lazyTransferDigest
 
-	type recordedApprovalError struct {
-		idx int
-		msg string
-	}
-	var potentialErrors []string
-	var recordedErrors []recordedApprovalError
+	var errRec approvalErrorRecorder
 	var addrMismatchErrMsg string
-
-	// Helper function to add potential errors for prioritized approvals
-	addPotentialError := func(isExplicitlyPrioritized bool, idx int, errorMsg string) {
-		recordedErrors = append(recordedErrors, recordedApprovalError{idx: idx, msg: errorMsg})
-		if isExplicitlyPrioritized {
-			potentialErrors = append(potentialErrors, errorMsg)
-		}
-	}
 
 	var approvalIdxsCheckedArr [8]int
 	approvalIdxsChecked := approvalIdxsCheckedArr[:0] // We keep track of the indexes of the approvals that we have checked
@@ -251,7 +270,7 @@ func (k Keeper) deductAndGetUserApprovals(
 			approvalUserSettings = approval.ApprovalCriteria.UserApprovalSettings
 		}
 
-		_, isExplicitlyPrioritized := prioritizedByID[approval.ApprovalId]
+		_, isExplicitlyPrioritized := prioritized.get(approval.ApprovalId)
 
 		// Initial checks: Make sure (from, to, initiatedBy) match the approval's collection list IDs
 		doAddressesMatch := k.CheckIfAddressesMatchCollectionListIds(ctx, approval, fromAddress, toAddress, initiatedBy)
@@ -259,7 +278,7 @@ func (k Keeper) deductAndGetUserApprovals(
 			if addrMismatchErrMsg == "" {
 				addrMismatchErrMsg = fmt.Sprintf("addresses do not match (from, to, initiatedBy): %s, %s, %s", fromAddress, toAddress, initiatedBy)
 			}
-			addPotentialError(isExplicitlyPrioritized, idx, addrMismatchErrMsg)
+			errRec.add(isExplicitlyPrioritized, idx, addrMismatchErrMsg)
 			continue
 		}
 
@@ -278,7 +297,7 @@ func (k Keeper) deductAndGetUserApprovals(
 			if isBackingTransfer {
 				// If approvalCriteria is nil, AllowBackedMinting defaults to false
 				if approval.ApprovalCriteria == nil || !approval.ApprovalCriteria.AllowBackedMinting {
-					addPotentialError(isExplicitlyPrioritized, idx, "collection approval does not allow backed minting operations")
+					errRec.add(isExplicitlyPrioritized, idx, "collection approval does not allow backed minting operations")
 					continue
 				}
 			}
@@ -286,7 +305,7 @@ func (k Keeper) deductAndGetUserApprovals(
 			if isWrappingTransfer {
 				// If approvalCriteria is nil, AllowSpecialWrapping defaults to false
 				if approval.ApprovalCriteria == nil || !approval.ApprovalCriteria.AllowSpecialWrapping {
-					addPotentialError(isExplicitlyPrioritized, idx, "collection approval does not allow special wrapping operations")
+					errRec.add(isExplicitlyPrioritized, idx, "collection approval does not allow special wrapping operations")
 					continue
 				}
 			}
@@ -302,12 +321,12 @@ func (k Keeper) deductAndGetUserApprovals(
 		}
 		currTimeFound, err := types.SearchUintRangesForUint64(currTimeU64, approval.TransferTimes)
 		if !currTimeFound || err != nil {
-			addPotentialError(isExplicitlyPrioritized, idx, "transfer time not in range")
+			errRec.add(isExplicitlyPrioritized, idx, "transfer time not in range")
 			continue
 		}
 
 		if len(approval.TokenIds) == 0 {
-			addPotentialError(isExplicitlyPrioritized, idx, "approval has no token ids")
+			errRec.add(isExplicitlyPrioritized, idx, "approval has no token ids")
 			continue
 		}
 
@@ -383,14 +402,6 @@ func (k Keeper) deductAndGetUserApprovals(
 			if atomic != nil && eventTracking != nil && eventTracking.CoinTransfers != nil {
 				coinTransfersStart = len(*eventTracking.CoinTransfers)
 			}
-			rollbackOnFailure := func() {
-				if atomic != nil {
-					atomic.Rollback()
-					if eventTracking != nil && eventTracking.CoinTransfers != nil {
-						*eventTracking.CoinTransfers = (*eventTracking.CoinTransfers)[:coinTransfersStart]
-					}
-				}
-			}
 
 			// Run all applicable checkers dynamically (includes basic validation and approval criteria).
 			// VotingChallenges are evaluated separately after predetermined-balance / allowAmountScaling
@@ -401,25 +412,25 @@ func (k Keeper) deductAndGetUserApprovals(
 			}
 			if checkerName, detErrMsg, checkErr := k.runApprovalCriteriaCheckers(cachedCtx, approval, collection, toAddress, fromAddress, initiatedBy, approvalLevel, approverAddress, transfer.MerkleProofs, transfer.EthSignatureProofs, transfer.Memo, isExplicitlyPrioritized, ranCustomCheckerPtr); checkErr != nil {
 				if detErrMsg != "" {
-					addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: %s", checkerName, detErrMsg))
+					errRec.add(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: %s", checkerName, detErrMsg))
 				} else {
-					addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: approval criteria check failed", checkerName))
+					errRec.add(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: approval criteria check failed", checkerName))
 				}
-				rollbackOnFailure()
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				continue
 			}
 
 			// Get max balances allowed for this approvalCriteria element
 			transferBalancesToCheck, err := getBalancesForIdsFn(cachedCtx, approval.TokenIds, approval.OwnershipTimes, remainingBalances)
 			if err != nil {
-				rollbackOnFailure()
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				return []*UserApprovalsToCheck{}, sdkerrors.Wrapf(err, "transfer disallowed: err fetching balances for transfer: attempting to transfer ID %s", approval.TokenIds[0].Start.String())
 			}
 
 			transferBalancesToCheck = types.FilterZeroBalances(transferBalancesToCheck)
 			if len(transferBalancesToCheck) == 0 {
-				addPotentialError(isExplicitlyPrioritized, idx, "no balances to check")
-				rollbackOnFailure()
+				errRec.add(isExplicitlyPrioritized, idx, "no balances to check")
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				continue
 			}
 
@@ -428,10 +439,13 @@ func (k Keeper) deductAndGetUserApprovals(
 			hasPredeterminedBalances := approvalCriteria.PredeterminedBalances != nil &&
 				!types.PredeterminedBalancesIsBasicallyNil(approvalCriteria.PredeterminedBalances)
 			if hasPredeterminedBalances {
-				if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, getOriginalTransferBalances(), false) {
-					addPotentialError(isExplicitlyPrioritized, idx,
+				if origBalancesCopy == nil {
+					origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
+				}
+				if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, origBalancesCopy, false) {
+					errRec.add(isExplicitlyPrioritized, idx,
 						"predetermined balances require the full transfer to match this approval (no splitting)")
-					rollbackOnFailure()
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 					continue
 				}
 			}
@@ -444,29 +458,32 @@ func (k Keeper) deductAndGetUserApprovals(
 				!types.IsSequentialTransferBasicallyNil(approvalCriteria.PredeterminedBalances.IncrementedBalances) &&
 				approvalCriteria.PredeterminedBalances.IncrementedBalances.AllowAmountScaling {
 
+				if origBalancesCopy == nil {
+					origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
+				}
 				baseBalances := approvalCriteria.PredeterminedBalances.IncrementedBalances.StartBalances
 				scalingMultiplier, scalingErr := k.calculateConversionMultiplier(
 					cachedCtx,
-					getOriginalTransferBalances(),
+					origBalancesCopy,
 					baseBalances,
 				)
 				if scalingErr != nil {
-					addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: transfer is not an evenly divisible multiple of the base balance")
-					rollbackOnFailure()
+					errRec.add(isExplicitlyPrioritized, idx, "amount scaling: transfer is not an evenly divisible multiple of the base balance")
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 					continue
 				}
 
 				// Enforce maxScalingMultiplier cap
 				maxMul := approvalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier
 				if maxMul.IsNil() || isUintZero(maxMul) {
-					addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: max scaling multiplier is not set")
-					rollbackOnFailure()
+					errRec.add(isExplicitlyPrioritized, idx, "amount scaling: max scaling multiplier is not set")
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 					continue
 				}
 
 				if scalingMultiplier.GT(maxMul) {
-					addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: multiplier exceeds maximum allowed")
-					rollbackOnFailure()
+					errRec.add(isExplicitlyPrioritized, idx, "amount scaling: multiplier exceeds maximum allowed")
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 					continue
 				}
 
@@ -474,10 +491,20 @@ func (k Keeper) deductAndGetUserApprovals(
 					var scaleErr error
 					coinTransfersToExecute, scaleErr = scaleCoinTransfers(approvalCriteria.CoinTransfers, scalingMultiplier)
 					if scaleErr != nil {
-						addPotentialError(isExplicitlyPrioritized, idx, scaleErr.Error())
-						rollbackOnFailure()
+						errRec.add(isExplicitlyPrioritized, idx, scaleErr.Error())
+						rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 						continue
 					}
+				}
+			}
+
+			needDigestGetter := len(approvalCriteria.VotingChallenges) > 0 || len(approvalCriteria.EthSignatureChallenges) > 0
+			if needDigestGetter && digestState == nil {
+				digestState = &lazyTransferDigest{
+					fromAddress:              fromAddress,
+					toAddress:                toAddress,
+					originalTransferBalances: originalTransferBalances,
+					origBalancesCopy:         &origBalancesCopy,
 				}
 			}
 
@@ -493,15 +520,15 @@ func (k Keeper) deductAndGetUserApprovals(
 					initiatedBy,
 					approvalLevel,
 					approverAddress,
-					getTransferDigest,
+					digestState.get,
 				)
 				if err != nil {
 					if detErrMsg != "" {
-						addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("VotingChallenges: %s", detErrMsg))
+						errRec.add(isExplicitlyPrioritized, idx, fmt.Sprintf("VotingChallenges: %s", detErrMsg))
 					} else {
-						addPotentialError(isExplicitlyPrioritized, idx, "VotingChallenges: approval criteria check failed")
+						errRec.add(isExplicitlyPrioritized, idx, "VotingChallenges: approval criteria check failed")
 					}
-					rollbackOnFailure()
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 					continue
 				}
 			}
@@ -510,11 +537,11 @@ func (k Keeper) deductAndGetUserApprovals(
 			detErrMsg, err := k.ExecuteCoinTransfers(cachedCtx, coinTransfersToExecute, transferMetadata, eventTracking.CoinTransfers, collection, userApprovalSettings)
 			if err != nil {
 				if detErrMsg != "" {
-					addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
+					errRec.add(isExplicitlyPrioritized, idx, detErrMsg)
 				} else {
-					addPotentialError(isExplicitlyPrioritized, idx, "coin transfer error")
+					errRec.add(isExplicitlyPrioritized, idx, "coin transfer error")
 				}
-				rollbackOnFailure()
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				continue
 			}
 
@@ -529,31 +556,33 @@ func (k Keeper) deductAndGetUserApprovals(
 			)
 			if err != nil {
 				if detErrMsg != "" {
-					addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
+					errRec.add(isExplicitlyPrioritized, idx, detErrMsg)
 				} else {
-					addPotentialError(isExplicitlyPrioritized, idx, "merkle challenge error")
+					errRec.add(isExplicitlyPrioritized, idx, "merkle challenge error")
 				}
-				rollbackOnFailure()
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				continue
 			}
 
 			// Handle ETH signature challenges on cached context
-			detErrMsg, err = k.HandleETHSignatureChallenges(
-				cachedCtx,
-				collection.CollectionId,
-				transfer,
-				approval,
-				transferMetadata,
-				getTransferDigest,
-			)
-			if err != nil {
-				if detErrMsg != "" {
-					addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
-				} else {
-					addPotentialError(isExplicitlyPrioritized, idx, "eth signature challenge error")
+			if len(approvalCriteria.EthSignatureChallenges) > 0 {
+				detErrMsg, err = k.HandleETHSignatureChallenges(
+					cachedCtx,
+					collection.CollectionId,
+					transfer,
+					approval,
+					transferMetadata,
+					digestState.get,
+				)
+				if err != nil {
+					if detErrMsg != "" {
+						errRec.add(isExplicitlyPrioritized, idx, detErrMsg)
+					} else {
+						errRec.add(isExplicitlyPrioritized, idx, "eth signature challenge error")
+					}
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					continue
 				}
-				rollbackOnFailure()
-				continue
 			}
 
 			// Initialize default values if ApprovalAmounts or MaxNumTransfers are nil
@@ -577,71 +606,83 @@ func (k Keeper) deductAndGetUserApprovals(
 			}
 			approvedAddresses := [4]string{"", toAddress, fromAddress, initiatedBy}
 
-			// Get max balances allowed for this approvalCriteria element
-			// Use original context for GetMaxPossible since it reads current approval tracker state
-			// (which may have been modified by previous transfers in the same transaction).
+			// Get max balances allowed for this approvalCriteria element.
 			// Cache each slot's raw + reset ApprovalTracker and computed tally so
 			// IncrementApprovalsAndAssertWithinThreshold reuses them without redundant KV reads.
+			// When approvedAmounts[i] is zero (unrestricted), transferBalancesToCheck is already
+			// a non-zero subset of remainingBalances <= transfer.Balances, so intersecting with
+			// transfer.Balances is a no-op and can be skipped directly.
 			var preloadedTrackers [4]cachedAmountsTracker
+			hadApprovedAmount := false
 			failed := false
 			for i, trackerType := range trackerTypeNames {
-				var maxPossible []*types.Balance
 				if approvedAmounts[i].IsNil() || isUintZero(approvedAmounts[i]) {
-					// Fast path: GetMaxPossible returns DeepCopyBalances(transfer.Balances) with no
-					// store reads or gas metering; GetOverlappingBalances reads it without mutation.
-					maxPossible = transfer.Balances
-				} else {
-					var detErrMsg string
-					detErrMsg, maxPossible, err = k.getMaxPossibleWithCache(
-						cachedCtx,
-						collection,
-						approval,
-						transfer,
-						getOriginalTransferBalances(),
-						approvedAmounts[i],
-						challengeNumIncrements,
-						transferMetadata,
-						trackerType,
-						approvedAddresses[i],
-						&preloadedTrackers[i],
-					)
-					if err != nil {
-						if detErrMsg != "" {
-							addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
-						} else {
-							addPotentialError(isExplicitlyPrioritized, idx, "get max possible error")
-						}
-						failed = true
-						break
+					continue
+				}
+				hadApprovedAmount = true
+				if origBalancesCopy == nil {
+					origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
+				}
+				var (
+					detErrMsg   string
+					maxPossible []*types.Balance
+				)
+				detErrMsg, maxPossible, err = k.getMaxPossibleWithCache(
+					cachedCtx,
+					collection,
+					approval,
+					transfer,
+					origBalancesCopy,
+					approvedAmounts[i],
+					challengeNumIncrements,
+					transferMetadata,
+					trackerType,
+					approvedAddresses[i],
+					&preloadedTrackers[i],
+				)
+				if err != nil {
+					if detErrMsg != "" {
+						errRec.add(isExplicitlyPrioritized, idx, detErrMsg)
+					} else {
+						errRec.add(isExplicitlyPrioritized, idx, "get max possible error")
 					}
+					failed = true
+					break
 				}
 
 				// Get max allowed by remaining balances to check
 				transferBalancesToCheck, err = types.GetOverlappingBalances(cachedCtx, maxPossible, transferBalancesToCheck)
 				if err != nil {
-					addPotentialError(isExplicitlyPrioritized, idx, "get overlapping balances error")
+					errRec.add(isExplicitlyPrioritized, idx, "get overlapping balances error")
 					failed = true
 					break
 				}
 			}
 			if failed {
-				rollbackOnFailure()
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				continue
 			}
 
-			transferBalancesToCheck = types.FilterZeroBalances(transferBalancesToCheck)
-			if len(transferBalancesToCheck) == 0 {
-				addPotentialError(isExplicitlyPrioritized, idx, "no balances found for approval")
-				rollbackOnFailure()
-				continue
-			}
+			if hadApprovedAmount {
+				transferBalancesToCheck = types.FilterZeroBalances(transferBalancesToCheck)
+				if len(transferBalancesToCheck) == 0 {
+					errRec.add(isExplicitlyPrioritized, idx, "no balances found for approval")
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					continue
+				}
 
-			// Re-verify predetermined balances cannot split after ApprovalAmounts truncation.
-			if hasPredeterminedBalances && !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, getOriginalTransferBalances(), false) {
-				addPotentialError(isExplicitlyPrioritized, idx,
-					"predetermined balances require the full transfer to match this approval (no splitting)")
-				rollbackOnFailure()
-				continue
+				// Re-verify predetermined balances cannot split after ApprovalAmounts truncation.
+				if hasPredeterminedBalances {
+					if origBalancesCopy == nil {
+						origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
+					}
+					if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, origBalancesCopy, false) {
+						errRec.add(isExplicitlyPrioritized, idx,
+							"predetermined balances require the full transfer to match this approval (no splitting)")
+						rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+						continue
+					}
+				}
 			}
 
 			// Increment approvals and assert within threshold on cached context
@@ -652,21 +693,24 @@ func (k Keeper) deductAndGetUserApprovals(
 			for i, trackerType := range trackerTypeNames {
 				var origForTracker []*types.Balance
 				if hasPredeterminedBalances {
-					origForTracker = getOriginalTransferBalances()
+					if origBalancesCopy == nil {
+						origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
+					}
+					origForTracker = origBalancesCopy
 				}
 				detErrMsg, err := k.incrementApprovalsAndAssertWithinThresholdWithCache(cachedCtx, collection, approval, origForTracker, approvedAmounts[i], maxNumTransfers[i], transferBalancesToCheck, challengeNumIncrements, transferMetadata, trackerType, approvedAddresses[i], precalculationOptions, &preloadedTrackers[i])
 				if err != nil {
 					if detErrMsg != "" {
-						addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
+						errRec.add(isExplicitlyPrioritized, idx, detErrMsg)
 					} else {
-						addPotentialError(isExplicitlyPrioritized, idx, "increment approval and assert within threshold error")
+						errRec.add(isExplicitlyPrioritized, idx, "increment approval and assert within threshold error")
 					}
 					failed = true
 					break
 				}
 			}
 			if failed {
-				rollbackOnFailure()
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				continue
 			}
 
@@ -674,8 +718,8 @@ func (k Keeper) deductAndGetUserApprovals(
 			// This is just a local calculation, no state change
 			remainingBalances, err = types.SubtractBalances(cachedCtx, transferBalancesToCheck, remainingBalances)
 			if err != nil {
-				addPotentialError(isExplicitlyPrioritized, idx, "error subtracting balances")
-				rollbackOnFailure()
+				errRec.add(isExplicitlyPrioritized, idx, "error subtracting balances")
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 				continue
 			}
 			remainingDirty = true
@@ -688,14 +732,14 @@ func (k Keeper) deductAndGetUserApprovals(
 					if challenge != nil && challenge.ResetAfterExecution {
 						resetDigest := ""
 						if challenge.BindTransferPayload {
-							resetDigest, err = getTransferDigest(cachedCtx)
+							resetDigest, err = digestState.get(cachedCtx)
 							if err != nil {
-								rollbackOnFailure()
+								rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 								return nil, sdkerrors.Wrapf(err, "failed to compute transfer digest for reset after execution on proposal %s", challenge.ProposalId)
 							}
 						}
 						if err := deleteAllVotesFn(k, cachedCtx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, resetDigest, challenge.Voters); err != nil {
-							rollbackOnFailure()
+							rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
 							return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
 						}
 					}
@@ -743,8 +787,8 @@ func (k Keeper) deductAndGetUserApprovals(
 
 	// If we didn't find a successful approval, we throw
 	if len(remainingBalances) > 0 {
-		errorsWithIdx := make([]ErrorWithIdx, 0, len(recordedErrors))
-		for _, rec := range recordedErrors {
+		errorsWithIdx := make([]ErrorWithIdx, 0, len(errRec.recordedErrors))
+		for _, rec := range errRec.recordedErrors {
 			if n := len(errorsWithIdx); n > 0 && errorsWithIdx[n-1].Idx == rec.idx {
 				errorsWithIdx[n-1].ErrorMsgs = append(errorsWithIdx[n-1].ErrorMsgs, rec.msg)
 			} else {
@@ -754,7 +798,7 @@ func (k Keeper) deductAndGetUserApprovals(
 		// If we used approvals and had partial success for some balances, we need to add an error for that
 		errorsWithIdx = addPartialSuccessErrors(errorsWithIdx, *eventTracking.ApprovalsUsed, approvals)
 		transferStr := buildTransferString(remainingBalances, fromAddress, toAddress, initiatedBy)
-		potentialErrorsStr := buildPotentialErrorsString(potentialErrors, approvalIdxsChecked, errorsWithIdx, approvals, _approvals)
+		potentialErrorsStr := buildPotentialErrorsString(errRec.potentialErrors, approvalIdxsChecked, errorsWithIdx, approvals, _approvals)
 		return []*UserApprovalsToCheck{}, buildApprovalFailureError(ctx, approvalLevel, transferStr, potentialErrorsStr)
 	}
 

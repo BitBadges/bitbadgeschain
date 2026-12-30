@@ -158,14 +158,49 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(ctx sdk.Context, from sdk.AccA
 // CheckPoolLiquidityInvariant checks that the pool address has enough underlying assets for all recorded pool liquidity.
 // This is a global invariant check that compares recorded liquidity with actual balances behind the scenes.
 func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertypes.PoolI) error {
-	return k.checkPoolLiquidityInvariantWithHints(ctx, pool, nil, nil)
+	return k.checkPoolLiquidityInvariantWithHints(ctx, pool, nil, false)
+}
+
+func appendAliasHints(
+	dst []tokenizationkeeper.AliasPoolTransferHint,
+	balHintsValid *bool,
+	incoming []tokenizationkeeper.AliasPoolTransferHint,
+) []tokenizationkeeper.AliasPoolTransferHint {
+	for _, h := range incoming {
+		if h.PoolBalance == nil {
+			*balHintsValid = false
+		}
+		dst = append(dst, h)
+	}
+	return dst
+}
+
+func findHintedCollection(hints []tokenizationkeeper.AliasPoolTransferHint, denom string) *tokenizationtypes.TokenCollection {
+	for i := len(hints) - 1; i >= 0; i-- {
+		if hints[i].Denom == denom && hints[i].Collection != nil {
+			return hints[i].Collection
+		}
+	}
+	return nil
+}
+
+func findHintedPoolBalance(hints []tokenizationkeeper.AliasPoolTransferHint, balHintsValid bool, colID sdkmath.Uint) *tokenizationtypes.UserBalanceStore {
+	if !balHintsValid {
+		return nil
+	}
+	for i := len(hints) - 1; i >= 0; i-- {
+		if hints[i].Collection != nil && hints[i].Collection.CollectionId.Equal(colID) {
+			return hints[i].PoolBalance
+		}
+	}
+	return nil
 }
 
 func (k Keeper) checkPoolLiquidityInvariantWithHints(
 	ctx sdk.Context,
 	pool poolmanagertypes.PoolI,
-	colByDenom map[string]*tokenizationtypes.TokenCollection,
-	poolBalByColID map[string]*tokenizationtypes.UserBalanceStore,
+	aliasHints []tokenizationkeeper.AliasPoolTransferHint,
+	balHintsValid bool,
 ) error {
 	poolAddress := pool.GetAddress()
 
@@ -182,8 +217,16 @@ func (k Keeper) checkPoolLiquidityInvariantWithHints(
 		balances   []*tokenizationtypes.Balance
 		denoms     []string
 	}
-	var aliasRequirements map[string]*collectionRequirement
-	var aliasCollectionOrder []string
+	// Stack-allocated fast path for the common single-alias-denom pool (avoids map,
+	// slice, and CollectionId.String allocations on every swap).
+	var (
+		hasFirstAlias        bool
+		firstAliasCol        *tokenizationtypes.TokenCollection
+		firstAliasBalances   []*tokenizationtypes.Balance
+		firstAliasDenom      string
+		aliasRequirements    map[string]*collectionRequirement
+		aliasCollectionOrder []string
+	)
 
 	// Iterate over all denoms in the pool's liquidity
 	for _, coin := range poolLiquidity {
@@ -193,7 +236,7 @@ func (k Keeper) checkPoolLiquidityInvariantWithHints(
 			isAlias    bool
 		)
 		if tokenizationkeeper.CheckStartsWithAliasDenom(coin.Denom) {
-			if hintedCol, ok := colByDenom[coin.Denom]; ok && hintedCol != nil {
+			if hintedCol := findHintedCollection(aliasHints, coin.Denom); hintedCol != nil {
 				collection = hintedCol
 				isAlias = true
 			} else if col, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, coin.Denom); err == nil {
@@ -205,30 +248,67 @@ func (k Keeper) checkPoolLiquidityInvariantWithHints(
 		}
 		if isAlias {
 			// Get the balances that would be needed for the recorded amount
-			balancesNeeded, err := tokenizationkeeper.GetBalancesToTransferWithAlias(collection, coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
+			var amtUint sdkmath.Uint
+			if bi := coin.Amount.BigIntMut(); bi.IsUint64() {
+				amtUint = tokenizationtypes.NewUintFromU64(bi.Uint64())
+			} else {
+				amtUint = sdkmath.NewUintFromBigInt(bi)
+			}
+			balancesNeeded, err := tokenizationkeeper.GetBalancesToTransferWithAlias(collection, coin.Denom, amtUint)
 			if err != nil {
 				return fmt.Errorf("failed to get balances to transfer for denom: %s: %w", coin.Denom, err)
 			}
 
+			if !hasFirstAlias {
+				hasFirstAlias = true
+				firstAliasCol = collection
+				firstAliasDenom = coin.Denom
+				if len(balancesNeeded) <= 1 {
+					firstAliasBalances = balancesNeeded
+				} else {
+					firstAliasBalances, err = tokenizationtypes.AddBalances(ctx, []*tokenizationtypes.Balance{}, balancesNeeded)
+					if err != nil {
+						return fmt.Errorf("failed to accumulate required balances for collection %s (denom %s): %w", collection.CollectionId.String(), coin.Denom, err)
+					}
+				}
+				continue
+			}
+
 			if aliasRequirements == nil {
 				aliasRequirements = make(map[string]*collectionRequirement, 2)
+				firstColKey := firstAliasCol.CollectionId.String()
+				aliasRequirements[firstColKey] = &collectionRequirement{
+					collection: firstAliasCol,
+					balances:   firstAliasBalances,
+					denoms:     []string{firstAliasDenom},
+				}
+				aliasCollectionOrder = append(aliasCollectionOrder, firstColKey)
 			}
+
 			colKey := collection.CollectionId.String()
 			req, exists := aliasRequirements[colKey]
 			if !exists {
 				req = &collectionRequirement{
 					collection: collection,
-					balances:   []*tokenizationtypes.Balance{},
 				}
+				if len(balancesNeeded) <= 1 {
+					req.balances = balancesNeeded
+				} else {
+					req.balances, err = tokenizationtypes.AddBalances(ctx, []*tokenizationtypes.Balance{}, balancesNeeded)
+					if err != nil {
+						return fmt.Errorf("failed to accumulate required balances for collection %s (denom %s): %w", colKey, coin.Denom, err)
+					}
+				}
+				req.denoms = []string{coin.Denom}
 				aliasRequirements[colKey] = req
 				aliasCollectionOrder = append(aliasCollectionOrder, colKey)
+			} else {
+				req.balances, err = tokenizationtypes.AddBalances(ctx, req.balances, balancesNeeded)
+				if err != nil {
+					return fmt.Errorf("failed to accumulate required balances for collection %s (denom %s): %w", colKey, coin.Denom, err)
+				}
+				req.denoms = append(req.denoms, coin.Denom)
 			}
-
-			req.balances, err = tokenizationtypes.AddBalances(ctx, req.balances, balancesNeeded)
-			if err != nil {
-				return fmt.Errorf("failed to accumulate required balances for collection %s (denom %s): %w", colKey, coin.Denom, err)
-			}
-			req.denoms = append(req.denoms, coin.Denom)
 		} else {
 			// For all other denoms (including IBC, wrapped badges:, and native), check single-denom bank balance
 			poolBalance := k.bankKeeper.GetBalance(ctx, poolAddress, coin.Denom).Amount
@@ -240,15 +320,38 @@ func (k Keeper) checkPoolLiquidityInvariantWithHints(
 		}
 	}
 
-	if len(aliasCollectionOrder) == 0 {
+	if !hasFirstAlias {
 		return nil
 	}
 
 	var poolAddressStr string
+	if aliasRequirements == nil {
+		poolBalances := findHintedPoolBalance(aliasHints, balHintsValid, firstAliasCol.CollectionId)
+		if poolBalances == nil {
+			poolAddressStr = poolAddress.String()
+			var err error
+			poolBalances, _, err = k.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, firstAliasCol, poolAddressStr)
+			if err != nil {
+				return err
+			}
+		}
+
+		poolBalancesCopy := tokenizationtypes.DeepCopyBalances(poolBalances.Balances)
+		_, err := tokenizationtypes.SubtractBalances(ctx, firstAliasBalances, poolBalancesCopy)
+		if err != nil {
+			if poolAddressStr == "" {
+				poolAddressStr = poolAddress.String()
+			}
+			return fmt.Errorf("pool address %s has insufficient badges liquidity for collection %s (denoms: %v)",
+				poolAddressStr, firstAliasCol.CollectionId.String(), []string{firstAliasDenom})
+		}
+		return nil
+	}
+
 	// Verify accumulated native token requirements per collection once against the pool's actual balance.
 	for _, colKey := range aliasCollectionOrder {
 		req := aliasRequirements[colKey]
-		poolBalances := poolBalByColID[colKey]
+		poolBalances := findHintedPoolBalance(aliasHints, balHintsValid, req.collection.CollectionId)
 		if poolBalances == nil {
 			if poolAddressStr == "" {
 				poolAddressStr = poolAddress.String()

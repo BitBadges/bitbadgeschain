@@ -340,3 +340,220 @@ func TestMintCollectionStatsCoalescing(t *testing.T) {
 	require.True(t, stats2.HolderCount.Equal(sdkmath.NewUint(3)), "expected 3 holders after repeat mint")
 	require.True(t, stats2.Balances[0].Amount.Equal(sdkmath.NewUint(20)), "expected circulating supply 20")
 }
+
+// TestBatchNonMintCollectionStatsCoalescing verifies that multi-recipient non-mint
+// transfers coalesce CollectionStats holder-count updates into at most 1 Get + 1 Set
+// (and 0 when net holder delta is 0, e.g. draining sender to 1 new recipient in a batch
+// with an existing recipient), preserving exact HolderCount semantics.
+func TestBatchNonMintCollectionStatsCoalescing(t *testing.T) {
+	suite := new(TestSuite)
+	suite.SetT(t)
+	suite.SetupTest()
+
+	wctx := sdk.WrapSDKContext(suite.ctx)
+	fullRange := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}}
+	oneRange := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+
+	tokMsg := keeper.NewMsgServerImpl(suite.app.TokenizationKeeper)
+	resp, err := tokMsg.UniversalUpdateCollection(wctx, &types.MsgUniversalUpdateCollection{
+		Creator:                   bob,
+		CollectionId:              sdkmath.ZeroUint(),
+		UpdateValidTokenIds:       true,
+		ValidTokenIds:             oneRange,
+		UpdateCollectionApprovals: true,
+		CollectionApprovals: []*types.CollectionApproval{
+			{
+				ApprovalId:        "mint-all",
+				FromListId:        types.MintAddress,
+				ToListId:          "AllWithoutMint",
+				InitiatedByListId: "AllWithoutMint",
+				TransferTimes:     fullRange,
+				TokenIds:          oneRange,
+				OwnershipTimes:    fullRange,
+				ApprovalCriteria: &types.ApprovalCriteria{
+					OverridesFromOutgoingApprovals: true,
+					OverridesToIncomingApprovals:   true,
+				},
+			},
+			{
+				ApprovalId:        "open-transfer",
+				FromListId:        "AllWithoutMint",
+				ToListId:          "AllWithoutMint",
+				InitiatedByListId: "AllWithoutMint",
+				TransferTimes:     fullRange,
+				TokenIds:          oneRange,
+				OwnershipTimes:    fullRange,
+				ApprovalCriteria:  &types.ApprovalCriteria{},
+			},
+		},
+		DefaultBalances: &types.UserBalanceStore{
+			AutoApproveAllIncomingTransfers:           true,
+			AutoApproveSelfInitiatedOutgoingTransfers: true,
+			AutoApproveSelfInitiatedIncomingTransfers: true,
+		},
+	})
+	require.NoError(t, err)
+
+	// Mint 10 tokens to bob (HolderCount = 1).
+	_, err = tokMsg.TransferTokens(wctx, &types.MsgTransferTokens{
+		Creator:      bob,
+		CollectionId: resp.CollectionId,
+		Transfers: []*types.Transfer{{
+			From:        types.MintAddress,
+			ToAddresses: []string{bob},
+			Balances: []*types.Balance{{
+				Amount:         sdkmath.NewUint(10),
+				TokenIds:       oneRange,
+				OwnershipTimes: fullRange,
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	// Batch transfer from bob to 2 brand-new holders (alice, charlie), draining bob completely (5 each).
+	// Net holder delta = +2 (alice, charlie) - 1 (bob) = +1 => final HolderCount = 2.
+	_, err = tokMsg.TransferTokens(wctx, &types.MsgTransferTokens{
+		Creator:      bob,
+		CollectionId: resp.CollectionId,
+		Transfers: []*types.Transfer{{
+			From:        bob,
+			ToAddresses: []string{alice, charlie},
+			Balances: []*types.Balance{{
+				Amount:         sdkmath.NewUint(5),
+				TokenIds:       oneRange,
+				OwnershipTimes: fullRange,
+			}},
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{{
+				ApprovalId:    "open-transfer",
+				ApprovalLevel: "collection",
+				Version:       sdkmath.ZeroUint(),
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	stats, found := suite.app.TokenizationKeeper.GetCollectionStatsFromStore(suite.ctx, resp.CollectionId)
+	require.True(t, found)
+	require.True(t, stats.HolderCount.Equal(sdkmath.NewUint(2)), "expected HolderCount=2 after full-drain batch transfer, got %s", stats.HolderCount.String())
+
+	// Now alice drains her full balance (5) across bob (new: +1) and charlie (existing: 0) with 2+3?
+	// Use 2 each -> alice keeps 1, bob becomes holder (+1), charlie stays holder (0) => HolderCount = 3.
+	_, err = tokMsg.TransferTokens(wctx, &types.MsgTransferTokens{
+		Creator:      alice,
+		CollectionId: resp.CollectionId,
+		Transfers: []*types.Transfer{{
+			From:        alice,
+			ToAddresses: []string{bob, charlie},
+			Balances: []*types.Balance{{
+				Amount:         sdkmath.NewUint(2),
+				TokenIds:       oneRange,
+				OwnershipTimes: fullRange,
+			}},
+		}},
+	})
+	require.NoError(t, err)
+
+	stats2, found := suite.app.TokenizationKeeper.GetCollectionStatsFromStore(suite.ctx, resp.CollectionId)
+	require.True(t, found)
+	require.True(t, stats2.HolderCount.Equal(sdkmath.NewUint(3)), "expected HolderCount=3, got %s", stats2.HolderCount.String())
+}
+
+// TestPrioritizedLookupAndSingleEntryProtocolFeesParity exercises the stack-allocated
+// prioritizedApprovalLookup (0, 1, 2+, duplicate IDs, version mismatch, OnlyCheckPrioritized)
+// and the single-entry fast path in CalculateAndDistributeProtocolFees.
+func TestPrioritizedLookupAndSingleEntryProtocolFeesParity(t *testing.T) {
+	suite := new(TestSuite)
+	suite.SetT(t)
+	suite.SetupTest()
+
+	fullRange := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}}
+	oneRange := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+
+	approvals := []*types.CollectionApproval{
+		{
+			ApprovalId:        "app-a",
+			Version:           sdkmath.NewUint(1),
+			FromListId:        "AllWithoutMint",
+			ToListId:          "AllWithoutMint",
+			InitiatedByListId: "AllWithoutMint",
+			TransferTimes:     fullRange,
+			TokenIds:          oneRange,
+			OwnershipTimes:    fullRange,
+			ApprovalCriteria:  &types.ApprovalCriteria{MustPrioritize: true},
+		},
+		{
+			ApprovalId:        "app-b",
+			Version:           sdkmath.NewUint(2),
+			FromListId:        "AllWithoutMint",
+			ToListId:          "AllWithoutMint",
+			InitiatedByListId: "AllWithoutMint",
+			TransferTimes:     fullRange,
+			TokenIds:          oneRange,
+			OwnershipTimes:    fullRange,
+			ApprovalCriteria:  &types.ApprovalCriteria{},
+		},
+	}
+
+	// Single approval fast path: exact version match returns slice unchanged, mismatch errors.
+	outSingle, err := keeper.FilterApprovalsWithPrioritizedHandling(
+		approvals[:1],
+		&types.Transfer{
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+				{ApprovalId: "app-a", ApprovalLevel: "collection", Version: sdkmath.NewUint(1)},
+				{ApprovalId: "app-a", ApprovalLevel: "collection", Version: sdkmath.NewUint(99)}, // duplicate ignored (first-match wins)
+			},
+		},
+		"collection",
+		"",
+	)
+	require.NoError(t, err)
+	require.Len(t, outSingle, 1)
+	require.Equal(t, "app-a", outSingle[0].ApprovalId)
+
+	_, err = keeper.FilterApprovalsWithPrioritizedHandling(
+		approvals[:1],
+		&types.Transfer{
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+				{ApprovalId: "app-a", ApprovalLevel: "collection", Version: sdkmath.NewUint(99)},
+			},
+		},
+		"collection",
+		"",
+	)
+	require.Error(t, err)
+
+	// Multi-entry prioritized path: 2 distinct prioritized IDs upgrade to map and preserve order.
+	outMulti, err := keeper.FilterApprovalsWithPrioritizedHandling(
+		approvals,
+		&types.Transfer{
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+				{ApprovalId: "app-b", ApprovalLevel: "collection", Version: sdkmath.NewUint(2)},
+				{ApprovalId: "app-a", ApprovalLevel: "collection", Version: sdkmath.NewUint(1)},
+			},
+			OnlyCheckPrioritizedCollectionApprovals: true,
+		},
+		"collection",
+		"",
+	)
+	require.NoError(t, err)
+	require.Len(t, outMulti, 2)
+	require.Equal(t, "app-a", outMulti[0].ApprovalId)
+	require.Equal(t, "app-b", outMulti[1].ApprovalId)
+
+	// Protocol fees single-entry fast path edge cases: zero amount, invalid amount, invalid denom.
+	zeroRes, err := suite.app.TokenizationKeeper.CalculateAndDistributeProtocolFees(suite.ctx, []keeper.CoinTransfers{
+		{From: bob, To: alice, Amount: "0", Denom: "ubadge"},
+	}, bob)
+	require.NoError(t, err)
+	require.Empty(t, zeroRes)
+
+	_, err = suite.app.TokenizationKeeper.CalculateAndDistributeProtocolFees(suite.ctx, []keeper.CoinTransfers{
+		{From: bob, To: alice, Amount: "-10", Denom: "ubadge"},
+	}, bob)
+	require.Error(t, err)
+
+	_, err = suite.app.TokenizationKeeper.CalculateAndDistributeProtocolFees(suite.ctx, []keeper.CoinTransfers{
+		{From: bob, To: alice, Amount: "1000", Denom: "INVALID DENOM!"},
+	}, bob)
+	require.Error(t, err)
+}

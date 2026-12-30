@@ -382,10 +382,11 @@ func BenchmarkFilterApprovals_UnprioritizedAutoScannable(b *testing.B) {
 	}
 	transfer := &types.Transfer{}
 
+	var emptyPrioritized prioritizedApprovalLookup
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		out, err := filterApprovalsWithPrioritizedMap(approvals, transfer, "collection", "", nil)
+		out, err := filterApprovalsWithPrioritizedLookup(approvals, transfer, "collection", "", &emptyPrioritized)
 		if err != nil || len(out) != 8 {
 			b.Fatal(err)
 		}

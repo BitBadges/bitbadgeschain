@@ -2,12 +2,21 @@ package keeper
 
 import (
 	"math/big"
+	"math/bits"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
+
+func nonNegIntToUintFast(v sdkmath.Int) sdkmath.Uint {
+	bi := v.BigIntMut()
+	if bi.IsUint64() {
+		return tokenizationtypes.NewUintFromU64(bi.Uint64())
+	}
+	return sdkmath.NewUintFromBigInt(bi)
+}
 
 // GetBalancesToTransferWithAlias calculates the balances to transfer for a given denom and amount
 func GetBalancesToTransferWithAlias(collection *tokenizationtypes.TokenCollection, denom string, amount sdkmath.Uint) ([]*tokenizationtypes.Balance, error) {
@@ -21,23 +30,65 @@ func GetBalancesToTransferWithAlias(collection *tokenizationtypes.TokenCollectio
 	}
 
 	conversionAmount := path.Conversion.SideA.Amount
-	if conversionAmount.IsZero() || conversionAmount.IsNil() {
+	if conversionAmount.IsNil() || isUintZero(conversionAmount) {
 		return nil, sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "conversion amount is zero")
 	}
 
-	// Throw if not evenly divisible
-	if !amount.Mod(conversionAmount).IsZero() {
-		return nil, sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "amount is not evenly divisible by path amount")
+	amtBI := amount.BigIntMut()
+	convBI := conversionAmount.BigIntMut()
+	var (
+		mulIsU64        bool
+		mulU64          uint64
+		multiplierToUse sdkmath.Uint
+	)
+	if amtBI.IsUint64() && convBI.IsUint64() {
+		a := amtBI.Uint64()
+		c := convBI.Uint64()
+		if a%c != 0 {
+			return nil, sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "amount is not evenly divisible by path amount")
+		}
+		mulU64 = a / c
+		mulIsU64 = true
+	} else {
+		// Throw if not evenly divisible
+		if !amount.Mod(conversionAmount).IsZero() {
+			return nil, sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "amount is not evenly divisible by path amount")
+		}
+		multiplierToUse = amount.Quo(conversionAmount)
+		if mBI := multiplierToUse.BigIntMut(); mBI.IsUint64() {
+			mulU64 = mBI.Uint64()
+			mulIsU64 = true
+		}
 	}
 
-	multiplierToUse := amount.Quo(conversionAmount)
 	balancesToTransfer := tokenizationtypes.DeepCopyBalances(path.Conversion.SideB)
 	for _, balance := range balancesToTransfer {
-		prod := new(big.Int).Mul(balance.Amount.BigInt(), multiplierToUse.BigInt())
+		balBI := balance.Amount.BigIntMut()
+		if mulIsU64 && balBI.IsUint64() {
+			hi, lo := bits.Mul64(balBI.Uint64(), mulU64)
+			if hi == 0 {
+				balance.Amount = tokenizationtypes.NewUintFromU64(lo)
+				continue
+			}
+			var prod big.Int
+			var mBI big.Int
+			mBI.SetUint64(mulU64)
+			prod.Mul(balBI, &mBI)
+			balance.Amount = sdkmath.NewUintFromBigInt(&prod)
+			continue
+		}
+		var prod big.Int
+		if mulIsU64 {
+			var mBI big.Int
+			mBI.SetUint64(mulU64)
+			prod.Mul(balBI, &mBI)
+		} else {
+			prod.Mul(balBI, multiplierToUse.BigIntMut())
+		}
 		if prod.BitLen() > sdkmath.MaxBitLen {
 			return nil, sdkerrors.Wrap(tokenizationtypes.ErrOverflow, "alias conversion balance amount exceeds 256-bit maximum")
 		}
-		balance.Amount = sdkmath.NewUintFromBigInt(prod)
+		balance.Amount = sdkmath.NewUintFromBigInt(&prod)
 	}
 
 	return balancesToTransfer, nil
@@ -339,7 +390,7 @@ func (k *Keeper) SendCoinsToPoolWithAliasRoutingWithHints(ctx sdk.Context, from 
 			if !ok {
 				return nil, sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed to pool", coin.Denom)
 			}
-			poolBal, clean, err := k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
+			poolBal, clean, err := k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, nonNegIntToUintFast(coin.Amount))
 			if err != nil {
 				return nil, err
 			}
@@ -391,7 +442,7 @@ func (k *Keeper) SendCoinsFromPoolWithAliasRoutingWithHints(ctx sdk.Context, fro
 			if !ok {
 				return nil, sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed from pool", coin.Denom)
 			}
-			poolBal, clean, err := k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
+			poolBal, clean, err := k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, nonNegIntToUintFast(coin.Amount))
 			if err != nil {
 				return nil, err
 			}

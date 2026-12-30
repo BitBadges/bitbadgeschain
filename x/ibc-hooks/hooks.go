@@ -1,14 +1,45 @@
 package ibc_hooks
 
 import (
+	"bytes"
+
 	// external libraries
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	// ibc-go
+	transfertypes "github.com/lfdt-ibc/ibc-go/v11/modules/apps/transfer/types"
 	clienttypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/02-client/types"
 	channeltypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/04-channel/types"
 	ibcexported "github.com/lfdt-ibc/ibc-go/v11/modules/core/exported"
 )
+
+type parsedICS20PacketKey struct{}
+
+type parsedICS20Packet struct {
+	raw  []byte
+	data transfertypes.FungibleTokenPacketData
+}
+
+// WithParsedICS20Packet attaches an already-unmarshaled ICS-20 packet payload to
+// a request-scoped sdk.Context so downstream IBC hooks (e.g. custom-hooks after
+// ibc-rate-limit) can reuse it without repeating json.Unmarshal on the same bytes.
+func WithParsedICS20Packet(ctx sdk.Context, raw []byte, data transfertypes.FungibleTokenPacketData) sdk.Context {
+	return ctx.WithValue(parsedICS20PacketKey{}, &parsedICS20Packet{
+		raw:  raw,
+		data: data,
+	})
+}
+
+// GetParsedICS20Packet returns the cached ICS-20 packet payload from ctx if and
+// only if its raw bytes match the supplied packet bytes verbatim.
+func GetParsedICS20Packet(ctx sdk.Context, raw []byte) (transfertypes.FungibleTokenPacketData, bool) {
+	if v := ctx.Value(parsedICS20PacketKey{}); v != nil {
+		if p, ok := v.(*parsedICS20Packet); ok && p != nil && bytes.Equal(p.raw, raw) {
+			return p.data, true
+		}
+	}
+	return transfertypes.FungibleTokenPacketData{}, false
+}
 
 type Hooks interface{}
 

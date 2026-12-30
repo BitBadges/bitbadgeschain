@@ -423,3 +423,28 @@ func (s *HooksTestSuite) TestParseHookDataFromMemo() {
 	_, err = customhookstypes.ParseHookDataFromMemo(`{"swap_and_action": "not-an-object"}`)
 	s.Require().Error(err)
 }
+
+func (s *HooksTestSuite) TestParsedICS20PacketContextCache() {
+	raw := []byte(`{"denom":"uatom","amount":"100","sender":"cosmos1abc","receiver":"bb1def","memo":""}`)
+	parsed := transfertypes.FungibleTokenPacketData{
+		Denom:    "uatom",
+		Amount:   "100",
+		Sender:   "cosmos1abc",
+		Receiver: "bb1def",
+	}
+
+	// Empty context misses cleanly.
+	_, ok := ibchooks.GetParsedICS20Packet(s.Ctx, raw)
+	s.Require().False(ok)
+
+	// Matching bytes hit and return identical payload.
+	cachedCtx := ibchooks.WithParsedICS20Packet(s.Ctx, raw, parsed)
+	got, ok := ibchooks.GetParsedICS20Packet(cachedCtx, raw)
+	s.Require().True(ok)
+	s.Require().Equal(parsed, got)
+
+	// Mutated / different raw bytes must miss (never serve stale parsed data).
+	other := []byte(`{"denom":"uatom","amount":"999","sender":"cosmos1abc","receiver":"bb1def","memo":""}`)
+	_, ok = ibchooks.GetParsedICS20Packet(cachedCtx, other)
+	s.Require().False(ok)
+}

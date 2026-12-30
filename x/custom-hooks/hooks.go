@@ -37,9 +37,14 @@ func NewCustomHooks(keeper keeper.Keeper, bech32PrefixAccAddr string) *CustomHoo
 func (h *CustomHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware, ctx sdk.Context, channelID string, packet channeltypes.Packet, relayer sdk.AccAddress) ibcexported.Acknowledgement {
 	h.keeper.Logger(ctx).Info("custom-hooks: OnRecvPacketOverride", "packet", packet)
 
-	// Check if this is an ICS20 packet and parse hook data before executing IBC transfer
-	// This allows us to determine if we need atomicity before committing IBC transfer state
-	isIcs20, data := isIcs20Packet(packet.GetData())
+	// Check if this is an ICS20 packet and parse hook data before executing IBC transfer.
+	// Reuse already-unmarshaled ICS-20 packet data from upstream middleware (e.g. ibc-rate-limit)
+	// when packet bytes match verbatim to avoid duplicate json.Unmarshal work.
+	packetData := packet.GetData()
+	data, isIcs20 := ibchooks.GetParsedICS20Packet(ctx, packetData)
+	if !isIcs20 {
+		isIcs20, data = isIcs20Packet(packetData)
+	}
 	var hookData *customhookstypes.HookData
 	var parseErr error
 	if isIcs20 {

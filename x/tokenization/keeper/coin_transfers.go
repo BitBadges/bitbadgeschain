@@ -322,12 +322,10 @@ func (k Keeper) ExecuteCoinTransfers(
 						callStack = getTransferCallStack(ctx)
 						loadedStack = true
 					}
-					if len(callStack.activeCollections) > 0 {
+					if callStack.containsUint64(denomCollectionId) {
 						targetColId := sdkmath.NewUint(denomCollectionId)
-						if callStack.activeCollections[targetColId.String()] {
-							detErrMsg := fmt.Sprintf("coinTransfer denom %s re-enters active collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
-							return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-						}
+						detErrMsg := fmt.Sprintf("coinTransfer denom %s re-enters active collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 					}
 					if callStack.depth >= MaxTransferRecursionDepth {
 						detErrMsg := fmt.Sprintf("coinTransfer denom %s would exceed maximum transfer recursion depth %d", coin.Denom, MaxTransferRecursionDepth)
