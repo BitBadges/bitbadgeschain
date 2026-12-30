@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/big"
 	"math/bits"
+	"slices"
 	"sort"
 
 	errorsmod "cosmossdk.io/errors"
@@ -14,10 +15,15 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
+var zeroBalanceUint = sdkmath.NewUint(0)
+
 func FilterZeroBalances(balances []*Balance) []*Balance {
-	newBalances := []*Balance{}
+	if len(balances) == 0 {
+		return []*Balance{}
+	}
+	newBalances := make([]*Balance, 0, len(balances))
 	for _, balance := range balances {
-		if balance.Amount.GT(sdkmath.NewUint(0)) {
+		if balance.Amount.GT(zeroBalanceUint) {
 			newBalances = append(newBalances, balance)
 		}
 	}
@@ -68,26 +74,56 @@ func AreBalancesEqual(ctx sdk.Context, expected []*Balance, actual []*Balance, c
 }
 
 func DeepCopyBalances(balances []*Balance) []*Balance {
-	newBalances := []*Balance{}
+	if len(balances) == 0 {
+		return []*Balance{}
+	}
+
+	totalRanges := 0
 	for _, approval := range balances {
-		balanceToAdd := &Balance{
-			Amount: approval.Amount,
-		}
-		for _, tokenId := range approval.TokenIds {
-			balanceToAdd.TokenIds = append(balanceToAdd.TokenIds, &UintRange{
-				Start: tokenId.Start,
-				End:   tokenId.End,
-			})
+		totalRanges += len(approval.TokenIds) + len(approval.OwnershipTimes)
+	}
+
+	balSlab := make([]Balance, len(balances))
+	newBalances := make([]*Balance, len(balances))
+	var rangeSlab []UintRange
+	var ptrSlab []*UintRange
+	if totalRanges > 0 {
+		rangeSlab = make([]UintRange, totalRanges)
+		ptrSlab = make([]*UintRange, totalRanges)
+	}
+	rOff := 0
+
+	for i, approval := range balances {
+		b := &balSlab[i]
+		b.Amount = approval.Amount
+
+		if nTok := len(approval.TokenIds); nTok > 0 {
+			toks := ptrSlab[rOff : rOff+nTok : rOff+nTok]
+			for j, tokenId := range approval.TokenIds {
+				rangeSlab[rOff+j] = UintRange{
+					Start: tokenId.Start,
+					End:   tokenId.End,
+				}
+				toks[j] = &rangeSlab[rOff+j]
+			}
+			b.TokenIds = toks
+			rOff += nTok
 		}
 
-		for _, time := range approval.OwnershipTimes {
-			balanceToAdd.OwnershipTimes = append(balanceToAdd.OwnershipTimes, &UintRange{
-				Start: time.Start,
-				End:   time.End,
-			})
+		if nTime := len(approval.OwnershipTimes); nTime > 0 {
+			times := ptrSlab[rOff : rOff+nTime : rOff+nTime]
+			for j, t := range approval.OwnershipTimes {
+				rangeSlab[rOff+j] = UintRange{
+					Start: t.Start,
+					End:   t.End,
+				}
+				times[j] = &rangeSlab[rOff+j]
+			}
+			b.OwnershipTimes = times
+			rOff += nTime
 		}
 
-		newBalances = append(newBalances, balanceToAdd)
+		newBalances[i] = b
 	}
 
 	return newBalances
@@ -146,7 +182,386 @@ func chargeBalanceExpansion(ctx sdk.Context, ids, times int) {
 	}
 }
 
+type balanceRect2DU64 struct {
+	idStart           uint64
+	idEnd             uint64
+	timeStart         uint64
+	timeEnd           uint64
+	origTokenId       *UintRange
+	origOwnershipTime *UintRange
+	amount            sdkmath.Uint
+}
+
+func (r *balanceRect2DU64) tokenRange() *UintRange {
+	if r.origTokenId != nil {
+		return r.origTokenId
+	}
+	return &UintRange{
+		Start: sdkmath.NewUint(r.idStart),
+		End:   sdkmath.NewUint(r.idEnd),
+	}
+}
+
+func (r *balanceRect2DU64) ownershipRange() *UintRange {
+	if r.origOwnershipTime != nil {
+		return r.origOwnershipTime
+	}
+	return &UintRange{
+		Start: sdkmath.NewUint(r.timeStart),
+		End:   sdkmath.NewUint(r.timeEnd),
+	}
+}
+
+func isValidU64Range(r *UintRange) bool {
+	if r == nil || r.Start.IsNil() || r.End.IsNil() {
+		return false
+	}
+	sBI := r.Start.BigIntMut()
+	eBI := r.End.BigIntMut()
+	return sBI.IsUint64() && eBI.IsUint64() && sBI.Uint64() <= eBI.Uint64()
+}
+
+func allValidU64Ranges(ranges []*UintRange) bool {
+	for _, r := range ranges {
+		if !isValidU64Range(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func tryCheckU64Balance2DInputs(balances []*Balance, idRanges, times []*UintRange) (totalCurr, totalQuery int, ok bool) {
+	if !allValidU64Ranges(idRanges) || !allValidU64Ranges(times) {
+		return 0, 0, false
+	}
+	hi, qCount := bits.Mul64(uint64(len(idRanges)), uint64(len(times)))
+	if hi != 0 || qCount > uint64(math.MaxInt) {
+		return 0, 0, false
+	}
+	var cTotal uint64
+	for _, b := range balances {
+		if b == nil || !allValidU64Ranges(b.TokenIds) || !allValidU64Ranges(b.OwnershipTimes) {
+			return 0, 0, false
+		}
+		hi, cnt := bits.Mul64(uint64(len(b.TokenIds)), uint64(len(b.OwnershipTimes)))
+		if hi != 0 {
+			return 0, 0, false
+		}
+		sum, carry := bits.Add64(cTotal, cnt, 0)
+		if carry != 0 || sum > uint64(math.MaxInt) {
+			return 0, 0, false
+		}
+		cTotal = sum
+	}
+	return int(cTotal), int(qCount), true
+}
+
+func appendBalanceRectsU64(dst []balanceRect2DU64, tokenIds, ownershipTimes []*UintRange, amount sdkmath.Uint) []balanceRect2DU64 {
+	for _, currRange := range tokenIds {
+		idStart := currRange.Start.BigIntMut().Uint64()
+		idEnd := currRange.End.BigIntMut().Uint64()
+		for _, currTime := range ownershipTimes {
+			dst = append(dst, balanceRect2DU64{
+				idStart:           idStart,
+				idEnd:             idEnd,
+				timeStart:         currTime.Start.BigIntMut().Uint64(),
+				timeEnd:           currTime.End.BigIntMut().Uint64(),
+				origTokenId:       currRange,
+				origOwnershipTime: currTime,
+				amount:            amount,
+			})
+		}
+	}
+	return dst
+}
+
+func overlapRangeU64(rmStart, rmEnd uint64, rmOrig *UintRange, baseStart, baseEnd uint64, baseOrig *UintRange) (start, end uint64, orig *UintRange, ok bool) {
+	if rmEnd < baseStart || rmStart > baseEnd {
+		return 0, 0, nil, false
+	}
+	if rmStart <= baseStart && rmEnd >= baseEnd {
+		return baseStart, baseEnd, baseOrig, true
+	}
+	if rmStart > baseStart && rmEnd < baseEnd {
+		return rmStart, rmEnd, rmOrig, true
+	}
+	if rmStart > baseStart {
+		end = rmEnd
+		if end > baseEnd {
+			end = baseEnd
+		}
+		return rmStart, end, nil, true
+	}
+	start = rmStart
+	if start < baseStart {
+		start = baseStart
+	}
+	return start, rmEnd, nil, true
+}
+
+func removeRangeU64(rmStart, rmEnd uint64, rmOrig *UintRange, baseStart, baseEnd uint64, baseOrig *UintRange) (
+	rem0S, rem0E uint64,
+	rem1S, rem1E uint64,
+	remLen int,
+	ovS, ovE uint64,
+	ovOrig *UintRange,
+	hasOv bool,
+) {
+	if rmEnd < baseStart || rmStart > baseEnd {
+		return baseStart, baseEnd, 0, 0, 1, 0, 0, nil, false
+	}
+	if rmStart <= baseStart && rmEnd >= baseEnd {
+		return 0, 0, 0, 0, 0, baseStart, baseEnd, baseOrig, true
+	}
+	startGT := rmStart > baseStart
+	endLT := rmEnd < baseEnd
+	if startGT && endLT {
+		return baseStart, rmStart - 1, rmEnd + 1, baseEnd, 2, rmStart, rmEnd, rmOrig, true
+	}
+	if startGT {
+		end := rmEnd
+		if end > baseEnd {
+			end = baseEnd
+		}
+		return baseStart, rmStart - 1, 0, 0, 1, rmStart, end, nil, true
+	}
+	start := rmStart
+	if start < baseStart {
+		start = baseStart
+	}
+	return rmEnd + 1, baseEnd, 0, 0, 1, start, rmEnd, nil, true
+}
+
+func overlapRect2DU64(toRemove, base *balanceRect2DU64) (balanceRect2DU64, bool) {
+	idS, idE, idOrig, ok := overlapRangeU64(toRemove.idStart, toRemove.idEnd, toRemove.origTokenId, base.idStart, base.idEnd, base.origTokenId)
+	if !ok {
+		return balanceRect2DU64{}, false
+	}
+	tS, tE, tOrig, ok := overlapRangeU64(toRemove.timeStart, toRemove.timeEnd, toRemove.origOwnershipTime, base.timeStart, base.timeEnd, base.origOwnershipTime)
+	if !ok {
+		return balanceRect2DU64{}, false
+	}
+	return balanceRect2DU64{
+		idStart:           idS,
+		idEnd:             idE,
+		timeStart:         tS,
+		timeEnd:           tE,
+		origTokenId:       idOrig,
+		origOwnershipTime: tOrig,
+		amount:            base.amount,
+	}, true
+}
+
+func removeRect2DU64Into(toRemove, base *balanceRect2DU64, dst []balanceRect2DU64) []balanceRect2DU64 {
+	tok0S, tok0E, tok1S, tok1E, tokRemLen, ovTokS, ovTokE, ovTokOrig, ok := removeRangeU64(
+		toRemove.idStart, toRemove.idEnd, toRemove.origTokenId,
+		base.idStart, base.idEnd, base.origTokenId,
+	)
+	if !ok {
+		return append(dst, *base)
+	}
+	ow0S, ow0E, ow1S, ow1E, owRemLen, _, _, _, ok := removeRangeU64(
+		toRemove.timeStart, toRemove.timeEnd, toRemove.origOwnershipTime,
+		base.timeStart, base.timeEnd, base.origOwnershipTime,
+	)
+	if !ok {
+		return append(dst, *base)
+	}
+
+	if tokRemLen >= 1 {
+		dst = append(dst, balanceRect2DU64{
+			idStart:           tok0S,
+			idEnd:             tok0E,
+			timeStart:         base.timeStart,
+			timeEnd:           base.timeEnd,
+			origOwnershipTime: base.origOwnershipTime,
+			amount:            base.amount,
+		})
+		if tokRemLen == 2 {
+			dst = append(dst, balanceRect2DU64{
+				idStart:           tok1S,
+				idEnd:             tok1E,
+				timeStart:         base.timeStart,
+				timeEnd:           base.timeEnd,
+				origOwnershipTime: base.origOwnershipTime,
+				amount:            base.amount,
+			})
+		}
+	}
+
+	if owRemLen >= 1 {
+		dst = append(dst, balanceRect2DU64{
+			idStart:     ovTokS,
+			idEnd:       ovTokE,
+			timeStart:   ow0S,
+			timeEnd:     ow0E,
+			origTokenId: ovTokOrig,
+			amount:      base.amount,
+		})
+		if owRemLen == 2 {
+			dst = append(dst, balanceRect2DU64{
+				idStart:     ovTokS,
+				idEnd:       ovTokE,
+				timeStart:   ow1S,
+				timeEnd:     ow1E,
+				origTokenId: ovTokOrig,
+				amount:      base.amount,
+			})
+		}
+	}
+
+	return dst
+}
+
+type balance2DScratch struct {
+	overlaps []balanceRect2DU64
+	inOld    []balanceRect2DU64
+	oldNext  []balanceRect2DU64
+	inNew    []balanceRect2DU64
+	newNext  []balanceRect2DU64
+}
+
+// overlapsAndNonOverlaps2DU64 runs the exact 2D (TokenId, OwnershipTime) equivalent of
+// GetOverlapsAndNonOverlaps when all 6 remaining dimensions are universal defaults,
+// preserving exact ConsumeGas(20, "UniversalRemoveOverlaps") count, order, OOG points,
+// and output element ordering with zero UniversalPermissionDetails or AddressList allocations.
+// Callers reuse s across iterations (e.g. DeleteBalances) to avoid per-call heap escapes.
+func overlapsAndNonOverlaps2DU64(
+	ctx sdk.Context,
+	first []balanceRect2DU64,
+	second []balanceRect2DU64,
+	s *balance2DScratch,
+) (overlaps []balanceRect2DU64, inOld []balanceRect2DU64, inNew []balanceRect2DU64) {
+	meterGas := !ctx.IsZero()
+	var gm storetypes.GasMeter
+	if meterGas {
+		gm = ctx.GasMeter()
+	}
+
+	s.overlaps = s.overlaps[:0]
+
+	for i := range first {
+		oldR := &first[i]
+		for j := range second {
+			if meterGas {
+				gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+			}
+			if ov, ok := overlapRect2DU64(&second[j], oldR); ok {
+				s.overlaps = append(s.overlaps, ov)
+			}
+		}
+	}
+
+	if len(s.overlaps) == 0 {
+		return s.overlaps, first, second
+	}
+
+	s.inOld = append(s.inOld[:0], first...)
+	s.inNew = append(s.inNew[:0], second...)
+
+	for k := range s.overlaps {
+		ov := &s.overlaps[k]
+
+		s.oldNext = s.oldNext[:0]
+		for m := range s.inOld {
+			if meterGas {
+				gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+			}
+			s.oldNext = removeRect2DU64Into(ov, &s.inOld[m], s.oldNext)
+		}
+		s.inOld, s.oldNext = s.oldNext, s.inOld
+
+		s.newNext = s.newNext[:0]
+		for m := range s.inNew {
+			if meterGas {
+				gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+			}
+			s.newNext = removeRect2DU64Into(ov, &s.inNew[m], s.newNext)
+		}
+		s.inNew, s.newNext = s.newNext, s.inNew
+	}
+
+	return s.overlaps, s.inOld, s.inNew
+}
+
 func GetBalancesForIds(ctx sdk.Context, idRanges []*UintRange, times []*UintRange, balances []*Balance) (newBalances []*Balance, err error) {
+	if _, totalQuery, ok := tryCheckU64Balance2DInputs(balances, idRanges, times); ok {
+		return getBalancesForIdsU64(ctx, idRanges, times, balances, totalQuery)
+	}
+	return getBalancesForIdsSlow(ctx, idRanges, times, balances)
+}
+
+func getBalancesForIdsU64(ctx sdk.Context, idRanges []*UintRange, times []*UintRange, balances []*Balance, totalQuery int) ([]*Balance, error) {
+	var firstArr [16]balanceRect2DU64
+	first := firstArr[:0]
+	for _, balanceObj := range balances {
+		chargeBalanceExpansion(ctx, len(balanceObj.TokenIds), len(balanceObj.OwnershipTimes))
+		n := len(balanceObj.TokenIds) * len(balanceObj.OwnershipTimes)
+		if n > 0 {
+			first = slices.Grow(first, n)
+			first = appendBalanceRectsU64(first, balanceObj.TokenIds, balanceObj.OwnershipTimes, balanceObj.Amount)
+		}
+	}
+
+	chargeBalanceExpansion(ctx, len(idRanges), len(times))
+	var secondArr [16]balanceRect2DU64
+	var second []balanceRect2DU64
+	if totalQuery <= len(secondArr) {
+		second = secondArr[:0]
+	} else {
+		second = make([]balanceRect2DU64, 0, totalQuery)
+	}
+	second = appendBalanceRectsU64(second, idRanges, times, sdkmath.Uint{})
+
+	var scratch balance2DScratch
+	overlaps, _, inNewButNotOld := overlapsAndNonOverlaps2DU64(ctx, first, second, &scratch)
+
+	totalOut := len(overlaps) + len(inNewButNotOld)
+	if totalOut == 0 {
+		return []*Balance{}, nil
+	}
+
+	// Validate non-nil amounts before allocating output slabs to preserve exact error semantics.
+	for i := range overlaps {
+		if overlaps[i].amount.IsNil() {
+			return nil, errorsmod.Wrap(ErrAmountNilInArbitraryValue, "")
+		}
+	}
+
+	fetchedBalances := make([]*Balance, totalOut)
+	balSlab := make([]Balance, totalOut)
+	ptrSlab := make([]*UintRange, totalOut*2)
+	outIdx := 0
+	for i := range overlaps {
+		ov := &overlaps[i]
+		p := outIdx * 2
+		ptrSlab[p] = ov.tokenRange()
+		ptrSlab[p+1] = ov.ownershipRange()
+		balSlab[outIdx] = Balance{
+			Amount:         ov.amount,
+			TokenIds:       ptrSlab[p : p+1 : p+1],
+			OwnershipTimes: ptrSlab[p+1 : p+2 : p+2],
+		}
+		fetchedBalances[outIdx] = &balSlab[outIdx]
+		outIdx++
+	}
+	for i := range inNewButNotOld {
+		detail := &inNewButNotOld[i]
+		p := outIdx * 2
+		ptrSlab[p] = detail.tokenRange()
+		ptrSlab[p+1] = detail.ownershipRange()
+		balSlab[outIdx] = Balance{
+			Amount:         sdkmath.NewUint(0),
+			TokenIds:       ptrSlab[p : p+1 : p+1],
+			OwnershipTimes: ptrSlab[p+1 : p+2 : p+2],
+		}
+		fetchedBalances[outIdx] = &balSlab[outIdx]
+		outIdx++
+	}
+	return fetchedBalances, nil
+}
+
+func getBalancesForIdsSlow(ctx sdk.Context, idRanges []*UintRange, times []*UintRange, balances []*Balance) (newBalances []*Balance, err error) {
 	fetchedBalances := []*Balance{}
 
 	currPermissionDetails := []*UniversalPermissionDetails{}
@@ -360,6 +775,76 @@ func SubtractBalance(ctx sdk.Context, balances []*Balance, balanceToRemove *Bala
 
 // Deletes the balance for a specific id.
 func DeleteBalances(ctx sdk.Context, rangesToDelete []*UintRange, timesToDelete []*UintRange, balances []*Balance) ([]*Balance, error) {
+	if _, totalDel, ok := tryCheckU64Balance2DInputs(balances, rangesToDelete, timesToDelete); ok {
+		return deleteBalancesU64(ctx, rangesToDelete, timesToDelete, balances, totalDel)
+	}
+	return deleteBalancesSlow(ctx, rangesToDelete, timesToDelete, balances)
+}
+
+func deleteBalancesU64(ctx sdk.Context, rangesToDelete []*UintRange, timesToDelete []*UintRange, balances []*Balance, totalDel int) ([]*Balance, error) {
+	if len(balances) == 0 {
+		return []*Balance{}, nil
+	}
+
+	var (
+		delArr        [16]balanceRect2DU64
+		toDelete      []balanceRect2DU64
+		toDeleteReady bool
+	)
+
+	var currArr [16]balanceRect2DU64
+	currBuf := currArr[:0]
+	var scratch balance2DScratch
+	outRects := make([]balanceRect2DU64, 0, len(balances))
+
+	for _, balanceObj := range balances {
+		chargeBalanceExpansion(ctx, len(balanceObj.TokenIds), len(balanceObj.OwnershipTimes))
+		n := len(balanceObj.TokenIds) * len(balanceObj.OwnershipTimes)
+		currBuf = currBuf[:0]
+		if n > 0 {
+			currBuf = slices.Grow(currBuf, n)
+			currBuf = appendBalanceRectsU64(currBuf, balanceObj.TokenIds, balanceObj.OwnershipTimes, balanceObj.Amount)
+		}
+
+		chargeBalanceExpansion(ctx, len(rangesToDelete), len(timesToDelete))
+		if !toDeleteReady {
+			if totalDel <= len(delArr) {
+				toDelete = delArr[:0]
+			} else {
+				toDelete = make([]balanceRect2DU64, 0, totalDel)
+			}
+			toDelete = appendBalanceRectsU64(toDelete, rangesToDelete, timesToDelete, sdkmath.Uint{})
+			toDeleteReady = true
+		}
+
+		_, inOldButNotNew, _ := overlapsAndNonOverlaps2DU64(ctx, currBuf, toDelete, &scratch)
+		outRects = append(outRects, inOldButNotNew...)
+	}
+
+	if len(outRects) == 0 {
+		return []*Balance{}, nil
+	}
+
+	newBalances := make([]*Balance, len(outRects))
+	balSlab := make([]Balance, len(outRects))
+	ptrSlab := make([]*UintRange, len(outRects)*2)
+	for i := range outRects {
+		rem := &outRects[i]
+		p := i * 2
+		ptrSlab[p] = rem.tokenRange()
+		ptrSlab[p+1] = rem.ownershipRange()
+		balSlab[i] = Balance{
+			Amount:         rem.amount,
+			TokenIds:       ptrSlab[p : p+1 : p+1],
+			OwnershipTimes: ptrSlab[p+1 : p+2 : p+2],
+		}
+		newBalances[i] = &balSlab[i]
+	}
+
+	return newBalances, nil
+}
+
+func deleteBalancesSlow(ctx sdk.Context, rangesToDelete []*UintRange, timesToDelete []*UintRange, balances []*Balance) ([]*Balance, error) {
 	newBalances := []*Balance{}
 
 	for _, balanceObj := range balances {
@@ -401,9 +886,9 @@ func DeleteBalances(ctx sdk.Context, rangesToDelete []*UintRange, timesToDelete 
 // Sets the balance for a specific id.
 // Important precondition: assumes balance does not exist.
 func SetBalances(newBalancesToSet []*Balance, balances []*Balance) ([]*Balance, error) {
-	newBalancesWithoutZeroes := []*Balance{}
+	newBalancesWithoutZeroes := make([]*Balance, 0, len(newBalancesToSet))
 	for _, balance := range newBalancesToSet {
-		if balance.Amount.GT(sdkmath.NewUint(0)) {
+		if balance.Amount.GT(zeroBalanceUint) {
 			newBalancesWithoutZeroes = append(newBalancesWithoutZeroes, balance)
 		}
 	}
@@ -1100,35 +1585,63 @@ func safeUintAdd(a, b sdkmath.Uint) (sdkmath.Uint, error) {
 	if a.IsNil() || b.IsNil() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUintUnititialized, "uint operand is nil")
 	}
-	res := new(big.Int).Add(a.BigInt(), b.BigInt())
-	if !res.IsUint64() {
+	aBI, bBI := a.BigIntMut(), b.BigIntMut()
+	if !aBI.IsUint64() || !bBI.IsUint64() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint addition overflow")
 	}
-	return sdkmath.NewUintFromBigInt(res), nil
+	sum, carry := bits.Add64(aBI.Uint64(), bBI.Uint64(), 0)
+	if carry != 0 {
+		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint addition overflow")
+	}
+	return sdkmath.NewUint(sum), nil
 }
 
 func safeUintMul(a, b sdkmath.Uint) (sdkmath.Uint, error) {
 	if a.IsNil() || b.IsNil() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUintUnititialized, "uint operand is nil")
 	}
-	res := new(big.Int).Mul(a.BigInt(), b.BigInt())
-	if !res.IsUint64() {
+	aBI, bBI := a.BigIntMut(), b.BigIntMut()
+	if aBI.Sign() == 0 || bBI.Sign() == 0 {
+		return sdkmath.ZeroUint(), nil
+	}
+	if !aBI.IsUint64() || !bBI.IsUint64() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint multiplication overflow")
 	}
-	return sdkmath.NewUintFromBigInt(res), nil
+	hi, lo := bits.Mul64(aBI.Uint64(), bBI.Uint64())
+	if hi != 0 {
+		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint multiplication overflow")
+	}
+	return sdkmath.NewUint(lo), nil
 }
 
 func safeUintAddSubOne(a, b sdkmath.Uint) (sdkmath.Uint, error) {
 	if a.IsNil() || b.IsNil() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUintUnititialized, "uint operand is nil")
 	}
-	res := new(big.Int).Add(a.BigInt(), b.BigInt())
+	aBI, bBI := a.BigIntMut(), b.BigIntMut()
+	if aBI.IsUint64() && bBI.IsUint64() {
+		av, bv := aBI.Uint64(), bBI.Uint64()
+		sum, carry := bits.Add64(av, bv, 0)
+		if carry == 0 {
+			if sum == 0 {
+				return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUnderflow, "uint subtraction underflow")
+			}
+			return sdkmath.NewUint(sum - 1), nil
+		}
+		if carry == 1 && sum == 0 {
+			// a + b == 2^64, so (a + b) - 1 == math.MaxUint64!
+			return sdkmath.NewUint(math.MaxUint64), nil
+		}
+		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint range end overflow")
+	}
+	var res big.Int
+	res.Add(aBI, bBI)
 	if res.Sign() <= 0 {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrUnderflow, "uint subtraction underflow")
 	}
-	res.Sub(res, big.NewInt(1))
+	res.Sub(&res, big.NewInt(1))
 	if !res.IsUint64() {
 		return sdkmath.ZeroUint(), errorsmod.Wrap(ErrOverflow, "uint range end overflow")
 	}
-	return sdkmath.NewUintFromBigInt(res), nil
+	return sdkmath.NewUintFromBigInt(&res), nil
 }

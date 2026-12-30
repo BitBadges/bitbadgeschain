@@ -65,91 +65,118 @@ type ApprovalCriteriaWithIsApproved struct {
 	CustomData       string
 }
 
-func GetFirstMatchOnlyWithApprovalCriteria(ctx sdk.Context, permissions []*types.UniversalPermission) ([]*types.UniversalPermissionDetails, error) {
-	handled := []*types.UniversalPermissionDetails{}
-	for _, permission := range permissions {
-		tokenIds := types.GetUintRangesWithOptions(permission.TokenIds, permission.UsesTokenIds)
-		timelineTimes := types.GetUintRangesWithOptions(permission.TimelineTimes, permission.UsesTimelineTimes)
-		transferTimes := types.GetUintRangesWithOptions(permission.TransferTimes, permission.UsesTransferTimes)
-		ownershipTimes := types.GetUintRangesWithOptions(permission.OwnershipTimes, permission.UsesOwnershipTimes)
-		permanentlyPermittedTimes := types.GetUintRangesWithOptions(permission.PermanentlyPermittedTimes, true)
-		permanentlyForbiddenTimes := types.GetUintRangesWithOptions(permission.PermanentlyForbiddenTimes, true)
+// applyApprovalCriteriaDetail merges one expanded permission detail into handled,
+// preserving exact types.GetOverlapsAndNonOverlaps gas metering and output ordering
+// while preallocating the next handled slice to exact capacity.
+func applyApprovalCriteriaDetail(
+	ctx sdk.Context,
+	handled []*types.UniversalPermissionDetails,
+	detail *types.UniversalPermissionDetails,
+	permanentlyPermittedTimes []*types.UintRange,
+	permanentlyForbiddenTimes []*types.UintRange,
+) ([]*types.UniversalPermissionDetails, error) {
+	brokenDown := [1]*types.UniversalPermissionDetails{detail}
+	overlaps, inBrokenDownButNotHandled, inHandledButNotBrokenDown := types.GetOverlapsAndNonOverlaps(ctx, brokenDown[:], handled)
 
-		toList := types.GetListWithOptions(permission.ToList, permission.UsesToList)
-		fromList := types.GetListWithOptions(permission.FromList, permission.UsesFromList)
-		initiatedByList := types.GetListWithOptions(permission.InitiatedByList, permission.UsesInitiatedByList)
-		approvalIdList := types.GetListWithOptions(permission.ApprovalIdList, permission.UsesApprovalId)
+	nextHandled := make([]*types.UniversalPermissionDetails, 0, len(inHandledButNotBrokenDown)+len(inBrokenDownButNotHandled)+len(overlaps))
+	nextHandled = append(nextHandled, inHandledButNotBrokenDown...)
+	nextHandled = append(nextHandled, inBrokenDownButNotHandled...)
 
-		// complexity-ok: each Cartesian expansion step invokes types.GetOverlapsAndNonOverlaps,
-		// which meters 20 gas per UniversalRemoveOverlaps call (consensus-gas-locked).
-		for _, tokenId := range tokenIds {
-			for _, timelineTime := range timelineTimes {
-				for _, transferTime := range transferTimes {
-					for _, ownershipTime := range ownershipTimes {
-						approval := permission.ArbitraryValue.(*types.CollectionApproval)
-						arbValue := []*ApprovalCriteriaWithIsApproved{
-							{
-								ApprovalCriteria: approval.ApprovalCriteria,
-								Uri:              approval.Uri,
-								CustomData:       approval.CustomData,
-							},
-						}
+	for _, overlap := range overlaps {
+		secondCriteria, ok := overlap.SecondDetails.ArbitraryValue.([]*ApprovalCriteriaWithIsApproved)
+		if !ok {
+			return nil, sdkerrors.Wrapf(types.ErrInvalidArbitraryValueType, "expected []*ApprovalCriteriaWithIsApproved for SecondDetails, got %T", overlap.SecondDetails.ArbitraryValue)
+		}
+		firstCriteria, ok := overlap.FirstDetails.ArbitraryValue.([]*ApprovalCriteriaWithIsApproved)
+		if !ok {
+			return nil, sdkerrors.Wrapf(types.ErrInvalidArbitraryValueType, "expected []*ApprovalCriteriaWithIsApproved for FirstDetails, got %T", overlap.FirstDetails.ArbitraryValue)
+		}
+		mergedApprovalCriteria := secondCriteria
+		mergedApprovalCriteria = append(mergedApprovalCriteria, firstCriteria...)
 
-						brokenDown := []*types.UniversalPermissionDetails{
-							{
-								TokenId:         tokenId,
-								TimelineTime:    timelineTime,
-								TransferTime:    transferTime,
-								OwnershipTime:   ownershipTime,
-								ToList:          toList,
-								FromList:        fromList,
-								InitiatedByList: initiatedByList,
-								ApprovalIdList:  approvalIdList,
+		nextHandled = append(nextHandled, &types.UniversalPermissionDetails{
+			TimelineTime:    overlap.Overlap.TimelineTime,
+			TokenId:         overlap.Overlap.TokenId,
+			TransferTime:    overlap.Overlap.TransferTime,
+			OwnershipTime:   overlap.Overlap.OwnershipTime,
+			ToList:          overlap.Overlap.ToList,
+			FromList:        overlap.Overlap.FromList,
+			InitiatedByList: overlap.Overlap.InitiatedByList,
+			ApprovalIdList:  overlap.Overlap.ApprovalIdList,
 
-								ArbitraryValue: arbValue,
-							},
-						}
+			// Appended for future lookups (not involved in overlap logic)
+			PermanentlyPermittedTimes: permanentlyPermittedTimes,
+			PermanentlyForbiddenTimes: permanentlyForbiddenTimes,
+			ArbitraryValue:            mergedApprovalCriteria,
+		})
+	}
+	return nextHandled, nil
+}
 
-						overlaps, inBrokenDownButNotHandled, inHandledButNotBrokenDown := types.GetOverlapsAndNonOverlaps(ctx, brokenDown, handled)
-						handled = []*types.UniversalPermissionDetails{}
-						// if no overlaps, we can just append all of them
-						handled = append(handled, inHandledButNotBrokenDown...)
-						handled = append(handled, inBrokenDownButNotHandled...)
+func expandAndMergeApprovalPermission(
+	ctx sdk.Context,
+	handled []*types.UniversalPermissionDetails,
+	permission *types.UniversalPermission,
+) ([]*types.UniversalPermissionDetails, error) {
+	tokenIds := types.GetUintRangesWithOptions(permission.TokenIds, permission.UsesTokenIds)
+	timelineTimes := types.GetUintRangesWithOptions(permission.TimelineTimes, permission.UsesTimelineTimes)
+	transferTimes := types.GetUintRangesWithOptions(permission.TransferTimes, permission.UsesTransferTimes)
+	ownershipTimes := types.GetUintRangesWithOptions(permission.OwnershipTimes, permission.UsesOwnershipTimes)
+	if len(tokenIds) == 0 || len(timelineTimes) == 0 || len(transferTimes) == 0 || len(ownershipTimes) == 0 {
+		return handled, nil
+	}
 
-						// for overlaps, we append approval details
-						for _, overlap := range overlaps {
-							secondCriteria, ok := overlap.SecondDetails.ArbitraryValue.([]*ApprovalCriteriaWithIsApproved)
-							if !ok {
-								return nil, sdkerrors.Wrapf(types.ErrInvalidArbitraryValueType, "expected []*ApprovalCriteriaWithIsApproved for SecondDetails, got %T", overlap.SecondDetails.ArbitraryValue)
-							}
-							firstCriteria, ok := overlap.FirstDetails.ArbitraryValue.([]*ApprovalCriteriaWithIsApproved)
-							if !ok {
-								return nil, sdkerrors.Wrapf(types.ErrInvalidArbitraryValueType, "expected []*ApprovalCriteriaWithIsApproved for FirstDetails, got %T", overlap.FirstDetails.ArbitraryValue)
-							}
-							mergedApprovalCriteria := secondCriteria
-							mergedApprovalCriteria = append(mergedApprovalCriteria, firstCriteria...)
+	permanentlyPermittedTimes := types.GetUintRangesWithOptions(permission.PermanentlyPermittedTimes, true)
+	permanentlyForbiddenTimes := types.GetUintRangesWithOptions(permission.PermanentlyForbiddenTimes, true)
 
-							newArbValue := mergedApprovalCriteria
-							handled = append(handled, &types.UniversalPermissionDetails{
-								TimelineTime:    overlap.Overlap.TimelineTime,
-								TokenId:         overlap.Overlap.TokenId,
-								TransferTime:    overlap.Overlap.TransferTime,
-								OwnershipTime:   overlap.Overlap.OwnershipTime,
-								ToList:          overlap.Overlap.ToList,
-								FromList:        overlap.Overlap.FromList,
-								InitiatedByList: overlap.Overlap.InitiatedByList,
+	toList := types.GetListWithOptions(permission.ToList, permission.UsesToList)
+	fromList := types.GetListWithOptions(permission.FromList, permission.UsesFromList)
+	initiatedByList := types.GetListWithOptions(permission.InitiatedByList, permission.UsesInitiatedByList)
+	approvalIdList := types.GetListWithOptions(permission.ApprovalIdList, permission.UsesApprovalId)
 
-								ApprovalIdList: overlap.Overlap.ApprovalIdList,
+	approval := permission.ArbitraryValue.(*types.CollectionApproval)
+	criteriaEntry := &ApprovalCriteriaWithIsApproved{
+		ApprovalCriteria: approval.ApprovalCriteria,
+		Uri:              approval.Uri,
+		CustomData:       approval.CustomData,
+	}
 
-								// Appended for future lookups (not involved in overlap logic)
-								PermanentlyPermittedTimes: permanentlyPermittedTimes,
-								PermanentlyForbiddenTimes: permanentlyForbiddenTimes,
-								ArbitraryValue:            newArbValue,
-							})
-						}
+	// Each Cartesian step invokes types.GetOverlapsAndNonOverlaps, which meters
+	// 20 gas per UniversalRemoveOverlaps call (consensus-gas-locked).
+	var err error
+	for _, tokenId := range tokenIds {
+		for _, timelineTime := range timelineTimes {
+			for _, transferTime := range transferTimes {
+				for _, ownershipTime := range ownershipTimes {
+					detail := &types.UniversalPermissionDetails{
+						TokenId:         tokenId,
+						TimelineTime:    timelineTime,
+						TransferTime:    transferTime,
+						OwnershipTime:   ownershipTime,
+						ToList:          toList,
+						FromList:        fromList,
+						InitiatedByList: initiatedByList,
+						ApprovalIdList:  approvalIdList,
+						ArbitraryValue:  []*ApprovalCriteriaWithIsApproved{criteriaEntry},
+					}
+					handled, err = applyApprovalCriteriaDetail(ctx, handled, detail, permanentlyPermittedTimes, permanentlyForbiddenTimes)
+					if err != nil {
+						return nil, err
 					}
 				}
 			}
+		}
+	}
+	return handled, nil
+}
+
+func GetFirstMatchOnlyWithApprovalCriteria(ctx sdk.Context, permissions []*types.UniversalPermission) ([]*types.UniversalPermissionDetails, error) {
+	handled := []*types.UniversalPermissionDetails{}
+	var err error
+	for _, permission := range permissions {
+		handled, err = expandAndMergeApprovalPermission(ctx, handled, permission)
+		if err != nil {
+			return nil, err
 		}
 	}
 

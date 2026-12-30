@@ -3,6 +3,7 @@ package keeper
 import (
 	"fmt"
 	"math/big"
+	"math/bits"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -12,6 +13,13 @@ import (
 
 const (
 	RoyaltyDivisor = 10000
+)
+
+var (
+	royaltyDivisorUint = sdkmath.NewUint(RoyaltyDivisor)
+	royaltyZeroUint    = sdkmath.NewUint(0)
+	royaltyDivisorBig  = big.NewInt(RoyaltyDivisor)
+	royaltyBigOne      = big.NewInt(1)
 )
 
 // CalculateRoyaltySplit computes the ceiling-rounded royalty amount and the net remaining
@@ -35,7 +43,7 @@ func CalculateRoyaltySplit(amount sdkmath.Int, royaltyBasisPoints sdkmath.Uint) 
 	if royaltyBasisPoints.IsNil() {
 		return sdkmath.ZeroInt(), sdkmath.ZeroInt(), sdkerrors.Wrap(types.ErrUintUnititialized, "royalty percentage is uninitialized")
 	}
-	if royaltyBasisPoints.GT(sdkmath.NewUint(RoyaltyDivisor)) {
+	if royaltyBasisPoints.GT(royaltyDivisorUint) {
 		return sdkmath.ZeroInt(), sdkmath.ZeroInt(), sdkerrors.Wrapf(
 			types.ErrInvalidRequest,
 			"royalty percentage cannot exceed %d (100%%), got %s",
@@ -48,19 +56,34 @@ func CalculateRoyaltySplit(amount sdkmath.Int, royaltyBasisPoints sdkmath.Uint) 
 		return sdkmath.ZeroInt(), amount, nil
 	}
 
-	amountBig := amount.BigInt()
-	numerator := new(big.Int).Mul(amountBig, royaltyBasisPoints.BigInt())
-	divisor := big.NewInt(RoyaltyDivisor)
+	amountBI := amount.BigIntMut()
+	bpsBI := royaltyBasisPoints.BigIntMut()
+	if amountBI.IsUint64() {
+		amtU64 := amountBI.Uint64()
+		bpsU64 := bpsBI.Uint64()
+		// bpsU64 <= RoyaltyDivisor (10000), so hi <= 9999 < RoyaltyDivisor; Div64 cannot overflow.
+		hi, lo := bits.Mul64(amtU64, bpsU64)
+		quo, rem := bits.Div64(hi, lo, RoyaltyDivisor)
+		if rem > 0 {
+			quo++
+		}
+		if quo > amtU64 {
+			quo = amtU64
+		}
+		return sdkmath.NewIntFromUint64(quo), sdkmath.NewIntFromUint64(amtU64 - quo), nil
+	}
 
-	royaltyBig, rem := new(big.Int).QuoRem(numerator, divisor, new(big.Int))
+	var numerator, royaltyBig, rem big.Int
+	numerator.Mul(amountBI, bpsBI)
+	royaltyBig.QuoRem(&numerator, royaltyDivisorBig, &rem)
 	if rem.Sign() > 0 {
-		royaltyBig.Add(royaltyBig, big.NewInt(1))
+		royaltyBig.Add(&royaltyBig, royaltyBigOne)
 	}
-	if royaltyBig.Cmp(amountBig) > 0 {
-		royaltyBig.Set(amountBig)
+	if royaltyBig.Cmp(amountBI) > 0 {
+		royaltyBig.Set(amountBI)
 	}
 
-	royaltyInt := sdkmath.NewIntFromBigInt(royaltyBig)
+	royaltyInt := sdkmath.NewIntFromBigInt(&royaltyBig)
 	remainingInt := amount.Sub(royaltyInt)
 	return royaltyInt, remainingInt, nil
 }
@@ -72,6 +95,95 @@ func formatDenomForDisplay(denom string) string {
 		return "BADGE"
 	}
 	return denom
+}
+
+func containsDenom(denoms []string, target string) bool {
+	for _, d := range denoms {
+		if d == target {
+			return true
+		}
+	}
+	return false
+}
+
+func validateUserAllowedDenoms(coinTransfers []*types.CoinTransfer, allowedDenoms []string) (string, error) {
+	if len(allowedDenoms) == 0 {
+		return "", nil
+	}
+	if len(allowedDenoms) == 1 {
+		only := allowedDenoms[0]
+		for _, ct := range coinTransfers {
+			for _, coin := range ct.Coins {
+				if coin.Denom != only {
+					detErrMsg := fmt.Sprintf("denom %s is not allowed by collection approval settings (allowed: %v)", coin.Denom, allowedDenoms)
+					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+				}
+			}
+		}
+		return "", nil
+	}
+	var allowedSet map[string]struct{}
+	if len(allowedDenoms) > 8 {
+		allowedSet = make(map[string]struct{}, len(allowedDenoms))
+		for _, denom := range allowedDenoms {
+			allowedSet[denom] = struct{}{}
+		}
+	}
+	for _, ct := range coinTransfers {
+		for _, coin := range ct.Coins {
+			var allowed bool
+			if allowedSet != nil {
+				_, allowed = allowedSet[coin.Denom]
+			} else {
+				allowed = containsDenom(allowedDenoms, coin.Denom)
+			}
+			if !allowed {
+				detErrMsg := fmt.Sprintf("denom %s is not allowed by collection approval settings (allowed: %v)", coin.Denom, allowedDenoms)
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+		}
+	}
+	return "", nil
+}
+
+func validateParamsAllowedDenoms(coinTransfers []*types.CoinTransfer, allowedDenoms []string) (string, error) {
+	if len(allowedDenoms) == 0 {
+		return "", nil
+	}
+	if len(allowedDenoms) == 1 {
+		only := allowedDenoms[0]
+		for _, ct := range coinTransfers {
+			for _, coin := range ct.Coins {
+				if coin.Denom != only && !CheckStartsWithAliasDenom(coin.Denom) {
+					detErrMsg := fmt.Sprintf("denom %s is not in the allowed denoms list for coin transfers", coin.Denom)
+					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+				}
+			}
+		}
+		return "", nil
+	}
+	var allowedSet map[string]struct{}
+	if len(allowedDenoms) > 8 {
+		allowedSet = make(map[string]struct{}, len(allowedDenoms))
+		for _, d := range allowedDenoms {
+			allowedSet[d] = struct{}{}
+		}
+	}
+	for _, ct := range coinTransfers {
+		for _, coin := range ct.Coins {
+			var allowed bool
+			if allowedSet != nil {
+				_, allowed = allowedSet[coin.Denom]
+			} else {
+				allowed = containsDenom(allowedDenoms, coin.Denom)
+			}
+			if !allowed && !CheckStartsWithAliasDenom(coin.Denom) {
+				detErrMsg := fmt.Sprintf("denom %s is not in the allowed denoms list for coin transfers", coin.Denom)
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+		}
+	}
+	return "", nil
 }
 
 func (k Keeper) ExecuteCoinTransfers(
@@ -98,6 +210,7 @@ func (k Keeper) ExecuteCoinTransfers(
 	}
 
 	// Validate coin transfer entries and nested coins before any dereference
+	totalCoins := 0
 	for _, coinTransfer := range coinTransfers {
 		if coinTransfer == nil {
 			detErrMsg := "coin transfer is nil"
@@ -107,6 +220,7 @@ func (k Keeper) ExecuteCoinTransfers(
 			detErrMsg := "coin transfer cannot have empty coins slice"
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 		}
+		totalCoins += len(coinTransfer.Coins)
 		for _, coin := range coinTransfer.Coins {
 			if coin == nil {
 				detErrMsg := "coin in coin transfer is nil"
@@ -125,52 +239,23 @@ func (k Keeper) ExecuteCoinTransfers(
 
 	// Enforce UserApprovalSettings allowed denoms from collection-level for user-level coin transfers
 	if userApprovalSettings != nil && (approvalLevel == "incoming" || approvalLevel == "outgoing") {
-		if len(userApprovalSettings.AllowedDenoms) > 0 {
-			var allowedSet map[string]struct{}
-			if len(userApprovalSettings.AllowedDenoms) > 8 {
-				allowedSet = make(map[string]struct{}, len(userApprovalSettings.AllowedDenoms))
-				for _, denom := range userApprovalSettings.AllowedDenoms {
-					allowedSet[denom] = struct{}{}
-				}
-			}
-			for _, ct := range coinTransfers {
-				for _, coin := range ct.Coins {
-					allowed := false
-					if allowedSet != nil {
-						_, allowed = allowedSet[coin.Denom]
-					} else {
-						for _, denom := range userApprovalSettings.AllowedDenoms {
-							if coin.Denom == denom {
-								allowed = true
-								break
-							}
-						}
-					}
-					if !allowed {
-						detErrMsg := fmt.Sprintf("denom %s is not allowed by collection approval settings (allowed: %v)", coin.Denom, userApprovalSettings.AllowedDenoms)
-						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-					}
-				}
-			}
+		if detErrMsg, err := validateUserAllowedDenoms(coinTransfers, userApprovalSettings.AllowedDenoms); err != nil {
+			return detErrMsg, err
 		}
 	}
 
 	// Extract royalties from UserApprovalSettings
-	royalties := &types.UserRoyalties{
-		Percentage:    sdkmath.NewUint(0),
-		PayoutAddress: "",
-	}
+	royaltyPercentage := royaltyZeroUint
+	royaltyPayoutAddress := ""
 	if userApprovalSettings != nil && userApprovalSettings.UserRoyalties != nil {
-		royalties = userApprovalSettings.UserRoyalties
+		royaltyPercentage = userApprovalSettings.UserRoyalties.Percentage
+		royaltyPayoutAddress = userApprovalSettings.UserRoyalties.PayoutAddress
 	}
 
 	if collection == nil {
 		detErrMsg := "collection is nil"
 		return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 	}
-
-	royaltyPercentage := royalties.Percentage
-	royaltyPayoutAddress := royalties.PayoutAddress
 
 	if royaltyPercentage.IsNil() {
 		detErrMsg := "royalty percentage is uninitialized"
@@ -179,41 +264,72 @@ func (k Keeper) ExecuteCoinTransfers(
 
 	// Validate royalty percentage doesn't exceed 100% (RoyaltyDivisor = 10000)
 	// This prevents panic when royaltyAmount > coin.Amount in the subtraction below
-	if royaltyPercentage.GT(sdkmath.NewUint(RoyaltyDivisor)) {
+	if royaltyPercentage.GT(royaltyDivisorUint) {
 		detErrMsg := fmt.Sprintf("royalty percentage cannot exceed %d (100%%), got %s", RoyaltyDivisor, royaltyPercentage.String())
 		return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 	}
 
-	if royaltyPercentage.GT(sdkmath.NewUint(0)) {
+	var (
+		hasRoyalty       bool
+		payoutAddressAcc sdk.AccAddress
+		payoutAddressStr string
+	)
+	if royaltyPercentage.GT(royaltyZeroUint) {
+		hasRoyalty = true
 		if royaltyPayoutAddress == "" {
 			detErrMsg := "payout address is required when royalty percentage is greater than 0"
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
 		}
 
-		_, err := sdk.AccAddressFromBech32(royaltyPayoutAddress)
+		var err error
+		payoutAddressAcc, err = sdk.AccAddressFromBech32(royaltyPayoutAddress)
 		if err != nil {
 			return "", sdkerrors.Wrapf(err, "invalid payout address %s", royaltyPayoutAddress)
 		}
+		payoutAddressStr = payoutAddressAcc.String()
 	}
 
 	// Reject coinTransfers with badgeslp: denoms that reference the same collection or any
 	// collection already active in the transfer call stack (preventing 1-hop and multi-hop re-entrancy),
 	// and enforce max transfer recursion depth.
+	var (
+		loadedStack bool
+		callStack   transferCallStack
+	)
+	colIDIsU64 := !collection.CollectionId.IsNil() && collection.CollectionId.BigIntMut().IsUint64()
+	var colIDU64 uint64
+	if colIDIsU64 {
+		colIDU64 = collection.CollectionId.BigIntMut().Uint64()
+	}
 	for _, coinTransfer := range coinTransfers {
 		for _, coin := range coinTransfer.Coins {
 			if coin != nil && CheckStartsWithAliasDenom(coin.Denom) {
 				denomCollectionId, err := ParseDenomCollectionId(coin.Denom)
 				if err == nil {
-					targetColId := sdkmath.NewUint(denomCollectionId)
-					if targetColId.Equal(collection.CollectionId) {
+					if colIDIsU64 && denomCollectionId == colIDU64 {
+						targetColId := sdkmath.NewUint(denomCollectionId)
 						detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
 						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 					}
-					if isCollectionActiveInTransferStack(ctx, targetColId) {
-						detErrMsg := fmt.Sprintf("coinTransfer denom %s re-enters active collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
-						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+					if !colIDIsU64 {
+						targetColId := sdkmath.NewUint(denomCollectionId)
+						if targetColId.Equal(collection.CollectionId) {
+							detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+							return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+						}
 					}
-					if getTransferRecursionDepth(ctx) >= MaxTransferRecursionDepth {
+					if !loadedStack {
+						callStack = getTransferCallStack(ctx)
+						loadedStack = true
+					}
+					if len(callStack.activeCollections) > 0 {
+						targetColId := sdkmath.NewUint(denomCollectionId)
+						if callStack.activeCollections[targetColId.String()] {
+							detErrMsg := fmt.Sprintf("coinTransfer denom %s re-enters active collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+							return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+						}
+					}
+					if callStack.depth >= MaxTransferRecursionDepth {
 						detErrMsg := fmt.Sprintf("coinTransfer denom %s would exceed maximum transfer recursion depth %d", coin.Denom, MaxTransferRecursionDepth)
 						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 					}
@@ -225,20 +341,34 @@ func (k Keeper) ExecuteCoinTransfers(
 	// Enforce allowed denoms from params. If the allowlist is non-empty, every coin denom
 	// must either appear in the list or use the badgeslp: alias prefix (always allowed).
 	allowedDenoms := k.GetAllowedDenoms(ctx)
-	if len(allowedDenoms) > 0 {
-		allowedSet := make(map[string]bool, len(allowedDenoms))
-		for _, d := range allowedDenoms {
-			allowedSet[d] = true
+	if detErrMsg, err := validateParamsAllowedDenoms(coinTransfers, allowedDenoms); err != nil {
+		return detErrMsg, err
+	}
+
+	// Pre-grow coinTransfersUsed slice capacity to avoid repeated reallocations on multi-coin transfers.
+	if coinTransfersUsed != nil {
+		needed := totalCoins
+		if hasRoyalty {
+			needed = totalCoins * 2
 		}
-		for _, coinTransfer := range coinTransfers {
-			for _, coin := range coinTransfer.Coins {
-				if !allowedSet[coin.Denom] && !CheckStartsWithAliasDenom(coin.Denom) {
-					detErrMsg := fmt.Sprintf("denom %s is not in the allowed denoms list for coin transfers", coin.Denom)
-					return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-				}
-			}
+		if cap(*coinTransfersUsed)-len(*coinTransfersUsed) < needed {
+			grown := make([]CoinTransfers, len(*coinTransfersUsed), len(*coinTransfersUsed)+needed)
+			copy(grown, *coinTransfersUsed)
+			*coinTransfersUsed = grown
 		}
 	}
+
+	// Lazily cache decoded invariant addresses while preserving exact error check order
+	// (to -> initiatedBy -> approverAddress) on the first failing coinTransfer.
+	var (
+		hasInitiatedByAcc bool
+		initiatedByAcc    sdk.AccAddress
+		initiatedByStr    string
+
+		hasApproverAcc bool
+		approverAcc    sdk.AccAddress
+		approverStr    string
+	)
 
 	// Execute coin transfers directly - if they fail, the cached context will rollback
 	for _, coinTransfer := range coinTransfers {
@@ -254,16 +384,40 @@ func (k Keeper) ExecuteCoinTransfers(
 			to = collection.MintEscrowAddress
 		}
 
-		toAddressAcc, err := sdk.AccAddressFromBech32(to)
-		if err != nil {
-			detErrMsg := fmt.Sprintf("invalid to address: %s", to)
-			return detErrMsg, sdkerrors.Wrapf(err, "invalid to address: %s", to)
+		var (
+			toAddressAcc sdk.AccAddress
+			toAddressStr string
+			err          error
+		)
+		if hasInitiatedByAcc && to == initiatedBy {
+			toAddressAcc = initiatedByAcc
+			toAddressStr = initiatedByStr
+		} else {
+			toAddressAcc, err = sdk.AccAddressFromBech32(to)
+			if err != nil {
+				detErrMsg := fmt.Sprintf("invalid to address: %s", to)
+				return detErrMsg, sdkerrors.Wrapf(err, "invalid to address: %s", to)
+			}
+			toAddressStr = toAddressAcc.String()
 		}
-		fromAddressAcc, err := sdk.AccAddressFromBech32(initiatedBy)
-		if err != nil {
-			detErrMsg := fmt.Sprintf("invalid initiatedBy address: %s", initiatedBy)
-			return detErrMsg, sdkerrors.Wrapf(err, "invalid initiatedBy address: %s", initiatedBy)
+
+		if !hasInitiatedByAcc {
+			if to == initiatedBy {
+				initiatedByAcc = toAddressAcc
+				initiatedByStr = toAddressStr
+			} else {
+				initiatedByAcc, err = sdk.AccAddressFromBech32(initiatedBy)
+				if err != nil {
+					detErrMsg := fmt.Sprintf("invalid initiatedBy address: %s", initiatedBy)
+					return detErrMsg, sdkerrors.Wrapf(err, "invalid initiatedBy address: %s", initiatedBy)
+				}
+				initiatedByStr = initiatedByAcc.String()
+			}
+			hasInitiatedByAcc = true
 		}
+
+		fromAddressAcc := initiatedByAcc
+		fromAddressStr := initiatedByStr
 		if coinTransfer.OverrideFromWithApproverAddress {
 			// collection-level
 			if approverAddress == "" && approvalLevel == "collection" {
@@ -275,11 +429,17 @@ func (k Keeper) ExecuteCoinTransfers(
 				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
 			}
 
-			fromAddressAcc, err = sdk.AccAddressFromBech32(approverAddress)
-			if err != nil {
-				detErrMsg := fmt.Sprintf("invalid approver address: %s", approverAddress)
-				return detErrMsg, sdkerrors.Wrapf(err, "invalid approver address: %s", approverAddress)
+			if !hasApproverAcc {
+				approverAcc, err = sdk.AccAddressFromBech32(approverAddress)
+				if err != nil {
+					detErrMsg := fmt.Sprintf("invalid approver address: %s", approverAddress)
+					return detErrMsg, sdkerrors.Wrapf(err, "invalid approver address: %s", approverAddress)
+				}
+				approverStr = approverAcc.String()
+				hasApproverAcc = true
 			}
+			fromAddressAcc = approverAcc
+			fromAddressStr = approverStr
 		}
 
 		for _, coin := range coinsToTransfer {
@@ -287,25 +447,30 @@ func (k Keeper) ExecuteCoinTransfers(
 				detErrMsg := "coin transfer amount must be positive"
 				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 			}
-			if err := sdk.ValidateDenom(coin.Denom); err != nil {
-				detErrMsg := fmt.Sprintf("invalid coin denom: %s", coin.Denom)
-				return detErrMsg, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
-			}
-			royaltyAmountInt, remainingAmount, err := CalculateRoyaltySplit(coin.Amount, royaltyPercentage)
-			if err != nil {
-				detErrMsg := err.Error()
-				return detErrMsg, err
+
+			var royaltyAmountInt, remainingAmount sdkmath.Int
+			if !hasRoyalty {
+				royaltyAmountInt = sdkmath.ZeroInt()
+				remainingAmount = coin.Amount
+			} else {
+				royaltyAmountInt, remainingAmount, err = CalculateRoyaltySplit(coin.Amount, royaltyPercentage)
+				if err != nil {
+					detErrMsg := err.Error()
+					return detErrMsg, err
+				}
 			}
 
-			err = k.sendCoinWithRoyalty(
+			err = k.sendCoinWithRoyaltyPredecoded(
 				ctx,
-				collection.CollectionId,
 				coin,
 				royaltyAmountInt,
 				remainingAmount,
 				fromAddressAcc,
+				fromAddressStr,
 				toAddressAcc,
-				royaltyPayoutAddress,
+				toAddressStr,
+				payoutAddressAcc,
+				payoutAddressStr,
 				coinTransfersUsed,
 			)
 			if err != nil {
@@ -323,35 +488,33 @@ func (k Keeper) ExecuteCoinTransfers(
 	return "", nil
 }
 
-// sendCoinWithRoyalty handles sending a coin with royalty deduction
-// It sends the royalty to the payout address and the remaining amount to the recipient
-func (k Keeper) sendCoinWithRoyalty(
+// sendCoinWithRoyaltyPredecoded sends a coin with optional royalty deduction using
+// pre-decoded Bech32 addresses and pre-formatted address strings.
+func (k Keeper) sendCoinWithRoyaltyPredecoded(
 	ctx sdk.Context,
-	collectionId sdkmath.Uint,
 	coin *sdk.Coin,
 	royaltyAmountInt sdkmath.Int,
 	remainingAmount sdkmath.Int,
 	fromAddressAcc sdk.AccAddress,
+	fromAddressStr string,
 	toAddressAcc sdk.AccAddress,
-	royaltyPayoutAddress string,
+	toAddressStr string,
+	payoutAddressAcc sdk.AccAddress,
+	payoutAddressStr string,
 	coinTransfersUsed *[]CoinTransfers,
 ) error {
 	// Send royalty to payout address
 	if !royaltyAmountInt.IsZero() {
-		payoutAddressAcc, err := sdk.AccAddressFromBech32(royaltyPayoutAddress)
-		if err != nil {
-			return sdkerrors.Wrapf(err, "invalid royalty payout address: %s", royaltyPayoutAddress)
-		}
 		royaltyCoin := sdk.NewCoin(coin.Denom, royaltyAmountInt)
 
-		err = k.sendManagerKeeper.SendCoinWithAliasRouting(ctx, fromAddressAcc, payoutAddressAcc, &royaltyCoin)
+		err := k.sendManagerKeeper.SendCoinWithAliasRouting(ctx, fromAddressAcc, payoutAddressAcc, &royaltyCoin)
 		if err != nil {
 			return sdkerrors.Wrapf(err, "error sending royalty to payout address")
 		}
 
 		*coinTransfersUsed = append(*coinTransfersUsed, CoinTransfers{
-			From:   fromAddressAcc.String(),
-			To:     payoutAddressAcc.String(),
+			From:   fromAddressStr,
+			To:     payoutAddressStr,
 			Amount: royaltyAmountInt.String(),
 			Denom:  coin.Denom,
 		})
@@ -367,14 +530,54 @@ func (k Keeper) sendCoinWithRoyalty(
 		}
 
 		*coinTransfersUsed = append(*coinTransfersUsed, CoinTransfers{
-			From:   fromAddressAcc.String(),
-			To:     toAddressAcc.String(),
+			From:   fromAddressStr,
+			To:     toAddressStr,
 			Amount: remainingAmount.String(),
 			Denom:  coin.Denom,
 		})
 	}
 
 	return nil
+}
+
+// sendCoinWithRoyalty handles sending a coin with royalty deduction
+// It sends the royalty to the payout address and the remaining amount to the recipient
+func (k Keeper) sendCoinWithRoyalty(
+	ctx sdk.Context,
+	collectionId sdkmath.Uint,
+	coin *sdk.Coin,
+	royaltyAmountInt sdkmath.Int,
+	remainingAmount sdkmath.Int,
+	fromAddressAcc sdk.AccAddress,
+	toAddressAcc sdk.AccAddress,
+	royaltyPayoutAddress string,
+	coinTransfersUsed *[]CoinTransfers,
+) error {
+	var (
+		payoutAddressAcc sdk.AccAddress
+		payoutAddressStr string
+		err              error
+	)
+	if !royaltyAmountInt.IsZero() {
+		payoutAddressAcc, err = sdk.AccAddressFromBech32(royaltyPayoutAddress)
+		if err != nil {
+			return sdkerrors.Wrapf(err, "invalid royalty payout address: %s", royaltyPayoutAddress)
+		}
+		payoutAddressStr = payoutAddressAcc.String()
+	}
+	return k.sendCoinWithRoyaltyPredecoded(
+		ctx,
+		coin,
+		royaltyAmountInt,
+		remainingAmount,
+		fromAddressAcc,
+		fromAddressAcc.String(),
+		toAddressAcc,
+		toAddressAcc.String(),
+		payoutAddressAcc,
+		payoutAddressStr,
+		coinTransfersUsed,
+	)
 }
 
 // scaleCoinTransfers multiplies all coin amounts by the given integer multiplier.
@@ -384,7 +587,13 @@ func scaleCoinTransfers(base []*types.CoinTransfer, multiplier sdkmath.Uint) ([]
 		return []*types.CoinTransfer{}, nil
 	}
 
-	multiplierBig := multiplier.BigInt()
+	multiplierBI := multiplier.BigIntMut()
+	mulIsU64 := multiplierBI.IsUint64()
+	var mulU64 uint64
+	if mulIsU64 {
+		mulU64 = multiplierBI.Uint64()
+	}
+
 	scaled := make([]*types.CoinTransfer, len(base))
 	for i, ct := range base {
 		if ct == nil {
@@ -398,11 +607,26 @@ func scaleCoinTransfers(base []*types.CoinTransfer, multiplier sdkmath.Uint) ([]
 			if err := sdk.ValidateDenom(coin.Denom); err != nil {
 				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
 			}
-			scaledAmt := new(big.Int).Mul(coin.Amount.BigInt(), multiplierBig)
-			if scaledAmt.BitLen() > sdkmath.MaxBitLen {
-				return nil, sdkerrors.Wrap(types.ErrOverflow, "scaled coin transfer amount exceeds 256-bit maximum")
+			amtBI := coin.Amount.BigIntMut()
+			var scaledInt sdkmath.Int
+			if mulIsU64 && amtBI.IsUint64() {
+				hi, lo := bits.Mul64(amtBI.Uint64(), mulU64)
+				if hi == 0 {
+					scaledInt = sdkmath.NewIntFromUint64(lo)
+				} else {
+					var prod big.Int
+					prod.Mul(amtBI, multiplierBI)
+					scaledInt = sdkmath.NewIntFromBigInt(&prod)
+				}
+			} else {
+				var scaledAmt big.Int
+				scaledAmt.Mul(amtBI, multiplierBI)
+				if scaledAmt.BitLen() > sdkmath.MaxBitLen {
+					return nil, sdkerrors.Wrap(types.ErrOverflow, "scaled coin transfer amount exceeds 256-bit maximum")
+				}
+				scaledInt = sdkmath.NewIntFromBigInt(&scaledAmt)
 			}
-			scaledCoin := sdk.NewCoin(coin.Denom, sdkmath.NewIntFromBigInt(scaledAmt))
+			scaledCoin := sdk.NewCoin(coin.Denom, scaledInt)
 			scaledCoins[j] = &scaledCoin
 		}
 		scaled[i] = &types.CoinTransfer{
