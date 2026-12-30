@@ -1,6 +1,10 @@
 package types
 
 import (
+	"math/bits"
+	"slices"
+
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -320,6 +324,10 @@ func universalOverlapOnly(ctx sdk.Context, toRemove, base *UniversalPermissionDe
 		ctx.GasMeter().ConsumeGas(20, "UniversalRemoveOverlaps")
 	}
 
+	return universalOverlapOnlyNoGas(toRemove, base)
+}
+
+func universalOverlapOnlyNoGas(toRemove, base *UniversalPermissionDetails) *UniversalPermissionDetails {
 	toRemove = AddDefaultsIfNil(toRemove)
 	base = AddDefaultsIfNil(base)
 
@@ -340,19 +348,19 @@ func universalOverlapOnly(ctx sdk.Context, toRemove, base *UniversalPermissionDe
 		return nil
 	}
 
-	_, removedToList, _, ok := removeAddressListFast(toRemove.ToList, base.ToList)
+	removedToList, ok := removedAddressListOnly(toRemove.ToList, base.ToList)
 	if !ok {
 		return nil
 	}
-	_, removedFromList, _, ok := removeAddressListFast(toRemove.FromList, base.FromList)
+	removedFromList, ok := removedAddressListOnly(toRemove.FromList, base.FromList)
 	if !ok {
 		return nil
 	}
-	_, removedInitiatedByList, _, ok := removeAddressListFast(toRemove.InitiatedByList, base.InitiatedByList)
+	removedInitiatedByList, ok := removedAddressListOnly(toRemove.InitiatedByList, base.InitiatedByList)
 	if !ok {
 		return nil
 	}
-	_, removedApprovalIdList, _, ok := removeAddressListFast(toRemove.ApprovalIdList, base.ApprovalIdList)
+	removedApprovalIdList, ok := removedAddressListOnly(toRemove.ApprovalIdList, base.ApprovalIdList)
 	if !ok {
 		return nil
 	}
@@ -375,6 +383,10 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 		ctx.GasMeter().ConsumeGas(20, "UniversalRemoveOverlaps")
 	}
 
+	return universalRemoveRemainingIntoNoGas(toRemove, base, dst)
+}
+
+func universalRemoveRemainingIntoNoGas(toRemove, base *UniversalPermissionDetails, dst []*UniversalPermissionDetails) []*UniversalPermissionDetails {
 	toRemove = AddDefaultsIfNil(toRemove)
 	base = AddDefaultsIfNil(base)
 
@@ -418,8 +430,29 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 		return append(dst, base)
 	}
 
+	remCap := tlRemLen + tokRemLen + trRemLen + owRemLen
+	if hasToRem {
+		remCap++
+	}
+	if hasFromRem {
+		remCap++
+	}
+	if hasInitRem {
+		remCap++
+	}
+	if hasAppRem {
+		remCap++
+	}
+	if remCap == 0 {
+		return dst
+	}
+
+	slab := make([]UniversalPermissionDetails, remCap)
+	sOff := 0
+	dst = slices.Grow(dst, remCap)
+
 	if tlRemLen >= 1 {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    tlRem0,
 			TokenId:         base.TokenId,
 			TransferTime:    base.TransferTime,
@@ -429,9 +462,11 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
+		sOff++
 		if tlRemLen == 2 {
-			dst = append(dst, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    tlRem1,
 				TokenId:         base.TokenId,
 				TransferTime:    base.TransferTime,
@@ -441,12 +476,14 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			dst = append(dst, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if tokRemLen >= 1 {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         tokRem0,
 			TransferTime:    base.TransferTime,
@@ -456,9 +493,11 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
+		sOff++
 		if tokRemLen == 2 {
-			dst = append(dst, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    removedTimelineTime,
 				TokenId:         tokRem1,
 				TransferTime:    base.TransferTime,
@@ -468,12 +507,14 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			dst = append(dst, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if trRemLen >= 1 {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    trRem0,
@@ -483,9 +524,11 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
+		sOff++
 		if trRemLen == 2 {
-			dst = append(dst, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    removedTimelineTime,
 				TokenId:         removedToken,
 				TransferTime:    trRem1,
@@ -495,12 +538,14 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			dst = append(dst, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if owRemLen >= 1 {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -510,9 +555,11 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
+		sOff++
 		if owRemLen == 2 {
-			dst = append(dst, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    removedTimelineTime,
 				TokenId:         removedToken,
 				TransferTime:    removedTransferTime,
@@ -522,12 +569,14 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			dst = append(dst, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if hasToRem {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -537,11 +586,13 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
+		sOff++
 	}
 
 	if hasFromRem {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -551,11 +602,13 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
+		sOff++
 	}
 
 	if hasInitRem {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -565,11 +618,13 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: initiatedByListAfterRemoval,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
+		sOff++
 	}
 
 	if hasAppRem {
-		dst = append(dst, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -579,7 +634,8 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 			InitiatedByList: removedInitiatedByList,
 			ApprovalIdList:  approvalIdListAfterRemoval,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		dst = append(dst, &slab[sOff])
 	}
 
 	return dst
@@ -599,39 +655,48 @@ func removeUintRangeInline(idxsToRemove, rangeObject *UintRange) (rem0, rem1 *Ui
 	startGT := idxsToRemove.Start.GT(rangeObject.Start)
 	endLT := idxsToRemove.End.LT(rangeObject.End)
 	if startGT && endLT {
-		return &UintRange{
-				Start: rangeObject.Start,
-				End:   idxsToRemove.Start.SubUint64(1),
-			}, &UintRange{
-				Start: idxsToRemove.End.AddUint64(1),
-				End:   rangeObject.End,
-			}, 2, idxsToRemove
+		slab := make([]UintRange, 2)
+		slab[0] = UintRange{
+			Start: rangeObject.Start,
+			End:   subOneUint(idxsToRemove.Start),
+		}
+		slab[1] = UintRange{
+			Start: addOneUint(idxsToRemove.End),
+			End:   rangeObject.End,
+		}
+		return &slab[0], &slab[1], 2, idxsToRemove
 	}
 	if startGT {
 		minEnd := idxsToRemove.End
 		if idxsToRemove.End.GT(rangeObject.End) {
 			minEnd = rangeObject.End
 		}
-		return &UintRange{
-				Start: rangeObject.Start,
-				End:   idxsToRemove.Start.SubUint64(1),
-			}, nil, 1, &UintRange{
-				Start: idxsToRemove.Start,
-				End:   minEnd,
-			}
+		slab := make([]UintRange, 2)
+		slab[0] = UintRange{
+			Start: rangeObject.Start,
+			End:   subOneUint(idxsToRemove.Start),
+		}
+		slab[1] = UintRange{
+			Start: idxsToRemove.Start,
+			End:   minEnd,
+		}
+		return &slab[0], nil, 1, &slab[1]
 	}
 	if endLT {
 		maxStart := idxsToRemove.Start
 		if idxsToRemove.Start.LT(rangeObject.Start) {
 			maxStart = rangeObject.Start
 		}
-		return &UintRange{
-				Start: idxsToRemove.End.AddUint64(1),
-				End:   rangeObject.End,
-			}, nil, 1, &UintRange{
-				Start: maxStart,
-				End:   idxsToRemove.End,
-			}
+		slab := make([]UintRange, 2)
+		slab[0] = UintRange{
+			Start: addOneUint(idxsToRemove.End),
+			End:   rangeObject.End,
+		}
+		slab[1] = UintRange{
+			Start: maxStart,
+			End:   idxsToRemove.End,
+		}
+		return &slab[0], nil, 1, &slab[1]
 	}
 	return nil, nil, 0, nil
 }
@@ -707,10 +772,12 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 		remCap++
 	}
 
+	slab := make([]UniversalPermissionDetails, remCap+1)
+	sOff := 0
 	remaining := make([]*UniversalPermissionDetails, 0, remCap)
 
 	if tlRemLen >= 1 {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    tlRem0,
 			TokenId:         base.TokenId,
 			TransferTime:    base.TransferTime,
@@ -720,9 +787,11 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 		if tlRemLen == 2 {
-			remaining = append(remaining, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    tlRem1,
 				TokenId:         base.TokenId,
 				TransferTime:    base.TransferTime,
@@ -732,12 +801,14 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			remaining = append(remaining, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if tokRemLen >= 1 {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         tokRem0,
 			TransferTime:    base.TransferTime,
@@ -747,9 +818,11 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 		if tokRemLen == 2 {
-			remaining = append(remaining, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    removedTimelineTime,
 				TokenId:         tokRem1,
 				TransferTime:    base.TransferTime,
@@ -759,12 +832,14 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			remaining = append(remaining, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if trRemLen >= 1 {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    trRem0,
@@ -774,9 +849,11 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 		if trRemLen == 2 {
-			remaining = append(remaining, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    removedTimelineTime,
 				TokenId:         removedToken,
 				TransferTime:    trRem1,
@@ -786,12 +863,14 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			remaining = append(remaining, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if owRemLen >= 1 {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -801,9 +880,11 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 		if owRemLen == 2 {
-			remaining = append(remaining, &UniversalPermissionDetails{
+			slab[sOff] = UniversalPermissionDetails{
 				TimelineTime:    removedTimelineTime,
 				TokenId:         removedToken,
 				TransferTime:    removedTransferTime,
@@ -813,12 +894,14 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 				InitiatedByList: base.InitiatedByList,
 				ApprovalIdList:  base.ApprovalIdList,
 				ArbitraryValue:  base.ArbitraryValue,
-			})
+			}
+			remaining = append(remaining, &slab[sOff])
+			sOff++
 		}
 	}
 
 	if hasToRem {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -828,11 +911,13 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 	}
 
 	if hasFromRem {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -842,11 +927,13 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: base.InitiatedByList,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 	}
 
 	if hasInitRem {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -856,11 +943,13 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: initiatedByListAfterRemoval,
 			ApprovalIdList:  base.ApprovalIdList,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 	}
 
 	if hasAppRem {
-		remaining = append(remaining, &UniversalPermissionDetails{
+		slab[sOff] = UniversalPermissionDetails{
 			TimelineTime:    removedTimelineTime,
 			TokenId:         removedToken,
 			TransferTime:    removedTransferTime,
@@ -870,27 +959,227 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 			InitiatedByList: removedInitiatedByList,
 			ApprovalIdList:  approvalIdListAfterRemoval,
 			ArbitraryValue:  base.ArbitraryValue,
-		})
+		}
+		remaining = append(remaining, &slab[sOff])
+		sOff++
 	}
 
-	removedDetails := []*UniversalPermissionDetails{
-		{
-			TimelineTime:    removedTimelineTime,
-			TokenId:         removedToken,
-			TransferTime:    removedTransferTime,
-			OwnershipTime:   removedOwnershipTime,
-			ToList:          removedToList,
-			FromList:        removedFromList,
-			InitiatedByList: removedInitiatedByList,
-			ApprovalIdList:  removedApprovalIdList,
-			ArbitraryValue:  base.ArbitraryValue,
-		},
+	slab[sOff] = UniversalPermissionDetails{
+		TimelineTime:    removedTimelineTime,
+		TokenId:         removedToken,
+		TransferTime:    removedTransferTime,
+		OwnershipTime:   removedOwnershipTime,
+		ToList:          removedToList,
+		FromList:        removedFromList,
+		InitiatedByList: removedInitiatedByList,
+		ApprovalIdList:  removedApprovalIdList,
+		ArbitraryValue:  base.ArbitraryValue,
 	}
+	removedDetails := []*UniversalPermissionDetails{&slab[sOff]}
 
 	return remaining, removedDetails
 }
 
+func isValidNonInvertedRange(r *UintRange) bool {
+	return r != nil && !r.Start.IsNil() && !r.End.IsNil() && !r.Start.GT(r.End)
+}
+
+func allValidNonInvertedRanges(ranges []*UintRange) bool {
+	for _, r := range ranges {
+		if !isValidNonInvertedRange(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func countRangeRemForOverlap(ov, base *UintRange) int {
+	cnt := 0
+	if ov.Start.GT(base.Start) {
+		cnt++
+	}
+	if ov.End.LT(base.End) {
+		cnt++
+	}
+	return cnt
+}
+
+// countUniversalRemainingForOverlap returns the exact number of remaining fragments
+// that universalRemoveRemainingInto(ov, base) produces when ov = B ∩ base (ov ⊆ base,
+// non-empty, valid non-inverted ranges), without allocating any structs or slices.
+func countUniversalRemainingForOverlap(ov, base *UniversalPermissionDetails) int {
+	cnt := countRangeRemForOverlap(ov.TimelineTime, base.TimelineTime) +
+		countRangeRemForOverlap(ov.TokenId, base.TokenId) +
+		countRangeRemForOverlap(ov.TransferTime, base.TransferTime) +
+		countRangeRemForOverlap(ov.OwnershipTime, base.OwnershipTime)
+	if hasAddressListRemainder(ov.ToList, base.ToList) {
+		cnt++
+	}
+	if hasAddressListRemainder(ov.FromList, base.FromList) {
+		cnt++
+	}
+	if hasAddressListRemainder(ov.InitiatedByList, base.InitiatedByList) {
+		cnt++
+	}
+	if hasAddressListRemainder(ov.ApprovalIdList, base.ApprovalIdList) {
+		cnt++
+	}
+	return cnt
+}
+
+func consumeUniversalGasBatch(gm storetypes.GasMeter, count int) {
+	hi, gas := bits.Mul64(uint64(count), 20)
+	if hi == 0 && canBatchGas(gm, gas) {
+		if gas > 0 {
+			gm.ConsumeGas(gas, "UniversalRemoveOverlaps")
+		}
+		return
+	}
+	for i := 0; i < count; i++ {
+		gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+	}
+}
+
+type firstMatchOverlap struct {
+	ov      *UniversalPermissionDetails
+	origIdx int
+}
+
 func GetFirstMatchOnly(ctx sdk.Context, permissions []*UniversalPermission) []*UniversalPermissionDetails {
+	allValid := true
+	for _, permission := range permissions {
+		if (permission.UsesTokenIds && !allValidNonInvertedRanges(permission.TokenIds)) ||
+			(permission.UsesTimelineTimes && !allValidNonInvertedRanges(permission.TimelineTimes)) ||
+			(permission.UsesTransferTimes && !allValidNonInvertedRanges(permission.TransferTimes)) ||
+			(permission.UsesOwnershipTimes && !allValidNonInvertedRanges(permission.OwnershipTimes)) {
+			allValid = false
+			break
+		}
+	}
+	if !allValid {
+		return getFirstMatchOnlySlow(ctx, permissions)
+	}
+
+	meterGas := !ctx.IsZero()
+	var gm storetypes.GasMeter
+	if meterGas {
+		gm = ctx.GasMeter()
+	}
+
+	toRemove := []*UniversalPermissionDetails{}
+	overlaps := make([]firstMatchOverlap, 0, 8)
+	inOld := make([]*UniversalPermissionDetails, 0, 8)
+	oldNext := make([]*UniversalPermissionDetails, 0, 8)
+
+	for _, permission := range permissions {
+		tokenIds := GetUintRangesWithOptions(permission.TokenIds, permission.UsesTokenIds)
+		timelineTimes := GetUintRangesWithOptions(permission.TimelineTimes, permission.UsesTimelineTimes)
+		transferTimes := GetUintRangesWithOptions(permission.TransferTimes, permission.UsesTransferTimes)
+		ownershipTimes := GetUintRangesWithOptions(permission.OwnershipTimes, permission.UsesOwnershipTimes)
+		permanentlyPermittedTimes := GetUintRangesWithOptions(permission.PermanentlyPermittedTimes, true)
+		permanentlyForbiddenTimes := GetUintRangesWithOptions(permission.PermanentlyForbiddenTimes, true)
+		arbitraryValue := permission.ArbitraryValue
+
+		toList := GetListWithOptions(permission.ToList, permission.UsesToList)
+		fromList := GetListWithOptions(permission.FromList, permission.UsesFromList)
+		initiatedByList := GetListWithOptions(permission.InitiatedByList, permission.UsesInitiatedByList)
+		approvalIdList := GetListWithOptions(permission.ApprovalIdList, permission.UsesApprovalId)
+
+		for _, tokenId := range tokenIds {
+			for _, timelineTime := range timelineTimes {
+				for _, transferTime := range transferTimes {
+					for _, ownershipTime := range ownershipTimes {
+						candidate := &UniversalPermissionDetails{
+							TokenId:         tokenId,
+							TimelineTime:    timelineTime,
+							TransferTime:    transferTime,
+							OwnershipTime:   ownershipTime,
+							ToList:          toList,
+							FromList:        fromList,
+							InitiatedByList: initiatedByList,
+							ApprovalIdList:  approvalIdList,
+						}
+						candidate = AddDefaultsIfNil(candidate)
+
+						k := len(toRemove)
+						overlaps = overlaps[:0]
+						if k > 0 {
+							hi, scanGas := bits.Mul64(uint64(k), 20)
+							if !meterGas || (hi == 0 && canBatchGas(gm, scanGas)) {
+								if meterGas && scanGas > 0 {
+									gm.ConsumeGas(scanGas, "UniversalRemoveOverlaps")
+								}
+								for j := 0; j < k; j++ {
+									if ov := universalOverlapOnlyNoGas(toRemove[j], candidate); ov != nil {
+										overlaps = append(overlaps, firstMatchOverlap{ov: ov, origIdx: j})
+									}
+								}
+							} else {
+								for j := 0; j < k; j++ {
+									gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+									if ov := universalOverlapOnlyNoGas(toRemove[j], candidate); ov != nil {
+										overlaps = append(overlaps, firstMatchOverlap{ov: ov, origIdx: j})
+									}
+								}
+							}
+						}
+
+						if len(overlaps) == 0 {
+							candidate.PermanentlyPermittedTimes = permanentlyPermittedTimes
+							candidate.PermanentlyForbiddenTimes = permanentlyForbiddenTimes
+							candidate.ArbitraryValue = arbitraryValue
+							toRemove = append(toRemove, candidate)
+							continue
+						}
+
+						// toRemove entries are pairwise disjoint by construction, so each overlap
+						// ov_t = candidate ∩ toRemove[origIdx_t] only intersects toRemove[origIdx_t]
+						// in the discarded inNewButNotOld set. Tracking inNewLen via exact O(1)
+						// fragment counts preserves exact GasConsumed and stride-1 OOG panic points
+						// without O(O*K) slice copies or discarded fragment allocations.
+						inOld = append(inOld[:0], candidate)
+						inNewLen := k
+						for _, item := range overlaps {
+							oldNext = oldNext[:0]
+							hi, oldGas := bits.Mul64(uint64(len(inOld)), 20)
+							if !meterGas || (hi == 0 && canBatchGas(gm, oldGas)) {
+								if meterGas && oldGas > 0 {
+									gm.ConsumeGas(oldGas, "UniversalRemoveOverlaps")
+								}
+								for _, base := range inOld {
+									oldNext = universalRemoveRemainingIntoNoGas(item.ov, base, oldNext)
+								}
+							} else {
+								for _, base := range inOld {
+									gm.ConsumeGas(20, "UniversalRemoveOverlaps")
+									oldNext = universalRemoveRemainingIntoNoGas(item.ov, base, oldNext)
+								}
+							}
+							inOld, oldNext = oldNext, inOld
+
+							if meterGas {
+								consumeUniversalGasBatch(gm, inNewLen)
+								remCount := countUniversalRemainingForOverlap(item.ov, toRemove[item.origIdx])
+								inNewLen = inNewLen - 1 + remCount
+							}
+						}
+
+						for _, remaining := range inOld {
+							remaining.PermanentlyPermittedTimes = permanentlyPermittedTimes
+							remaining.PermanentlyForbiddenTimes = permanentlyForbiddenTimes
+							remaining.ArbitraryValue = arbitraryValue
+							toRemove = append(toRemove, remaining)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return toRemove
+}
+
+func getFirstMatchOnlySlow(ctx sdk.Context, permissions []*UniversalPermission) []*UniversalPermissionDetails {
 	toRemove := []*UniversalPermissionDetails{}
 	for _, permission := range permissions {
 		tokenIds := GetUintRangesWithOptions(permission.TokenIds, permission.UsesTokenIds)

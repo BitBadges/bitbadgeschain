@@ -467,7 +467,7 @@ func (k Keeper) HandleETHSignatureChallenges(
 			}
 
 			// Each signature can only be used once
-			if !numUsed.IsZero() {
+			if !isUintZero(numUsed) {
 				continue
 			}
 

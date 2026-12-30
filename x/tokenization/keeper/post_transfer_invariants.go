@@ -60,7 +60,7 @@ func (k Keeper) CheckPostTransferInvariants(
 	invariants := collection.Invariants
 
 	// Check maxSupplyPerId if set
-	if !invariants.MaxSupplyPerId.IsNil() && !invariants.MaxSupplyPerId.IsZero() {
+	if !invariants.MaxSupplyPerId.IsNil() && !isUintZero(invariants.MaxSupplyPerId) {
 		if err := k.checkMaxSupplyPerIdInvariant(ctx, collection, invariants.MaxSupplyPerId); err != nil {
 			return err
 		}
@@ -149,8 +149,8 @@ func (k Keeper) checkPostTransferEVMQueryInvariants(
 
 		// Determine gas limit
 		gasLimit := DefaultPostTransferEVMQueryGasLimit
-		if !challenge.GasLimit.IsNil() && !challenge.GasLimit.IsZero() {
-			if !challenge.GasLimit.BigInt().IsUint64() || challenge.GasLimit.Uint64() > MaxPostTransferEVMQueryGasLimit {
+		if !challenge.GasLimit.IsNil() && !isUintZero(challenge.GasLimit) {
+			if !challenge.GasLimit.BigIntMut().IsUint64() || challenge.GasLimit.Uint64() > MaxPostTransferEVMQueryGasLimit {
 				gasLimit = MaxPostTransferEVMQueryGasLimit
 			} else {
 				gasLimit = challenge.GasLimit.Uint64()

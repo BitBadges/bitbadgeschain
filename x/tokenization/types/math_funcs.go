@@ -21,21 +21,31 @@ func SafeAddWithOverflowCheck(left sdkmath.Uint, right sdkmath.Uint) (sdkmath.Ui
 	if lBI.IsUint64() && rBI.IsUint64() {
 		sum, carry := bits.Add64(lBI.Uint64(), rBI.Uint64(), 0)
 		if carry == 0 {
-			return sdkmath.NewUint(sum), nil
+			return newUintFromU64(sum), nil
 		}
 	}
 	var sum big.Int
 	sum.Add(lBI, rBI)
 	if sum.BitLen() > sdkmath.MaxBitLen {
-		return sdkmath.NewUint(0), ErrOverflow
+		return zeroBalanceUint, ErrOverflow
 	}
 	return sdkmath.NewUintFromBigInt(&sum), nil
 }
 
 // Safe subtracts two sdkmath.Uints and returns an error if the result underflows sdkmath.Uint.
 func SafeSubtract(left sdkmath.Uint, right sdkmath.Uint) (sdkmath.Uint, error) {
-	if right.GT(left) {
-		return sdkmath.NewUint(0), ErrUnderflow
+	lBI := left.BigIntMut()
+	rBI := right.BigIntMut()
+	if lBI.IsUint64() && rBI.IsUint64() {
+		lv := lBI.Uint64()
+		rv := rBI.Uint64()
+		if rv > lv {
+			return zeroBalanceUint, ErrUnderflow
+		}
+		return newUintFromU64(lv - rv), nil
+	}
+	if rBI.Cmp(lBI) > 0 {
+		return zeroBalanceUint, ErrUnderflow
 	}
 	return left.Sub(right), nil
 }
@@ -44,12 +54,20 @@ func SafeSubtract(left sdkmath.Uint, right sdkmath.Uint) (sdkmath.Uint, error) {
 // Returns ErrOverflow if the product would exceed MaxUint64 (e.g. for Cosmos SDK coin amounts).
 // Use this before converting amounts to bank coins or any uint64-bounded use.
 func SafeMulBoundedToUint64(a, b sdkmath.Uint) (sdkmath.Uint, error) {
-	if b.IsZero() {
-		return sdkmath.NewUint(0), nil
+	bBI := b.BigIntMut()
+	if bBI.Sign() == 0 {
+		return zeroBalanceUint, nil
 	}
-	maxSafeA := sdkmath.NewUint(MaxUint64Value).Quo(b)
-	if a.GT(maxSafeA) {
-		return sdkmath.NewUint(0), ErrOverflow
+	aBI := a.BigIntMut()
+	if aBI.Sign() == 0 {
+		return zeroBalanceUint, nil
 	}
-	return a.Mul(b), nil
+	if !aBI.IsUint64() || !bBI.IsUint64() {
+		return zeroBalanceUint, ErrOverflow
+	}
+	hi, lo := bits.Mul64(aBI.Uint64(), bBI.Uint64())
+	if hi != 0 {
+		return zeroBalanceUint, ErrOverflow
+	}
+	return newUintFromU64(lo), nil
 }
