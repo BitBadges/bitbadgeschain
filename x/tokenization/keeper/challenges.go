@@ -66,6 +66,16 @@ func (k Keeper) HandleMerkleChallenges(
 		}
 	}
 
+	collectionIdStr := collectionId.String()
+	orderCalcUsesLeafIndex := approval.ApprovalCriteria != nil &&
+		approval.ApprovalCriteria.PredeterminedBalances != nil &&
+		approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod != nil &&
+		approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod.UseMerkleChallengeLeafIndex
+	orderCalcChallengeId := ""
+	if orderCalcUsesLeafIndex {
+		orderCalcChallengeId = approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod.ChallengeTrackerId
+	}
+
 	proofLengthsValidated := false
 	for _, challenge := range challenges {
 		if challenge == nil || challenge.Root == "" {
@@ -95,24 +105,31 @@ func (k Keeper) HandleMerkleChallenges(
 		root := challenge.Root
 		// ExpectedProofLength is already bounded by MaxMerkleProofLength (<= 63), so 2^depth fits in uint64.
 		expectedProofLen := challenge.ExpectedProofLength.Uint64()
+		expectedProofLenInt := int(expectedProofLen)
 		leftmostLeafIndex := sdkmath.NewUint(uint64(1) << expectedProofLen)
+		useLeafIndexForTransferOrder := orderCalcUsesLeafIndex && orderCalcChallengeId == challengeId
 		hasValidSolution := false
 
 		// Validate algorithm-specific leaf signer configuration once per challenge.
 		// ML-DSA-65 public key unpacking is deferred lazily until a candidate proof passes
 		// structural checks and is metered and cached once per challenge.
 		var (
+			ethAddress            ethcommon.Address
 			mldsaLeafPubKey       cmtmldsa65.PubKey
 			mldsaLeafPubKeyParsed bool
 		)
 		switch challenge.LeafSignerAlgorithm {
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
 			// Legacy behavior: optional ETH leafSigner.
+			if challenge.LeafSigner != "" {
+				ethAddress = ethcommon.HexToAddress(challenge.LeafSigner)
+			}
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
 			if challenge.LeafSigner == "" {
 				detErrMsg := "empty leaf signer for ETH secp256k1 leafSignerAlgorithm"
 				return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
 			}
+			ethAddress = ethcommon.HexToAddress(challenge.LeafSigner)
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
 			if challenge.LeafSigner == "" {
 				detErrMsg := "empty leaf signer for ML-DSA-65 leafSignerAlgorithm"
@@ -136,7 +153,7 @@ func (k Keeper) HandleMerkleChallenges(
 			detailedErrorStr = ""
 			if root != "" {
 				// Must be proper length to avoid preimage attacks
-				if len(proof.Aunts) != int(challenge.ExpectedProofLength.Uint64()) {
+				if len(proof.Aunts) != expectedProofLenInt {
 					detailedErrorStr = "invalid proof length"
 					continue
 				}
@@ -161,7 +178,6 @@ func (k Keeper) HandleMerkleChallenges(
 							detailedErrorStr = "invalid leaf signature"
 							continue
 						}
-						ethAddress := ethcommon.HexToAddress(challenge.LeafSigner)
 						leafSignatureString := leafValue + "-" + creatorAddress
 						ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
 						isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
@@ -178,12 +194,11 @@ func (k Keeper) HandleMerkleChallenges(
 							detailedErrorStr = "invalid leaf signature"
 							continue
 						}
-						ethAddress := ethcommon.HexToAddress(challenge.LeafSigner)
 						leafSignatureString := types.MerkleLeafSignatureMessage(
 							ctx.ChainID(),
 							leafValue,
 							creatorAddress,
-							collectionId.String(),
+							collectionIdStr,
 							approverAddress,
 							approvalLevel,
 							approval.ApprovalId,
@@ -229,7 +244,7 @@ func (k Keeper) HandleMerkleChallenges(
 							ctx.ChainID(),
 							leafValue,
 							creatorAddress,
-							collectionId.String(),
+							collectionIdStr,
 							approverAddress,
 							approvalLevel,
 							approval.ApprovalId,
@@ -245,14 +260,6 @@ func (k Keeper) HandleMerkleChallenges(
 
 				// Get leftmost leaf index for layer === challenge.ExpectedProofLength
 				leafIndex := GetLeafIndex(proof.Aunts)
-
-				// Predefined balances challenge tracker = current challenge tracker
-				useLeafIndexForTransferOrder := false
-				if approval.ApprovalCriteria != nil && approval.ApprovalCriteria.PredeterminedBalances != nil && approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod != nil && approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod.UseMerkleChallengeLeafIndex {
-					if approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod.ChallengeTrackerId == challengeId {
-						useLeafIndexForTransferOrder = true
-					}
-				}
 
 				if useLeafIndexForTransferOrder {
 					// Prevent underflow: ensure leafIndex >= leftmostLeafIndex
@@ -272,7 +279,8 @@ func (k Keeper) HandleMerkleChallenges(
 
 				// If there is a max uses per leaf, we need to check it has not exceeded the treshold uses
 				if !challenge.MaxUsesPerLeaf.IsNil() && challenge.MaxUsesPerLeaf.GT(sdkmath.NewUint(0)) {
-					numUsed, err := k.GetChallengeTrackerFromStore(ctx, collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, leafIndex.Sub(leftmostLeafIndex))
+					leafOffset := leafIndex.Sub(leftmostLeafIndex)
+					numUsed, err := k.GetChallengeTrackerFromStore(ctx, collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, leafOffset)
 					if err != nil {
 						detailedErrorStr = "error getting num processed"
 						continue
@@ -287,7 +295,7 @@ func (k Keeper) HandleMerkleChallenges(
 
 					// Increment the number of uses in store if we are doing it for real
 					if !simulation {
-						newNumUsed, err := k.IncrementChallengeTrackerInStore(ctx, collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, leafIndex.Sub(leftmostLeafIndex))
+						newNumUsed, err := k.IncrementChallengeTrackerInStore(ctx, collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, leafOffset)
 						if err != nil {
 							detErrMsg := "failed to increment challenge tracker"
 							return detErrMsg, numIncrements, sdkerrors.Wrap(err, detErrMsg)
@@ -298,10 +306,10 @@ func (k Keeper) HandleMerkleChallenges(
 							sdk.NewEvent("challenge"+fmt.Sprint(approval.ApprovalId)+fmt.Sprint(challengeId)+fmt.Sprint(leafIndex)+fmt.Sprint(approverAddress)+fmt.Sprint(approvalLevel)+fmt.Sprint(newNumUsed),
 								sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
 								sdk.NewAttribute("creator", creatorAddress),
-								sdk.NewAttribute("collectionId", fmt.Sprint(collectionId)),
+								sdk.NewAttribute("collectionId", collectionIdStr),
 								sdk.NewAttribute("challengeTrackerId", fmt.Sprint(challengeId)),
 								sdk.NewAttribute("approvalId", fmt.Sprint(approval.ApprovalId)),
-								sdk.NewAttribute("leafIndex", fmt.Sprint(leafIndex.Sub(leftmostLeafIndex))),
+								sdk.NewAttribute("leafIndex", fmt.Sprint(leafOffset)),
 								sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
 								sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
 								sdk.NewAttribute("numUsed", fmt.Sprint(newNumUsed)),
@@ -521,9 +529,12 @@ func CheckMerklePath(ctx sdk.Context, leaf string, expectedRoot string, aunts []
 	if ctx.GasMeter() != nil {
 		ctx.GasMeter().ConsumeGas(types.MerklePathBaseGas, "merkle path leaf hash")
 	}
-	hashedMsgLeaf := sha256.Sum256([]byte(leaf))
-	currHash := hashedMsgLeaf[:]
+	currHash := sha256.Sum256([]byte(leaf))
 
+	var (
+		combined [64]byte
+		auntHex  [types.MerkleAuntHexLength]byte
+	)
 	for _, aunt := range aunts {
 		if aunt == nil {
 			return sdkerrors.Wrap(types.ErrInvalidRequest, "merkle path aunt is nil")
@@ -534,26 +545,25 @@ func CheckMerklePath(ctx sdk.Context, leaf string, expectedRoot string, aunts []
 		if len(aunt.Aunt) != types.MerkleAuntHexLength {
 			return sdkerrors.Wrapf(ErrDecodingHexString, "invalid aunt hex length %d (expected %d)", len(aunt.Aunt), types.MerkleAuntHexLength)
 		}
-		decodedAunt, err := hex.DecodeString(aunt.Aunt)
-		if err != nil {
+		copy(auntHex[:], aunt.Aunt)
+		var dst []byte
+		if aunt.OnRight {
+			copy(combined[:32], currHash[:])
+			dst = combined[32:]
+		} else {
+			dst = combined[:32]
+			copy(combined[32:], currHash[:])
+		}
+		if _, err := hex.Decode(dst, auntHex[:]); err != nil {
 			return sdkerrors.Wrapf(ErrDecodingHexString, "error decoding aunt %s", aunt.Aunt)
 		}
-
-		var combined [64]byte
-		if aunt.OnRight {
-			copy(combined[:32], currHash)
-			copy(combined[32:], decodedAunt)
-		} else {
-			copy(combined[:32], decodedAunt)
-			copy(combined[32:], currHash)
-		}
-		parentHash := sha256.Sum256(combined[:])
-		currHash = parentHash[:]
+		currHash = sha256.Sum256(combined[:])
 	}
 
-	hexCurrHash := hex.EncodeToString(currHash)
-	if hexCurrHash != expectedRoot {
-		return sdkerrors.Wrapf(ErrRootHashInvalid, "expected root %s, got %s", expectedRoot, hexCurrHash)
+	var hexCurrHash [64]byte
+	hex.Encode(hexCurrHash[:], currHash[:])
+	if string(hexCurrHash[:]) != expectedRoot {
+		return sdkerrors.Wrapf(ErrRootHashInvalid, "expected root %s, got %s", expectedRoot, string(hexCurrHash[:]))
 	}
 
 	return nil

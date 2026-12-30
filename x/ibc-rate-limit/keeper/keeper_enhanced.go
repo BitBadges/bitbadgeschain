@@ -1,6 +1,8 @@
 package keeper
 
 import (
+	"slices"
+
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
@@ -115,17 +117,95 @@ func (k Keeper) SetUniqueSenders(ctx sdk.Context, channelID, denom string, timef
 	store.Set(key, bz)
 }
 
+// checkUniqueSendersWire scans protobuf-encoded types.UniqueSenders bytes directly
+// without allocating a []string slice or per-sender string copies. It returns
+// (count, exists, true) when bz consists solely of valid field-1 length-delimited
+// entries (tag 0x0a), and (0, false, false) on any unexpected/corrupt wire byte so
+// callers fall back to k.cdc.MustUnmarshal for exact error/panic parity.
+func checkUniqueSendersWire(bz []byte, senderAddr string) (count int, exists bool, ok bool) {
+	l := len(bz)
+	i := 0
+	for i < l {
+		if bz[i] != 0x0a {
+			return 0, false, false
+		}
+		i++
+		if i >= l {
+			return 0, false, false
+		}
+		var strLen int
+		if b := bz[i]; b < 0x80 {
+			strLen = int(b)
+			i++
+		} else {
+			var v uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 || i >= l {
+					return 0, false, false
+				}
+				b := bz[i]
+				i++
+				v |= uint64(b&0x7f) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			strLen = int(v)
+			if strLen < 0 {
+				return 0, false, false
+			}
+		}
+		end := i + strLen
+		if end < i || end > l {
+			return 0, false, false
+		}
+		if !exists && strLen == len(senderAddr) && string(bz[i:end]) == senderAddr {
+			exists = true
+		}
+		count++
+		i = end
+	}
+	return count, exists, true
+}
+
+// getUniqueSendersCountAndContains performs the exact same KVStore.Get as
+// GetUniqueSenders (preserving identical GasConsumed) while counting senders and
+// testing senderAddr membership directly over the wire bytes without allocating.
+func (k Keeper) getUniqueSendersCountAndContains(ctx sdk.Context, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, senderAddr string) (int, bool) {
+	store := ctx.KVStore(k.storeKey)
+	key := types.UniqueSendersKey(channelID, denom, int32(timeframeType), timeframeDuration)
+	bz := store.Get(key)
+	if bz == nil {
+		return 0, false
+	}
+	if count, exists, ok := checkUniqueSendersWire(bz, senderAddr); ok {
+		return count, exists
+	}
+	var senders types.UniqueSenders
+	k.cdc.MustUnmarshal(bz, &senders)
+	return len(senders.Senders), slices.Contains(senders.Senders, senderAddr)
+}
+
 // AddUniqueSender adds a sender to the unique senders list if not already present.
 // Ensures the window is initialized/reset if expired before mutating state.
 func (k Keeper) AddUniqueSender(ctx sdk.Context, channelID, denom, senderAddr string, timeframeType types.TimeframeType, timeframeDuration int64) {
 	k.ResetUniqueSendersWindow(ctx, channelID, denom, timeframeType, timeframeDuration)
-	senders, _ := k.GetUniqueSenders(ctx, channelID, denom, timeframeType, timeframeDuration)
+	store := ctx.KVStore(k.storeKey)
+	key := types.UniqueSendersKey(channelID, denom, int32(timeframeType), timeframeDuration)
+	bz := store.Get(key)
+	if bz == nil {
+		k.SetUniqueSenders(ctx, channelID, denom, timeframeType, timeframeDuration, types.UniqueSenders{Senders: []string{senderAddr}})
+		return
+	}
+	if _, exists, ok := checkUniqueSendersWire(bz, senderAddr); ok && exists {
+		return // Already exists
+	}
 
-	// Check if sender already exists
-	for _, addr := range senders.Senders {
-		if addr == senderAddr {
-			return // Already exists
-		}
+	var senders types.UniqueSenders
+	k.cdc.MustUnmarshal(bz, &senders)
+
+	if slices.Contains(senders.Senders, senderAddr) {
+		return // Already exists
 	}
 
 	// Add new sender
