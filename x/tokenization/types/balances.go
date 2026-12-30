@@ -211,7 +211,7 @@ func UpdateBalance(ctx sdk.Context, newBalance *Balance, balances []*Balance) ([
 
 // Gets the balances for specified ID ranges. Returns a new []*Balance where only the specified ID ranges and their balances are included. Appends balance == 0 objects so all IDs are accounted for, even if not found.
 func chargeBalanceExpansion(ctx sdk.Context, ids, times int) {
-	const gasPerDetail = uint64(1000)
+	const gasPerDetail = uint64(100)
 	hi, count := bits.Mul64(uint64(ids), uint64(times))
 	if hi != 0 {
 		panic(storetypes.ErrorGasOverflow{Descriptor: "balance range expansion"})

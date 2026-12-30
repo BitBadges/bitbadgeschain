@@ -233,8 +233,8 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 	collection := &types.TokenCollection{}
 	if msg.CollectionId.Equal(sdkmath.NewUint(NewCollectionId)) {
 		// Creation case
-		nextCollectionId := k.GetNextCollectionId(ctx)
-		if err := k.IncrementNextCollectionId(ctx); err != nil {
+		nextCollectionId, err := k.allocateNextCollectionId(ctx)
+		if err != nil {
 			return nil, err
 		}
 

@@ -42,11 +42,22 @@ func (k Keeper) UpdateHolderCount(
 	oldBalance *types.UserBalanceStore,
 	newBalance *types.UserBalanceStore,
 ) error {
+	return k.updateHolderCountWithKnownOld(ctx, collection, address, hasNonZeroBalance(oldBalance), newBalance)
+}
+
+// updateHolderCountWithKnownOld updates holder count using a precomputed old non-zero balance
+// state so callers that already loaded the previous balance avoid re-reading KVStore.
+func (k Keeper) updateHolderCountWithKnownOld(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	address string,
+	hadBalance bool,
+	newBalance *types.UserBalanceStore,
+) error {
 	if k.isExcludedFromHolderCount(ctx, collection, address) {
 		return nil
 	}
 
-	hadBalance := hasNonZeroBalance(oldBalance)
 	hasBalance := hasNonZeroBalance(newBalance)
 
 	if hadBalance == hasBalance {

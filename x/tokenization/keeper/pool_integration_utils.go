@@ -89,19 +89,30 @@ func GetCorrespondingAliasPath(collection *tokenizationtypes.TokenCollection, de
 	return nil, errorsmod.Wrapf(ErrAliasPathNotFound, "denom: %s", denom)
 }
 
-// CheckIsAliasDenom checks if a denom is an alias tokenization denom (badgeslp: prefix only).
-func (k Keeper) CheckIsAliasDenom(ctx sdk.Context, denom string) bool {
+// ResolveAliasCollection checks whether denom is a registered badgeslp: alias denom
+// and returns the loaded collection and matching AliasPath in a single KVStore read.
+func (k Keeper) ResolveAliasCollection(ctx sdk.Context, denom string) (*tokenizationtypes.TokenCollection, *tokenizationtypes.AliasPath, bool) {
 	if !CheckStartsWithAliasDenom(denom) {
-		return false
+		return nil, nil, false
 	}
 
 	collection, err := k.ParseCollectionFromDenom(ctx, denom)
 	if err != nil {
-		return false
+		return nil, nil, false
 	}
 
-	_, err = GetCorrespondingAliasPath(collection, denom)
-	return err == nil
+	path, err := GetCorrespondingAliasPath(collection, denom)
+	if err != nil {
+		return nil, nil, false
+	}
+
+	return collection, path, true
+}
+
+// CheckIsAliasDenom checks if a denom is an alias tokenization denom (badgeslp: prefix only).
+func (k Keeper) CheckIsAliasDenom(ctx sdk.Context, denom string) bool {
+	_, _, ok := k.ResolveAliasCollection(ctx, denom)
+	return ok
 }
 
 // ParseCollectionFromDenom parses a collection from a tokenization denom

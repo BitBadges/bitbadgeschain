@@ -28,7 +28,7 @@ func TestBalanceExpansionChargesBeforeMaterialization(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := testutil.DefaultContext(storetypes.NewKVStoreKey("test"), storetypes.NewTransientStoreKey("transient")).WithGasMeter(storetypes.NewGasMeter(100))
 			require.PanicsWithValue(t, storetypes.ErrorOutOfGas{Descriptor: "balance range expansion"}, func() { operation(ctx) })
-			require.Equal(t, uint64(4000), ctx.GasMeter().GasConsumed())
+			require.Equal(t, uint64(400), ctx.GasMeter().GasConsumed())
 		})
 	}
 }

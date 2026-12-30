@@ -20,14 +20,9 @@ func (k msgServer) PurgeApprovals(goCtx context.Context, msg *types.MsgPurgeAppr
 		return nil, err
 	}
 
-	collectionId, err := k.resolveCollectionIdWithAutoPrev(ctx, msg.CollectionId)
+	_, collectionId, err := k.resolveCollectionWithAutoPrev(ctx, msg.CollectionId)
 	if err != nil {
 		return nil, err
-	}
-
-	_, found := k.GetCollectionFromStore(ctx, collectionId)
-	if !found {
-		return nil, ErrCollectionNotExists
 	}
 
 	targetAddress := msg.ApproverAddress
@@ -141,9 +136,9 @@ func (k msgServer) PurgeApprovals(goCtx context.Context, msg *types.MsgPurgeAppr
 	}
 
 	return &types.MsgPurgeApprovalsResponse{
-		NumPurged:        numPurged,
+		NumPurged:         numPurged,
 		PurgedApprovalIds: purgedIds,
-		ReviewItems:      reviewItems,
+		ReviewItems:       reviewItems,
 	}, nil
 }
 

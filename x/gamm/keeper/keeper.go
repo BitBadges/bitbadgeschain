@@ -7,8 +7,8 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
 
-	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	"github.com/cosmos/cosmos-sdk/codec"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	transfertypes "github.com/lfdt-ibc/ibc-go/v11/modules/apps/transfer/types"
@@ -179,12 +179,19 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 	// Iterate over all denoms in the pool's liquidity
 	for _, coin := range poolLiquidity {
 		// Check if this is an alias badges denom (badgeslp: prefix only)
-		if k.tokenizationKeeper.CheckIsAliasDenom(ctx, coin.Denom) {
-			collection, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, coin.Denom)
-			if err != nil {
-				return fmt.Errorf("failed to parse collection from denom: %s: %w", coin.Denom, err)
+		var (
+			collection *tokenizationtypes.TokenCollection
+			isAlias    bool
+		)
+		if tokenizationkeeper.CheckStartsWithAliasDenom(coin.Denom) {
+			if col, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, coin.Denom); err == nil {
+				if _, pathErr := tokenizationkeeper.GetCorrespondingAliasPath(col, coin.Denom); pathErr == nil {
+					collection = col
+					isAlias = true
+				}
 			}
-
+		}
+		if isAlias {
 			// Get the balances that would be needed for the recorded amount
 			balancesNeeded, err := tokenizationkeeper.GetBalancesToTransferWithAlias(collection, coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
 			if err != nil {
@@ -310,8 +317,10 @@ func (k Keeper) ValidatePoolCreationAllowed(ctx sdk.Context, coins sdk.Coins) er
 		}
 
 		// Reject unregistered badgeslp: alias denoms
-		if tokenizationkeeper.CheckStartsWithAliasDenom(coin.Denom) && !k.tokenizationKeeper.CheckIsAliasDenom(ctx, coin.Denom) {
-			return errorsmod.Wrapf(types.ErrTokenizationPoolOperationDisallowed, "unregistered alias denom %s cannot be used to create a pool", coin.Denom)
+		if tokenizationkeeper.CheckStartsWithAliasDenom(coin.Denom) {
+			if _, err := tokenizationkeeper.GetCorrespondingAliasPath(collection, coin.Denom); err != nil {
+				return errorsmod.Wrapf(types.ErrTokenizationPoolOperationDisallowed, "unregistered alias denom %s cannot be used to create a pool", coin.Denom)
+			}
 		}
 	}
 

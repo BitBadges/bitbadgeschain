@@ -228,6 +228,7 @@ func (k *Keeper) runApprovalCriteriaCheckers(
 	ethSignatureProofs []*types.ETHSignatureProof,
 	memo string,
 	isPrioritized bool,
+	ranCustomChecker *bool,
 ) (checkerName string, detErrMsg string, err error) {
 	approvalCriteria := approval.ApprovalCriteria
 	if approvalCriteria == nil {
@@ -333,6 +334,9 @@ func (k *Keeper) runApprovalCriteriaCheckers(
 
 	for _, provider := range k.customCheckerProviders {
 		customCheckers := provider(approval)
+		if len(customCheckers) > 0 && ranCustomChecker != nil {
+			*ranCustomChecker = true
+		}
 		for _, checker := range customCheckers {
 			if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
 				return checker.Name(), msg, checkErr
