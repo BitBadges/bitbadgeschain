@@ -2,7 +2,9 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -13,23 +15,105 @@ import (
 // maxTransferJSONDepth bounds recursive JSON key normalization to prevent stack exhaustion DoS.
 const maxTransferJSONDepth = 32
 
+// errFallbackToLegacy signals that the streaming fast path encountered an edge case
+// (escaped/non-ASCII object key or case-insensitive key collision) and must delegate
+// to the canonical 4-pass legacy path for 100% value and error-string parity.
+var errFallbackToLegacy = errors.New("fallback to legacy transfer JSON unmarshal")
+
 // UnmarshalTransfersFromJSON takes the raw JSON "transfers" array from the memo (snake_case keys)
 // and unmarshals it directly into protobuf Transfer types (which use camelCase JSON tags).
-// Performs single-pass streaming JSON key normalization without intermediate map[string]any
-// allocations or json.Marshal roundtrips while enforcing identical depth, malformed-key,
-// and duplicate-normalized-key rejection semantics.
+// Uses a single-pass streaming JSON key normalizer on the common pure-ASCII, collision-free
+// happy path and falls back to the canonical 4-pass legacy implementation on any edge case
+// or error so every value and IBC acknowledgement error string is 100% byte-for-byte identical.
 func UnmarshalTransfersFromJSON(transfersJSON json.RawMessage) ([]*tokenizationtypes.Transfer, error) {
-	camelJSON, err := normalizeTransferArrayJSON(transfersJSON)
-	if err != nil {
-		return nil, err
+	if camelJSON, err := normalizeTransferArrayJSON(transfersJSON); err == nil {
+		var transfers []*tokenizationtypes.Transfer
+		if err := json.Unmarshal(camelJSON, &transfers); err == nil {
+			return transfers, nil
+		}
+	}
+	return unmarshalTransfersFromJSONLegacy(transfersJSON)
+}
+
+func unmarshalTransfersFromJSONLegacy(transfersJSON json.RawMessage) ([]*tokenizationtypes.Transfer, error) {
+	// Parse into generic structure
+	var raw []interface{}
+	if err := json.Unmarshal(transfersJSON, &raw); err != nil {
+		return nil, fmt.Errorf("failed to parse transfers JSON: %w", err)
 	}
 
+	// Re-key all snake_case keys to camelCase recursively with deterministic ordering
+	// and strict collision/depth validation.
+	camelCased := make([]interface{}, len(raw))
+	for i, item := range raw {
+		converted, err := snakeToCamelKeys(item, 1)
+		if err != nil {
+			return nil, fmt.Errorf("failed to normalize transfer[%d] JSON keys: %w", i, err)
+		}
+		camelCased[i] = converted
+	}
+
+	// Marshal back to JSON with camelCase keys
+	camelJSON, err := json.Marshal(camelCased)
+	if err != nil {
+		return nil, fmt.Errorf("failed to re-marshal transfers: %w", err)
+	}
+
+	// Unmarshal into protobuf types (which have camelCase json tags)
 	var transfers []*tokenizationtypes.Transfer
 	if err := json.Unmarshal(camelJSON, &transfers); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal into proto transfers: %w", err)
 	}
 
 	return transfers, nil
+}
+
+// snakeToCamelKeys recursively converts all map keys from snake_case to camelCase.
+// Map keys are sorted before iteration to guarantee consensus determinism.
+// Malformed keys (leading/trailing/consecutive underscores), key collisions after
+// normalization, and excessive nesting depth are rejected with an error.
+func snakeToCamelKeys(v interface{}, depth int) (interface{}, error) {
+	if depth > maxTransferJSONDepth {
+		return nil, fmt.Errorf("JSON nesting depth exceeds maximum of %d", maxTransferJSONDepth)
+	}
+
+	switch val := v.(type) {
+	case map[string]interface{}:
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+
+		result := make(map[string]interface{}, len(val))
+		for _, k := range keys {
+			camelKey, err := snakeToCamel(k)
+			if err != nil {
+				return nil, err
+			}
+			if _, exists := result[camelKey]; exists {
+				return nil, fmt.Errorf("duplicate normalized JSON key %q (from %q)", camelKey, k)
+			}
+			converted, err := snakeToCamelKeys(val[k], depth+1)
+			if err != nil {
+				return nil, err
+			}
+			result[camelKey] = converted
+		}
+		return result, nil
+	case []interface{}:
+		result := make([]interface{}, len(val))
+		for i, item := range val {
+			converted, err := snakeToCamelKeys(item, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			result[i] = converted
+		}
+		return result, nil
+	default:
+		return v, nil
+	}
 }
 
 type jsonKeyNormalizer struct {
@@ -45,34 +129,34 @@ func normalizeTransferArrayJSON(src []byte) ([]byte, error) {
 	}
 	n.skipWS()
 	if n.pos >= len(n.src) {
-		return nil, fmt.Errorf("failed to parse transfers JSON: unexpected end of JSON input")
+		return nil, errFallbackToLegacy
 	}
 	// Preserve json.Unmarshal([]byte("null"), &raw) -> empty slice semantics.
 	if n.src[n.pos] == 'n' {
 		if err := n.copyLiteral("null"); err != nil {
-			return nil, fmt.Errorf("failed to parse transfers JSON: %w", err)
+			return nil, err
 		}
 		n.skipWS()
 		if n.pos != len(n.src) {
-			return nil, fmt.Errorf("failed to parse transfers JSON: trailing data after null")
+			return nil, errFallbackToLegacy
 		}
 		return []byte("[]"), nil
 	}
 	if n.src[n.pos] != '[' {
-		return nil, fmt.Errorf("failed to parse transfers JSON: expected JSON array")
+		return nil, errFallbackToLegacy
 	}
 	n.pos++
 	n.out = append(n.out, '[')
 	n.skipWS()
 	if n.pos >= len(n.src) {
-		return nil, fmt.Errorf("failed to parse transfers JSON: unexpected end of JSON input")
+		return nil, errFallbackToLegacy
 	}
 	if n.src[n.pos] == ']' {
 		n.pos++
 		n.out = append(n.out, ']')
 		n.skipWS()
 		if n.pos != len(n.src) {
-			return nil, fmt.Errorf("failed to parse transfers JSON: trailing data after array")
+			return nil, errFallbackToLegacy
 		}
 		return n.out, nil
 	}
@@ -83,11 +167,11 @@ func normalizeTransferArrayJSON(src []byte) ([]byte, error) {
 			n.out = append(n.out, ',')
 		}
 		if err := n.normalizeValue(1); err != nil {
-			return nil, fmt.Errorf("failed to normalize transfer[%d] JSON keys: %w", elemIdx, err)
+			return nil, err
 		}
 		n.skipWS()
 		if n.pos >= len(n.src) {
-			return nil, fmt.Errorf("failed to parse transfers JSON: unexpected end of JSON input")
+			return nil, errFallbackToLegacy
 		}
 		c := n.src[n.pos]
 		if c == ',' {
@@ -101,12 +185,12 @@ func normalizeTransferArrayJSON(src []byte) ([]byte, error) {
 			n.out = append(n.out, ']')
 			break
 		}
-		return nil, fmt.Errorf("failed to parse transfers JSON: expected ',' or ']'")
+		return nil, errFallbackToLegacy
 	}
 
 	n.skipWS()
 	if n.pos != len(n.src) {
-		return nil, fmt.Errorf("failed to parse transfers JSON: trailing data after array")
+		return nil, errFallbackToLegacy
 	}
 	return n.out, nil
 }
@@ -124,7 +208,7 @@ func (n *jsonKeyNormalizer) skipWS() {
 
 func (n *jsonKeyNormalizer) copyLiteral(lit string) error {
 	if n.pos+len(lit) > len(n.src) || string(n.src[n.pos:n.pos+len(lit)]) != lit {
-		return fmt.Errorf("invalid literal")
+		return errFallbackToLegacy
 	}
 	n.out = append(n.out, lit...)
 	n.pos += len(lit)
@@ -133,11 +217,11 @@ func (n *jsonKeyNormalizer) copyLiteral(lit string) error {
 
 func (n *jsonKeyNormalizer) normalizeValue(depth int) error {
 	if depth > maxTransferJSONDepth {
-		return fmt.Errorf("JSON nesting depth exceeds maximum of %d", maxTransferJSONDepth)
+		return errFallbackToLegacy
 	}
 	n.skipWS()
 	if n.pos >= len(n.src) {
-		return fmt.Errorf("unexpected end of JSON input")
+		return errFallbackToLegacy
 	}
 	switch n.src[n.pos] {
 	case '{':
@@ -162,7 +246,7 @@ func (n *jsonKeyNormalizer) normalizeObject(depth int) error {
 	n.out = append(n.out, '{')
 	n.skipWS()
 	if n.pos >= len(n.src) {
-		return fmt.Errorf("unexpected end of JSON input")
+		return errFallbackToLegacy
 	}
 	if n.src[n.pos] == '}' {
 		n.pos++
@@ -170,8 +254,9 @@ func (n *jsonKeyNormalizer) normalizeObject(depth int) error {
 		return nil
 	}
 
-	// Track seen normalized keys deterministically in wire order.
-	// Use a small inline array for common small objects (<= 8 keys) to avoid map allocation.
+	// Track seen normalized keys case-insensitively. Any escaped/non-ASCII key or
+	// case-insensitive collision (duplicate raw key, case-folded key, or snake/camel
+	// collision) falls back to the canonical sorted-key legacy path.
 	var seenArr [8]string
 	seenLen := 0
 	var seenMap map[string]struct{}
@@ -180,7 +265,7 @@ func (n *jsonKeyNormalizer) normalizeObject(depth int) error {
 	for {
 		n.skipWS()
 		if n.pos >= len(n.src) || n.src[n.pos] != '"' {
-			return fmt.Errorf("expected object key string")
+			return errFallbackToLegacy
 		}
 		if !first {
 			n.out = append(n.out, ',')
@@ -188,35 +273,31 @@ func (n *jsonKeyNormalizer) normalizeObject(depth int) error {
 		first = false
 
 		rawKeyStart := n.pos
-		keyEnd, hasEscape, err := n.scanStringEnd()
-		if err != nil {
-			return err
+		keyEnd, hasEscape, hasNonASCII, err := n.scanStringEnd()
+		if err != nil || hasEscape || hasNonASCII {
+			return errFallbackToLegacy
 		}
-		var rawKey string
-		if !hasEscape {
-			rawKey = string(n.src[rawKeyStart+1 : keyEnd])
-		} else {
-			if err := json.Unmarshal(n.src[rawKeyStart:keyEnd+1], &rawKey); err != nil {
-				return err
-			}
-		}
+		rawKey := string(n.src[rawKeyStart+1 : keyEnd])
 		n.pos = keyEnd + 1
 
 		camelKey, err := snakeToCamel(rawKey)
 		if err != nil {
-			return err
+			return errFallbackToLegacy
 		}
 
-		// Duplicate normalized key check.
+		// Case-insensitive duplicate key check catches exact duplicates, case-folded
+		// keys (e.g. "from" vs "From"), and snake_case/camelCase collisions regardless
+		// of wire order, delegating all of them to the canonical legacy path.
 		if seenMap != nil {
-			if _, exists := seenMap[camelKey]; exists {
-				return fmt.Errorf("duplicate normalized JSON key %q (from %q)", camelKey, rawKey)
+			lowerKey := strings.ToLower(camelKey)
+			if _, exists := seenMap[lowerKey]; exists {
+				return errFallbackToLegacy
 			}
-			seenMap[camelKey] = struct{}{}
+			seenMap[lowerKey] = struct{}{}
 		} else {
 			for i := 0; i < seenLen; i++ {
-				if seenArr[i] == camelKey {
-					return fmt.Errorf("duplicate normalized JSON key %q (from %q)", camelKey, rawKey)
+				if strings.EqualFold(seenArr[i], camelKey) {
+					return errFallbackToLegacy
 				}
 			}
 			if seenLen < len(seenArr) {
@@ -225,29 +306,23 @@ func (n *jsonKeyNormalizer) normalizeObject(depth int) error {
 			} else {
 				seenMap = make(map[string]struct{}, 16)
 				for i := 0; i < seenLen; i++ {
-					seenMap[seenArr[i]] = struct{}{}
+					seenMap[strings.ToLower(seenArr[i])] = struct{}{}
 				}
-				seenMap[camelKey] = struct{}{}
+				seenMap[strings.ToLower(camelKey)] = struct{}{}
 			}
 		}
 
-		if !hasEscape && camelKey == rawKey {
+		if camelKey == rawKey {
 			n.out = append(n.out, n.src[rawKeyStart:keyEnd+1]...)
-		} else if !hasEscape {
+		} else {
 			n.out = append(n.out, '"')
 			n.out = append(n.out, camelKey...)
 			n.out = append(n.out, '"')
-		} else {
-			encoded, err := json.Marshal(camelKey)
-			if err != nil {
-				return err
-			}
-			n.out = append(n.out, encoded...)
 		}
 
 		n.skipWS()
 		if n.pos >= len(n.src) || n.src[n.pos] != ':' {
-			return fmt.Errorf("expected ':' after object key")
+			return errFallbackToLegacy
 		}
 		n.pos++
 		n.out = append(n.out, ':')
@@ -258,7 +333,7 @@ func (n *jsonKeyNormalizer) normalizeObject(depth int) error {
 
 		n.skipWS()
 		if n.pos >= len(n.src) {
-			return fmt.Errorf("unexpected end of JSON input")
+			return errFallbackToLegacy
 		}
 		c := n.src[n.pos]
 		if c == ',' {
@@ -270,7 +345,7 @@ func (n *jsonKeyNormalizer) normalizeObject(depth int) error {
 			n.out = append(n.out, '}')
 			return nil
 		}
-		return fmt.Errorf("expected ',' or '}' in object")
+		return errFallbackToLegacy
 	}
 }
 
@@ -279,7 +354,7 @@ func (n *jsonKeyNormalizer) normalizeArray(depth int) error {
 	n.out = append(n.out, '[')
 	n.skipWS()
 	if n.pos >= len(n.src) {
-		return fmt.Errorf("unexpected end of JSON input")
+		return errFallbackToLegacy
 	}
 	if n.src[n.pos] == ']' {
 		n.pos++
@@ -298,7 +373,7 @@ func (n *jsonKeyNormalizer) normalizeArray(depth int) error {
 		}
 		n.skipWS()
 		if n.pos >= len(n.src) {
-			return fmt.Errorf("unexpected end of JSON input")
+			return errFallbackToLegacy
 		}
 		c := n.src[n.pos]
 		if c == ',' {
@@ -310,37 +385,40 @@ func (n *jsonKeyNormalizer) normalizeArray(depth int) error {
 			n.out = append(n.out, ']')
 			return nil
 		}
-		return fmt.Errorf("expected ',' or ']' in array")
+		return errFallbackToLegacy
 	}
 }
 
 // scanStringEnd locates the closing '"' of a JSON string starting at n.pos.
-func (n *jsonKeyNormalizer) scanStringEnd() (endIdx int, hasEscape bool, err error) {
+func (n *jsonKeyNormalizer) scanStringEnd() (endIdx int, hasEscape bool, hasNonASCII bool, err error) {
 	i := n.pos + 1
 	for i < len(n.src) {
 		c := n.src[i]
 		if c == '"' {
-			return i, hasEscape, nil
+			return i, hasEscape, hasNonASCII, nil
 		}
 		if c == '\\' {
 			hasEscape = true
 			i += 2
 			if i > len(n.src) {
-				return 0, true, fmt.Errorf("unterminated escape sequence in JSON string")
+				return 0, true, hasNonASCII, errFallbackToLegacy
 			}
 			continue
 		}
 		if c < 0x20 {
-			return 0, hasEscape, fmt.Errorf("invalid control character in JSON string")
+			return 0, hasEscape, hasNonASCII, errFallbackToLegacy
+		}
+		if c >= 0x80 {
+			hasNonASCII = true
 		}
 		i++
 	}
-	return 0, hasEscape, fmt.Errorf("unterminated JSON string")
+	return 0, hasEscape, hasNonASCII, errFallbackToLegacy
 }
 
 func (n *jsonKeyNormalizer) copyString() error {
 	start := n.pos
-	end, _, err := n.scanStringEnd()
+	end, _, _, err := n.scanStringEnd()
 	if err != nil {
 		return err
 	}
@@ -364,7 +442,7 @@ func (n *jsonKeyNormalizer) copyNumber() error {
 		break
 	}
 	if n.pos == digitStart {
-		return fmt.Errorf("invalid JSON value")
+		return errFallbackToLegacy
 	}
 	n.out = append(n.out, n.src[start:n.pos]...)
 	return nil

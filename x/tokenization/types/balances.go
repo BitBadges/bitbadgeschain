@@ -31,8 +31,12 @@ var (
 )
 
 // NewUintFromU64 constructs an sdkmath.Uint from a uint64 with zero allocations
-// for small values (0..255) and MaxUint64 (immutable shared values), and a
-// stack-allocated big.Int scratch value otherwise.
+// for small values (0..255) and MaxUint64, and a stack-allocated big.Int scratch
+// value otherwise.
+//
+// WARNING: Returned values for 0..255 and MaxUint64 share global *big.Int backing
+// storage and MUST be treated as strictly immutable. Callers MUST NEVER mutate
+// them via BigIntMut() or reuse them as targets for Unmarshal / UnmarshalJSON.
 func NewUintFromU64(n uint64) sdkmath.Uint {
 	if n < uint64(len(smallBalanceUints)) {
 		return smallBalanceUints[n]
@@ -614,34 +618,34 @@ func getBalance2DScratch() *balance2DScratch {
 }
 
 func putBalance2DScratch(s *balance2DScratch) {
-	clear(s.overlaps)
-	clear(s.inOld)
-	clear(s.oldNext)
-	clear(s.inNew)
-	clear(s.newNext)
 	if cap(s.overlaps) > maxPooledBalance2DCap {
 		s.overlaps = make([]balanceRect2DU64, 0, 16)
 	} else {
+		clear(s.overlaps[:cap(s.overlaps)])
 		s.overlaps = s.overlaps[:0]
 	}
 	if cap(s.inOld) > maxPooledBalance2DCap {
 		s.inOld = make([]balanceRect2DU64, 0, 16)
 	} else {
+		clear(s.inOld[:cap(s.inOld)])
 		s.inOld = s.inOld[:0]
 	}
 	if cap(s.oldNext) > maxPooledBalance2DCap {
 		s.oldNext = make([]balanceRect2DU64, 0, 16)
 	} else {
+		clear(s.oldNext[:cap(s.oldNext)])
 		s.oldNext = s.oldNext[:0]
 	}
 	if cap(s.inNew) > maxPooledBalance2DCap {
 		s.inNew = make([]balanceRect2DU64, 0, 16)
 	} else {
+		clear(s.inNew[:cap(s.inNew)])
 		s.inNew = s.inNew[:0]
 	}
 	if cap(s.newNext) > maxPooledBalance2DCap {
 		s.newNext = make([]balanceRect2DU64, 0, 16)
 	} else {
+		clear(s.newNext[:cap(s.newNext)])
 		s.newNext = s.newNext[:0]
 	}
 	balance2DScratchPool.Put(s)
