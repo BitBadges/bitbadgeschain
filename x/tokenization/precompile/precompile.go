@@ -24,6 +24,7 @@ package tokenization
 import (
 	"bytes"
 	_ "embed"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -417,12 +418,48 @@ func (p Precompile) Execute(ctx sdk.Context, contract *vm.Contract, readOnly boo
 	return bz, err
 }
 
+// precheckExecuteMultipleBatchSize rejects executeMultiple ABI payloads whose
+// declared tuple[] length exceeds MaxMessagesPerBatch before cmn.SetupABI
+// materializes the unpacked slice via reflection. Truncated or malformed offsets
+// return nil so cmn.SetupABI reports its standard ABI decode errors unchanged.
+func precheckExecuteMultipleBatchSize(argsBz []byte) error {
+	if len(argsBz) < 64 {
+		return nil
+	}
+	for i := 0; i < 24; i++ {
+		if argsBz[i] != 0 {
+			return nil
+		}
+	}
+	arrOff := binary.BigEndian.Uint64(argsBz[24:32])
+	if arrOff > uint64(len(argsBz)-32) {
+		return nil
+	}
+	for i := arrOff; i < arrOff+24; i++ {
+		if argsBz[i] != 0 {
+			return ErrInvalidInput(fmt.Sprintf("messages array exceeds maximum batch size (max %d)", MaxMessagesPerBatch))
+		}
+	}
+	batchLen := binary.BigEndian.Uint64(argsBz[arrOff+24 : arrOff+32])
+	if batchLen > MaxMessagesPerBatch {
+		return ErrInvalidInput(fmt.Sprintf("messages array exceeds maximum batch size: %d > %d", batchLen, MaxMessagesPerBatch))
+	}
+	return nil
+}
+
 // ExecuteWithMethodName executes the precompiled contract and returns the method name for logging.
 // This avoids the double MethodById() lookup that occurs when logging separately.
 func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract, readOnly bool) ([]byte, string, error) {
 	if contract != nil {
 		if v := contract.Value(); v != nil && v.Sign() > 0 {
 			return nil, "unknown", fmt.Errorf("tokenization precompile is non-payable: cannot accept msg.value %s", v.String())
+		}
+		if !readOnly && contract.Address() == p.Address() && len(contract.Input) >= 4 {
+			if m, ok := p.ABI.Methods[ExecuteMultipleMethod]; ok && bytes.Equal(contract.Input[:4], m.ID) {
+				if err := precheckExecuteMultipleBatchSize(contract.Input[4:]); err != nil {
+					return nil, ExecuteMultipleMethod, err
+				}
+			}
 		}
 	}
 

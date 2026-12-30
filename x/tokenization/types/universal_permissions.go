@@ -284,6 +284,76 @@ func addressListsHaveOverlap(toRemove, base *AddressList) bool {
 	}
 }
 
+const (
+	// UniversalAddressListSmallThreshold is the combined address count across a
+	// pair of AddressLists below which comparisons run inline with zero heap maps
+	// and are covered by the flat 20-gas UniversalRemoveOverlaps charge.
+	UniversalAddressListSmallThreshold = 8
+
+	// UniversalAddressListEntryGas is the per-address linear gas charged before
+	// allocating maps/slices when comparing multi-address lists exceeding
+	// UniversalAddressListSmallThreshold.
+	UniversalAddressListEntryGas uint64 = 10
+)
+
+func addressListPairExcessCount(a, b *AddressList) uint64 {
+	var la, lb uint64
+	if a != nil {
+		la = uint64(len(a.Addresses))
+	}
+	if b != nil {
+		lb = uint64(len(b.Addresses))
+	}
+	total, carry := bits.Add64(la, lb, 0)
+	if carry != 0 {
+		panic(storetypes.ErrorGasOverflow{Descriptor: "UniversalRemoveOverlaps address list"})
+	}
+	if total <= UniversalAddressListSmallThreshold {
+		return 0
+	}
+	return total
+}
+
+func universalAddressListGas(toRemove, base *UniversalPermissionDetails) uint64 {
+	if toRemove == nil || base == nil {
+		return 0
+	}
+	c0 := addressListPairExcessCount(toRemove.ToList, base.ToList)
+	c1 := addressListPairExcessCount(toRemove.FromList, base.FromList)
+	c2 := addressListPairExcessCount(toRemove.InitiatedByList, base.InitiatedByList)
+	c3 := addressListPairExcessCount(toRemove.ApprovalIdList, base.ApprovalIdList)
+
+	sum, carry := bits.Add64(c0, c1, 0)
+	if carry != 0 {
+		panic(storetypes.ErrorGasOverflow{Descriptor: "UniversalRemoveOverlaps address list"})
+	}
+	sum, carry = bits.Add64(sum, c2, 0)
+	if carry != 0 {
+		panic(storetypes.ErrorGasOverflow{Descriptor: "UniversalRemoveOverlaps address list"})
+	}
+	sum, carry = bits.Add64(sum, c3, 0)
+	if carry != 0 {
+		panic(storetypes.ErrorGasOverflow{Descriptor: "UniversalRemoveOverlaps address list"})
+	}
+	if sum == 0 {
+		return 0
+	}
+	hi, gas := bits.Mul64(sum, UniversalAddressListEntryGas)
+	if hi != 0 {
+		panic(storetypes.ErrorGasOverflow{Descriptor: "UniversalRemoveOverlaps address list"})
+	}
+	return gas
+}
+
+func chargeUniversalAddressListGas(ctx sdk.Context, toRemove, base *UniversalPermissionDetails) {
+	if ctx.IsZero() {
+		return
+	}
+	if gas := universalAddressListGas(toRemove, base); gas > 0 {
+		ctx.GasMeter().ConsumeGas(gas, "UniversalRemoveOverlaps address list")
+	}
+}
+
 // HasUniversalOverlap reports whether UniversalRemoveOverlaps(ctx, toRemove, base)
 // would return a non-empty overlap, preserving exact gas metering and nil-defaulting
 // without allocating remaining or removed detail structs.
@@ -301,6 +371,8 @@ func HasUniversalOverlap(ctx sdk.Context, toRemove, base *UniversalPermissionDet
 		!rangesHaveOverlap(toRemove.OwnershipTime, base.OwnershipTime) {
 		return false
 	}
+
+	chargeUniversalAddressListGas(ctx, toRemove, base)
 
 	return addressListsHaveOverlap(toRemove.ToList, base.ToList) &&
 		addressListsHaveOverlap(toRemove.FromList, base.FromList) &&
@@ -324,10 +396,10 @@ func universalOverlapOnly(ctx sdk.Context, toRemove, base *UniversalPermissionDe
 		ctx.GasMeter().ConsumeGas(20, "UniversalRemoveOverlaps")
 	}
 
-	return universalOverlapOnlyNoGas(toRemove, base)
+	return universalOverlapOnlyWithAddrGas(ctx, toRemove, base)
 }
 
-func universalOverlapOnlyNoGas(toRemove, base *UniversalPermissionDetails) *UniversalPermissionDetails {
+func universalOverlapOnlyWithAddrGas(ctx sdk.Context, toRemove, base *UniversalPermissionDetails) *UniversalPermissionDetails {
 	toRemove = AddDefaultsIfNil(toRemove)
 	base = AddDefaultsIfNil(base)
 
@@ -347,6 +419,8 @@ func universalOverlapOnlyNoGas(toRemove, base *UniversalPermissionDetails) *Univ
 	if removedOwnershipTime == nil {
 		return nil
 	}
+
+	chargeUniversalAddressListGas(ctx, toRemove, base)
 
 	removedToList, ok := removedAddressListOnly(toRemove.ToList, base.ToList)
 	if !ok {
@@ -383,10 +457,10 @@ func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPerm
 		ctx.GasMeter().ConsumeGas(20, "UniversalRemoveOverlaps")
 	}
 
-	return universalRemoveRemainingIntoNoGas(toRemove, base, dst)
+	return universalRemoveRemainingIntoWithAddrGas(ctx, toRemove, base, dst)
 }
 
-func universalRemoveRemainingIntoNoGas(toRemove, base *UniversalPermissionDetails, dst []*UniversalPermissionDetails) []*UniversalPermissionDetails {
+func universalRemoveRemainingIntoWithAddrGas(ctx sdk.Context, toRemove, base *UniversalPermissionDetails, dst []*UniversalPermissionDetails) []*UniversalPermissionDetails {
 	toRemove = AddDefaultsIfNil(toRemove)
 	base = AddDefaultsIfNil(base)
 
@@ -409,6 +483,8 @@ func universalRemoveRemainingIntoNoGas(toRemove, base *UniversalPermissionDetail
 	if removedOwnershipTime == nil {
 		return append(dst, base)
 	}
+
+	chargeUniversalAddressListGas(ctx, toRemove, base)
 
 	toListAfterRemoval, removedToList, hasToRem, ok := removeAddressListFast(toRemove.ToList, base.ToList)
 	if !ok {
@@ -732,6 +808,8 @@ func UniversalRemoveOverlaps(ctx sdk.Context, toRemove *UniversalPermissionDetai
 	if removedOwnershipTime == nil {
 		return []*UniversalPermissionDetails{base}, []*UniversalPermissionDetails{}
 	}
+
+	chargeUniversalAddressListGas(ctx, toRemove, base)
 
 	toListAfterRemoval, removedToList := RemoveAddressListFromAddressList(toRemove.ToList, base.ToList)
 	if IsAddressListEmpty(removedToList) {
@@ -1110,14 +1188,14 @@ func GetFirstMatchOnly(ctx sdk.Context, permissions []*UniversalPermission) []*U
 									gm.ConsumeGas(scanGas, "UniversalRemoveOverlaps")
 								}
 								for j := 0; j < k; j++ {
-									if ov := universalOverlapOnlyNoGas(toRemove[j], candidate); ov != nil {
+									if ov := universalOverlapOnlyWithAddrGas(ctx, toRemove[j], candidate); ov != nil {
 										overlaps = append(overlaps, firstMatchOverlap{ov: ov, origIdx: j})
 									}
 								}
 							} else {
 								for j := 0; j < k; j++ {
 									gm.ConsumeGas(20, "UniversalRemoveOverlaps")
-									if ov := universalOverlapOnlyNoGas(toRemove[j], candidate); ov != nil {
+									if ov := universalOverlapOnlyWithAddrGas(ctx, toRemove[j], candidate); ov != nil {
 										overlaps = append(overlaps, firstMatchOverlap{ov: ov, origIdx: j})
 									}
 								}
@@ -1147,18 +1225,19 @@ func GetFirstMatchOnly(ctx sdk.Context, permissions []*UniversalPermission) []*U
 									gm.ConsumeGas(oldGas, "UniversalRemoveOverlaps")
 								}
 								for _, base := range inOld {
-									oldNext = universalRemoveRemainingIntoNoGas(item.ov, base, oldNext)
+									oldNext = universalRemoveRemainingIntoWithAddrGas(ctx, item.ov, base, oldNext)
 								}
 							} else {
 								for _, base := range inOld {
 									gm.ConsumeGas(20, "UniversalRemoveOverlaps")
-									oldNext = universalRemoveRemainingIntoNoGas(item.ov, base, oldNext)
+									oldNext = universalRemoveRemainingIntoWithAddrGas(ctx, item.ov, base, oldNext)
 								}
 							}
 							inOld, oldNext = oldNext, inOld
 
 							if meterGas {
 								consumeUniversalGasBatch(gm, inNewLen)
+								chargeUniversalAddressListGas(ctx, item.ov, toRemove[item.origIdx])
 								remCount := countUniversalRemainingForOverlap(item.ov, toRemove[item.origIdx])
 								inNewLen = inNewLen - 1 + remCount
 							}
