@@ -67,6 +67,7 @@ func (k Keeper) HandleMerkleChallenges(
 	}
 
 	collectionIdStr := collectionId.String()
+	chainID := ctx.ChainID()
 	orderCalcUsesLeafIndex := approval.ApprovalCriteria != nil &&
 		approval.ApprovalCriteria.PredeterminedBalances != nil &&
 		approval.ApprovalCriteria.PredeterminedBalances.OrderCalculationMethod != nil &&
@@ -195,7 +196,7 @@ func (k Keeper) HandleMerkleChallenges(
 							continue
 						}
 						leafSignatureString := types.MerkleLeafSignatureMessage(
-							ctx.ChainID(),
+							chainID,
 							leafValue,
 							creatorAddress,
 							collectionIdStr,
@@ -241,7 +242,7 @@ func (k Keeper) HandleMerkleChallenges(
 							mldsaLeafPubKeyParsed = true
 						}
 						leafSignatureString := types.MerkleLeafSignatureMessage(
-							ctx.ChainID(),
+							chainID,
 							leafValue,
 							creatorAddress,
 							collectionIdStr,
@@ -351,6 +352,9 @@ func (k Keeper) HandleETHSignatureChallenges(
 		return err.Error(), err
 	}
 
+	collectionIdStr := collectionId.String()
+	chainID := ctx.ChainID()
+
 	for _, challenge := range challenges {
 		if challenge == nil || challenge.Signer == "" {
 			detErrMsg := "challenge is nil or has empty signer"
@@ -397,17 +401,16 @@ func (k Keeper) HandleETHSignatureChallenges(
 				continue
 			}
 
-			var signatureString string
-			if challenge.BindTransferPayload {
-				signatureString = types.ETHSignatureChallengeMessageBound(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId, transferDigest)
-			} else {
-				signatureString = types.ETHSignatureChallengeMessage(ctx.ChainID(), proof.Nonce, initiatorAddress, collectionId.String(), approverAddress, approvalLevel, approval.ApprovalId, challengeId)
-			}
-
 			switch challenge.Algorithm {
 			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
 				if len(proof.Signature) > types.MaxETHSecp256k1SignatureHexLength {
 					continue
+				}
+				var signatureString string
+				if challenge.BindTransferPayload {
+					signatureString = types.ETHSignatureChallengeMessageBound(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId, transferDigest)
+				} else {
+					signatureString = types.ETHSignatureChallengeMessage(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId)
 				}
 				ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
 				isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
@@ -442,6 +445,12 @@ func (k Keeper) HandleETHSignatureChallenges(
 					mldsaPubKey = parsed
 					mldsaPubKeyParsed = true
 				}
+				var signatureString string
+				if challenge.BindTransferPayload {
+					signatureString = types.ETHSignatureChallengeMessageBound(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId, transferDigest)
+				} else {
+					signatureString = types.ETHSignatureChallengeMessage(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId)
+				}
 				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
 				if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
 					continue
@@ -454,11 +463,11 @@ func (k Keeper) HandleETHSignatureChallenges(
 			signatureKey := ConstructETHSignatureTrackerKey(collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, proof.Nonce)
 			numUsed, exists := k.GetETHSignatureTrackerFromStore(ctx, signatureKey)
 			if !exists {
-				numUsed = sdkmath.NewUint(0)
+				numUsed = zeroUint
 			}
 
 			// Each signature can only be used once
-			if numUsed.GT(sdkmath.NewUint(0)) {
+			if !numUsed.IsZero() {
 				continue
 			}
 
@@ -474,25 +483,27 @@ func (k Keeper) HandleETHSignatureChallenges(
 				eventSig = fmt.Sprintf("%x", sha256.Sum256([]byte(proof.Signature)))
 			}
 
-			eventAttrs := []sdk.Attribute{
+			newNumUsedStr := newNumUsed.String()
+			eventAttrs := make([]sdk.Attribute, 0, 11)
+			eventAttrs = append(eventAttrs,
 				sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
 				sdk.NewAttribute("creator", initiatorAddress),
 				sdk.NewAttribute("initiator", initiatorAddress),
-				sdk.NewAttribute("collectionId", fmt.Sprint(collectionId)),
-				sdk.NewAttribute("challengeTrackerId", fmt.Sprint(challengeId)),
-				sdk.NewAttribute("approvalId", fmt.Sprint(approval.ApprovalId)),
+				sdk.NewAttribute("collectionId", collectionIdStr),
+				sdk.NewAttribute("challengeTrackerId", challengeId),
+				sdk.NewAttribute("approvalId", approval.ApprovalId),
 				sdk.NewAttribute("signature", eventSig),
-				sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
-				sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
-				sdk.NewAttribute("numUsed", fmt.Sprint(newNumUsed)),
-			}
+				sdk.NewAttribute("approverAddress", approverAddress),
+				sdk.NewAttribute("approvalLevel", approvalLevel),
+				sdk.NewAttribute("numUsed", newNumUsedStr),
+			)
 			if challenge.BindTransferPayload {
 				eventAttrs = append(eventAttrs, sdk.NewAttribute("transferDigest", transferDigest))
 			}
 
 			// Currently added for indexer, but note that it is planned to be deprecated
 			ctx.EventManager().EmitEvent(
-				sdk.NewEvent("ethSignatureChallenge"+fmt.Sprint(approval.ApprovalId)+fmt.Sprint(challengeId)+eventSig+fmt.Sprint(approverAddress)+fmt.Sprint(approvalLevel)+fmt.Sprint(newNumUsed),
+				sdk.NewEvent("ethSignatureChallenge"+approval.ApprovalId+challengeId+eventSig+approverAddress+approvalLevel+newNumUsedStr,
 					eventAttrs...,
 				),
 			)
@@ -562,7 +573,16 @@ func CheckMerklePath(ctx sdk.Context, leaf string, expectedRoot string, aunts []
 
 	var hexCurrHash [64]byte
 	hex.Encode(hexCurrHash[:], currHash[:])
-	if string(hexCurrHash[:]) != expectedRoot {
+	matchesRoot := len(expectedRoot) == 64
+	if matchesRoot {
+		for i := 0; i < 64; i++ {
+			if hexCurrHash[i] != expectedRoot[i] {
+				matchesRoot = false
+				break
+			}
+		}
+	}
+	if !matchesRoot {
 		return sdkerrors.Wrapf(ErrRootHashInvalid, "expected root %s, got %s", expectedRoot, string(hexCurrHash[:]))
 	}
 

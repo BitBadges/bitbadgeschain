@@ -1,6 +1,9 @@
 package keeper
 
 import (
+	"fmt"
+
+	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	approvalcriteria "github.com/bitbadges/bitbadgeschain/x/tokenization/approval_criteria"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -207,4 +210,135 @@ func (k *Keeper) GetApprovalCriteriaCheckers(approval *types.CollectionApproval)
 	}
 
 	return checkers
+}
+
+// runApprovalCriteriaCheckers executes all approval criteria checkers in the exact same order,
+// error-message format, and KVStore/gas-metering sequence as GetApprovalCriteriaCheckers while
+// avoiding slice, adapter, and checker heap allocations on standard approvals.
+func (k *Keeper) runApprovalCriteriaCheckers(
+	ctx sdk.Context,
+	approval *types.CollectionApproval,
+	collection *types.TokenCollection,
+	to string,
+	from string,
+	initiator string,
+	approvalLevel string,
+	approverAddress string,
+	merkleProofs []*types.MerkleProof,
+	ethSignatureProofs []*types.ETHSignatureProof,
+	memo string,
+	isPrioritized bool,
+) (checkerName string, detErrMsg string, err error) {
+	approvalCriteria := approval.ApprovalCriteria
+	if approvalCriteria == nil {
+		return "", "", nil
+	}
+
+	if len(approvalCriteria.MustOwnTokens) > 0 {
+		checker := approvalcriteria.NewMustOwnTokensChecker(&collectionServiceAdapter{keeper: k})
+		if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+			return checker.Name(), msg, checkErr
+		}
+	}
+
+	var addrSvc *addressCheckServiceAdapter
+	if approvalCriteria.SenderChecks != nil {
+		addrSvc = &addressCheckServiceAdapter{keeper: k}
+		checker := approvalcriteria.NewAddressChecksChecker(addrSvc, approvalCriteria.SenderChecks, "sender")
+		if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+			return checker.Name(), msg, checkErr
+		}
+	}
+
+	if approvalCriteria.RecipientChecks != nil {
+		if addrSvc == nil {
+			addrSvc = &addressCheckServiceAdapter{keeper: k}
+		}
+		checker := approvalcriteria.NewAddressChecksChecker(addrSvc, approvalCriteria.RecipientChecks, "recipient")
+		if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+			return checker.Name(), msg, checkErr
+		}
+	}
+
+	if approvalCriteria.InitiatorChecks != nil {
+		if addrSvc == nil {
+			addrSvc = &addressCheckServiceAdapter{keeper: k}
+		}
+		checker := approvalcriteria.NewAddressChecksChecker(addrSvc, approvalCriteria.InitiatorChecks, "initiator")
+		if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+			return checker.Name(), msg, checkErr
+		}
+	}
+
+	if approvalCriteria.AltTimeChecks != nil {
+		checker := approvalcriteria.NewAltTimeChecksChecker(approvalCriteria.AltTimeChecks)
+		if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+			return checker.Name(), msg, checkErr
+		}
+	}
+
+	if approvalCriteria.RequireFromDoesNotEqualInitiatedBy && from == initiator {
+		const msg = "from address equals initiated by"
+		return "RequireFromDoesNotEqualInitiatedBy", msg, sdkerrors.Wrap(types.ErrInvalidRequest, msg)
+	}
+
+	if approvalCriteria.RequireFromEqualsInitiatedBy && from != initiator {
+		const msg = "from address does not equal initiated by"
+		return "RequireFromEqualsInitiatedBy", msg, sdkerrors.Wrap(types.ErrInvalidRequest, msg)
+	}
+
+	if approvalCriteria.RequireToDoesNotEqualInitiatedBy && to == initiator {
+		const msg = "to address equals initiated by"
+		return "RequireToDoesNotEqualInitiatedBy", msg, sdkerrors.Wrap(types.ErrInvalidRequest, msg)
+	}
+
+	if approvalCriteria.RequireToEqualsInitiatedBy && to != initiator {
+		const msg = "to address does not equal initiated by"
+		return "RequireToEqualsInitiatedBy", msg, sdkerrors.Wrap(types.ErrInvalidRequest, msg)
+	}
+
+	if len(approvalCriteria.DynamicStoreChallenges) > 0 {
+		checker := approvalcriteria.NewDynamicStoreChallengesChecker(&dynamicStoreServiceAdapter{keeper: k})
+		if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+			return checker.Name(), msg, checkErr
+		}
+	}
+
+	if len(approvalCriteria.EvmQueryChallenges) > 0 {
+		checker := approvalcriteria.NewEVMQueryChallengesChecker(&evmQueryServiceAdapter{keeper: k})
+		if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+			return checker.Name(), msg, checkErr
+		}
+	}
+
+	// NoForcefulPostMintTransfers checker (inline, zero allocations)
+	if collection != nil && collection.Invariants != nil && collection.Invariants.NoForcefulPostMintTransfers && from != types.MintAddress {
+		if approvalCriteria.OverridesFromOutgoingApprovals {
+			const msg = "forceful transfers that bypass user outgoing approvals are disallowed when noForcefulPostMintTransfers invariant is enabled (unless from address is Mint)"
+			return "NoForcefulPostMintTransfers", msg, sdkerrors.Wrap(types.ErrInvalidRequest, msg)
+		}
+		if approvalCriteria.OverridesToIncomingApprovals {
+			const msg = "forceful transfers that bypass user incoming approvals are disallowed when noForcefulPostMintTransfers invariant is enabled (unless from address is Mint)"
+			return "NoForcefulPostMintTransfers", msg, sdkerrors.Wrap(types.ErrInvalidRequest, msg)
+		}
+	}
+
+	// ReservedProtocolAddress checker (inline, zero allocations, exact KVStore read semantics)
+	if approvalCriteria.OverridesFromOutgoingApprovals && from != initiator {
+		if k.IsAddressReservedProtocolInStore(ctx, from) {
+			msg := fmt.Sprintf("forceful transfers that bypass user approvals from reserved protocol addresses are globally disallowed (please use an approval that checks user-level approvals): %s", from)
+			return "ReservedProtocolAddress", msg, sdkerrors.Wrap(types.ErrInvalidRequest, msg)
+		}
+	}
+
+	for _, provider := range k.customCheckerProviders {
+		customCheckers := provider(approval)
+		for _, checker := range customCheckers {
+			if msg, checkErr := checker.Check(ctx, approval, collection, to, from, initiator, approvalLevel, approverAddress, merkleProofs, ethSignatureProofs, memo, isPrioritized); checkErr != nil {
+				return checker.Name(), msg, checkErr
+			}
+		}
+	}
+
+	return "", "", nil
 }

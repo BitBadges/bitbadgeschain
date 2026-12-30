@@ -4,10 +4,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -37,26 +39,54 @@ var (
 )
 
 func duplicateInStringArray(arr []string) bool {
-	visited := make(map[string]bool, len(arr))
-	for i := 0; i < len(arr); i++ {
-		if visited[arr[i]] {
-			return true
-		} else {
-			visited[arr[i]] = true
+	n := len(arr)
+	if n <= 1 {
+		return false
+	}
+	if n <= 8 {
+		for i := 1; i < n; i++ {
+			v := arr[i]
+			for j := 0; j < i; j++ {
+				if arr[j] == v {
+					return true
+				}
+			}
 		}
+		return false
+	}
+	visited := make(map[string]struct{}, n)
+	for i := 0; i < n; i++ {
+		if _, exists := visited[arr[i]]; exists {
+			return true
+		}
+		visited[arr[i]] = struct{}{}
 	}
 	return false
 }
 
 // findDuplicateInStringArray returns the first duplicate value found and its indices
 func findDuplicateInStringArray(arr []string) (string, int, int) {
-	visited := make(map[string]int, len(arr))
-	for i := 0; i < len(arr); i++ {
+	n := len(arr)
+	if n <= 1 {
+		return "", -1, -1
+	}
+	if n <= 8 {
+		for i := 1; i < n; i++ {
+			v := arr[i]
+			for j := 0; j < i; j++ {
+				if arr[j] == v {
+					return v, j, i
+				}
+			}
+		}
+		return "", -1, -1
+	}
+	visited := make(map[string]int, n)
+	for i := 0; i < n; i++ {
 		if prevIndex, exists := visited[arr[i]]; exists {
 			return arr[i], prevIndex, i
-		} else {
-			visited[arr[i]] = i
 		}
+		visited[arr[i]] = i
 	}
 	return "", -1, -1
 }
@@ -171,8 +201,125 @@ func ValidateApprovalId(approvalId string) error {
 	return nil
 }
 
+var bech32LowerCharset = func() [256]uint8 {
+	var t [256]uint8
+	for i := range t {
+		t[i] = 0xFF
+	}
+	const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+	for i := 0; i < len(charset); i++ {
+		t[charset[i]] = uint8(i)
+	}
+	return t
+}()
+
+func bech32PolymodStep(chk uint32) uint32 {
+	b := chk >> 25
+	chk = (chk & 0x1ffffff) << 5
+	if b&1 != 0 {
+		chk ^= 0x3b6a57b2
+	}
+	if b&2 != 0 {
+		chk ^= 0x26508e6d
+	}
+	if b&4 != 0 {
+		chk ^= 0x1ea119fa
+	}
+	if b&8 != 0 {
+		chk ^= 0x3d4233dd
+	}
+	if b&16 != 0 {
+		chk ^= 0x2a1462b3
+	}
+	return chk
+}
+
+var defaultSDKConfig atomic.Pointer[sdk.Config]
+
+// getSDKConfigFast returns the process-scoped *sdk.Config without invoking
+// os.Executable/os.Hostname syscalls or locking the global registry mutex when
+// COSMOS_SDK_CONFIG_SCOPE is unset (the default for all nodes and standard tests).
+// Because Cosmos SDK never replaces or deletes configRegistry entries for a process,
+// returning the cached pointer preserves live visibility of any unsealed mutations.
+func getSDKConfigFast() *sdk.Config {
+	if os.Getenv(sdk.EnvConfigScope) != "" {
+		return sdk.GetConfig()
+	}
+	if cfg := defaultSDKConfig.Load(); cfg != nil {
+		return cfg
+	}
+	cfg := sdk.GetConfig()
+	defaultSDKConfig.Store(cfg)
+	return cfg
+}
+
+// isValidCanonicalLowerBech32AccAddr performs a zero-allocation stack verification
+// of a canonical lowercase Bech32 account address matching sdk.AccAddressFromBech32
+// + accAddr.String() == address when no custom AddressVerifier is configured.
+// Any failure or edge case falls back to the standard SDK path for exact error parity.
+func isValidCanonicalLowerBech32AccAddr(address string) bool {
+	cfg := getSDKConfigFast()
+	if cfg.GetAddressVerifier() != nil {
+		return false
+	}
+	prefix := cfg.GetBech32AccountAddrPrefix()
+	pLen := len(prefix)
+	// Max length 1023 matches cosmos-sdk/types/bech32.DecodeAndConvert.
+	// Minimum: prefix + '1' + at least 2 data chars (1 byte) + 6 checksum chars.
+	if pLen == 0 || len(address) > 1023 || len(address) < pLen+9 {
+		return false
+	}
+	if address[pLen] != '1' || !strings.HasPrefix(address, prefix) {
+		return false
+	}
+
+	chk := uint32(1)
+	for i := 0; i < pLen; i++ {
+		c := prefix[i]
+		if c < 33 || c > 126 || (c >= 'A' && c <= 'Z') {
+			return false
+		}
+		chk = bech32PolymodStep(chk) ^ uint32(c>>5)
+	}
+	chk = bech32PolymodStep(chk)
+	for i := 0; i < pLen; i++ {
+		chk = bech32PolymodStep(chk) ^ uint32(prefix[i]&31)
+	}
+
+	dataStart := pLen + 1
+	dataLen := len(address) - dataStart - 6
+	for i := dataStart; i < len(address); i++ {
+		v := bech32LowerCharset[address[i]]
+		if v == 0xFF {
+			return false
+		}
+		chk = bech32PolymodStep(chk) ^ uint32(v)
+	}
+	if chk != 1 {
+		return false
+	}
+
+	totalBits := dataLen * 5
+	remBits := totalBits % 8
+	if remBits >= 5 {
+		return false
+	}
+	if remBits > 0 {
+		lastVal := bech32LowerCharset[address[dataStart+dataLen-1]]
+		if lastVal&((uint8(1)<<remBits)-1) != 0 {
+			return false
+		}
+	}
+	byteLen := totalBits / 8
+	return byteLen >= 1 && byteLen <= 255
+}
+
 func ValidateAddress(address string, alowMint bool) error {
 	if alowMint && (address == "Mint") {
+		return nil
+	}
+
+	if isValidCanonicalLowerBech32AccAddr(address) {
 		return nil
 	}
 
@@ -946,21 +1093,25 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 					return sdkerrors.Wrapf(err, "invalid owned times")
 				}
 
-				if err := ValidateRangesAreValid([]*UintRange{mustOwnTokenBalance.AmountRange}, true, true); err != nil {
+				amountRangeArr := [1]*UintRange{mustOwnTokenBalance.AmountRange}
+				if err := ValidateRangesAreValid(amountRangeArr[:], true, true); err != nil {
 					return sdkerrors.Wrapf(err, "invalid transfer times")
 				}
 
 				if mustOwnTokenBalance.CollectionId.IsNil() {
 					return sdkerrors.Wrapf(ErrUintUnititialized, "collection id is uninitialized (nil)")
 				}
-				if !mustOwnTokenBalance.CollectionId.BigInt().IsUint64() {
+				if !mustOwnTokenBalance.CollectionId.BigIntMut().IsUint64() {
 					return sdkerrors.Wrapf(ErrInvalidCollectionID, "mustOwnTokens collectionId exceeds uint64 range")
 				}
 				// CollectionId 0 is allowed — means "this collection" (self-reference, resolved at runtime)
 			}
 
 			// Validate dynamic store challenges and check for duplicate store IDs
-			storeIds := make(map[string]bool)
+			var storeIds map[uint64]struct{}
+			if len(approvalCriteria.DynamicStoreChallenges) > 1 {
+				storeIds = make(map[uint64]struct{}, len(approvalCriteria.DynamicStoreChallenges))
+			}
 			for _, challenge := range approvalCriteria.DynamicStoreChallenges {
 				if challenge == nil {
 					return sdkerrors.Wrapf(ErrInvalidRequest, "dynamic store challenge is nil")
@@ -974,19 +1125,25 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 					return sdkerrors.Wrapf(ErrUintUnititialized, "dynamic store challenge storeId is zero")
 				}
 
-				if !challenge.StoreId.BigInt().IsUint64() {
+				storeIdBI := challenge.StoreId.BigIntMut()
+				if !storeIdBI.IsUint64() {
 					return sdkerrors.Wrapf(ErrInvalidDynamicStoreID, "dynamic store challenge storeId exceeds uint64 range")
 				}
 
-				storeIdStr := challenge.StoreId.String()
-				if storeIds[storeIdStr] {
-					return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate dynamic store challenge storeId: %s", storeIdStr)
+				if storeIds != nil {
+					storeIdU64 := storeIdBI.Uint64()
+					if _, dup := storeIds[storeIdU64]; dup {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate dynamic store challenge storeId: %s", challenge.StoreId.String())
+					}
+					storeIds[storeIdU64] = struct{}{}
 				}
-				storeIds[storeIdStr] = true
 			}
 
 			// Validate voting challenges and check for duplicate proposal IDs
-			proposalIds := make(map[string]bool)
+			var proposalIds map[string]struct{}
+			if len(approvalCriteria.VotingChallenges) > 1 {
+				proposalIds = make(map[string]struct{}, len(approvalCriteria.VotingChallenges))
+			}
 			for _, challenge := range approvalCriteria.VotingChallenges {
 				if challenge == nil {
 					return sdkerrors.Wrapf(ErrInvalidRequest, "voting challenge is nil")
@@ -996,10 +1153,12 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 					return sdkerrors.Wrapf(err, "invalid voting challenge")
 				}
 
-				if proposalIds[challenge.ProposalId] {
-					return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate voting challenge proposalId: %s", challenge.ProposalId)
+				if proposalIds != nil {
+					if _, dup := proposalIds[challenge.ProposalId]; dup {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate voting challenge proposalId: %s", challenge.ProposalId)
+					}
+					proposalIds[challenge.ProposalId] = struct{}{}
 				}
-				proposalIds[challenge.ProposalId] = true
 			}
 
 			if canChangeValues {
@@ -1009,19 +1168,19 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				}
 
 				if approvalCriteria.ApprovalAmounts.OverallApprovalAmount.IsNil() {
-					approvalCriteria.ApprovalAmounts.OverallApprovalAmount = sdkmath.NewUint(0)
+					approvalCriteria.ApprovalAmounts.OverallApprovalAmount = zeroBalanceUint
 				}
 
 				if approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount.IsNil() {
-					approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount = sdkmath.NewUint(0)
+					approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount = zeroBalanceUint
 				}
 
 				if approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount.IsNil() {
-					approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount = sdkmath.NewUint(0)
+					approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount = zeroBalanceUint
 				}
 
 				if approvalCriteria.ApprovalAmounts.PerInitiatedByAddressApprovalAmount.IsNil() {
-					approvalCriteria.ApprovalAmounts.PerInitiatedByAddressApprovalAmount = sdkmath.NewUint(0)
+					approvalCriteria.ApprovalAmounts.PerInitiatedByAddressApprovalAmount = zeroBalanceUint
 				}
 
 				if approvalCriteria.ApprovalAmounts.ResetTimeIntervals == nil {
@@ -1029,11 +1188,11 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				}
 
 				if approvalCriteria.ApprovalAmounts.ResetTimeIntervals.StartTime.IsNil() {
-					approvalCriteria.ApprovalAmounts.ResetTimeIntervals.StartTime = sdkmath.NewUint(0)
+					approvalCriteria.ApprovalAmounts.ResetTimeIntervals.StartTime = zeroBalanceUint
 				}
 
 				if approvalCriteria.ApprovalAmounts.ResetTimeIntervals.IntervalLength.IsNil() {
-					approvalCriteria.ApprovalAmounts.ResetTimeIntervals.IntervalLength = sdkmath.NewUint(0)
+					approvalCriteria.ApprovalAmounts.ResetTimeIntervals.IntervalLength = zeroBalanceUint
 				}
 			}
 
@@ -1062,7 +1221,7 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 
 				if approvalCriteria.UserApprovalSettings != nil && approvalCriteria.UserApprovalSettings.UserRoyalties != nil {
 					if approvalCriteria.UserApprovalSettings.UserRoyalties.Percentage.IsNil() {
-						approvalCriteria.UserApprovalSettings.UserRoyalties.Percentage = sdkmath.NewUint(0)
+						approvalCriteria.UserApprovalSettings.UserRoyalties.Percentage = zeroBalanceUint
 					}
 				}
 
@@ -1071,19 +1230,19 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				}
 
 				if approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() {
-					approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers = sdkmath.NewUint(0)
+					approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers = zeroBalanceUint
 				}
 
 				if approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers.IsNil() {
-					approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers = sdkmath.NewUint(0)
+					approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers = zeroBalanceUint
 				}
 
 				if approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers.IsNil() {
-					approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers = sdkmath.NewUint(0)
+					approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers = zeroBalanceUint
 				}
 
 				if approvalCriteria.MaxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsNil() {
-					approvalCriteria.MaxNumTransfers.PerInitiatedByAddressMaxNumTransfers = sdkmath.NewUint(0)
+					approvalCriteria.MaxNumTransfers.PerInitiatedByAddressMaxNumTransfers = zeroBalanceUint
 				}
 
 				if approvalCriteria.MaxNumTransfers.ResetTimeIntervals == nil {
@@ -1091,11 +1250,11 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				}
 
 				if approvalCriteria.MaxNumTransfers.ResetTimeIntervals.StartTime.IsNil() {
-					approvalCriteria.MaxNumTransfers.ResetTimeIntervals.StartTime = sdkmath.NewUint(0)
+					approvalCriteria.MaxNumTransfers.ResetTimeIntervals.StartTime = zeroBalanceUint
 				}
 
 				if approvalCriteria.MaxNumTransfers.ResetTimeIntervals.IntervalLength.IsNil() {
-					approvalCriteria.MaxNumTransfers.ResetTimeIntervals.IntervalLength = sdkmath.NewUint(0)
+					approvalCriteria.MaxNumTransfers.ResetTimeIntervals.IntervalLength = zeroBalanceUint
 				}
 			}
 
@@ -1377,9 +1536,27 @@ func PredeterminedBalancesIsBasicallyNil(predeterminedBalances *PredeterminedBal
 }
 
 func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTransferOrder bool, challengeTrackerIdForTransferOrder string) error {
-	if len(challenges) > MaxMerkleChallenges {
-		return sdkerrors.Wrapf(ErrInvalidRequest, "too many merkle challenges (max %d, got %d)", MaxMerkleChallenges, len(challenges))
+	n := len(challenges)
+	if n > MaxMerkleChallenges {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "too many merkle challenges (max %d, got %d)", MaxMerkleChallenges, n)
 	}
+
+	var hasDupAfter []bool
+	if n > 8 {
+		hasDupAfter = make([]bool, n)
+		seen := make(map[string]struct{}, n)
+		for k := n - 1; k >= 0; k-- {
+			if challenges[k] == nil {
+				continue
+			}
+			id := challenges[k].ChallengeTrackerId
+			if _, exists := seen[id]; exists {
+				hasDupAfter[k] = true
+			}
+			seen[id] = struct{}{}
+		}
+	}
+
 	for i, challenge := range challenges {
 		if challenge == nil {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle challenge at index %d is nil", i)
@@ -1427,7 +1604,7 @@ func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTr
 			return sdkerrors.Wrapf(ErrInvalidRequest, "merkle challenge at index %d has unknown leafSignerAlgorithm: %d", i, challenge.LeafSignerAlgorithm)
 		}
 
-		maxOneUsePerLeaf := challenge.MaxUsesPerLeaf.Equal(sdkmath.NewUint(1))
+		maxOneUsePerLeaf := uintEquals(challenge.MaxUsesPerLeaf, 1)
 
 		if !maxOneUsePerLeaf && usingLeafIndexForTransferOrder && challenge.ChallengeTrackerId == challengeTrackerIdForTransferOrder {
 			return ErrPrimaryChallengeMustBeOneUsePerLeaf
@@ -1438,12 +1615,18 @@ func ValidateMerkleChallenges(challenges []*MerkleChallenge, usingLeafIndexForTr
 			return ErrCanOnlyUseMaxOneUsePerLeafWithWhitelistTree
 		}
 
-		for j := i + 1; j < len(challenges); j++ {
-			if challenges[j] == nil {
-				continue
-			}
-			if challenge.ChallengeTrackerId == challenges[j].ChallengeTrackerId {
+		if hasDupAfter != nil {
+			if hasDupAfter[i] {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate challenge ids")
+			}
+		} else {
+			for j := i + 1; j < n; j++ {
+				if challenges[j] == nil {
+					continue
+				}
+				if challenge.ChallengeTrackerId == challenges[j].ChallengeTrackerId {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate challenge ids")
+				}
 			}
 		}
 	}
@@ -1855,7 +2038,7 @@ func IsFullOwnershipTimesRange(ownershipTimes []*UintRange) bool {
 	}
 
 	range_ := ownershipTimes[0]
-	return range_.Start.Equal(sdkmath.NewUint(1)) && range_.End.Equal(sdkmath.NewUint(MaxUint64Value))
+	return range_.Start.Equal(uintOne) && range_.End.Equal(uintMaxUint64)
 }
 
 // ValidateNoCustomOwnershipTimesInvariant validates that all ownership times are full ranges when the invariant is enabled
@@ -1934,18 +2117,29 @@ func (vc *VotingChallenge) ValidateBasic() error {
 	}
 
 	// Check for duplicate voters
-	voterAddresses := make(map[string]bool)
-	for _, voter := range vc.Voters {
+	var voterAddresses map[string]struct{}
+	if len(vc.Voters) > 8 {
+		voterAddresses = make(map[string]struct{}, len(vc.Voters))
+	}
+	for i, voter := range vc.Voters {
 		if voter == nil {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "voter cannot be nil")
 		}
 		if err := voter.ValidateBasic(); err != nil {
 			return err
 		}
-		if voterAddresses[voter.Address] {
-			return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate voter address: %s", voter.Address)
+		if voterAddresses != nil {
+			if _, dup := voterAddresses[voter.Address]; dup {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate voter address: %s", voter.Address)
+			}
+			voterAddresses[voter.Address] = struct{}{}
+		} else {
+			for j := 0; j < i; j++ {
+				if vc.Voters[j].Address == voter.Address {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "duplicate voter address: %s", voter.Address)
+				}
+			}
 		}
-		voterAddresses[voter.Address] = true
 	}
 
 	if vc.Uri != "" {
@@ -2091,12 +2285,13 @@ func ValidateETHSignatureChallenges(challenges []*ETHSignatureChallenge) error {
 // ValidateStrictETHAddress validates that address is strictly "0x" followed by 40 hex characters
 // and is not the zero address (0x0000...0000).
 func ValidateStrictETHAddress(address string) error {
-	if len(address) != 42 || address[:2] != "0x" {
+	if len(address) != 42 || address[0] != '0' || address[1] != 'x' {
 		return sdkerrors.Wrapf(ErrInvalidAddress, "ETH address must be 0x followed by 40 hex characters, got %q", address)
 	}
 	allZero := true
-	for _, c := range address[2:] {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+	for i := 2; i < 42; i++ {
+		c := address[i]
+		if !hexByteTable[c] {
 			return sdkerrors.Wrapf(ErrInvalidAddress, "ETH address contains non-hex character: %q", address)
 		}
 		if c != '0' {
@@ -2212,17 +2407,17 @@ func ValidateEVMContractAddressFormat(address string) error {
 		return sdkerrors.Wrap(ErrInvalidRequest, "contract address cannot be empty")
 	}
 	addr := strings.TrimSpace(address)
-	if len(addr) >= 2 && strings.ToLower(addr[:2]) == "0x" {
+	if len(addr) >= 2 && addr[0] == '0' && (addr[1] == 'x' || addr[1] == 'X') {
 		hexPart := addr[2:]
 		if len(hexPart) != 40 {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "EVM contract address must be 0x followed by 40 hex characters, got %d", len(hexPart))
 		}
-		for _, c := range hexPart {
-			if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
-				continue
-			}
+		if !isValidHexString(hexPart) {
 			return sdkerrors.Wrapf(ErrInvalidRequest, "EVM contract address contains non-hex character")
 		}
+		return nil
+	}
+	if isValidCanonicalLowerBech32AccAddr(addr) {
 		return nil
 	}
 	_, err := sdk.AccAddressFromBech32(addr)
@@ -2251,9 +2446,11 @@ var (
 // has at least 4 bytes (function selector). Placeholders $initiator, $sender, $recipient, $collectionId, $recipients are allowed.
 func ValidateEVMQueryCalldata(calldata string) error {
 	replaced := calldata
-	for _, p := range evmQueryPlaceholdersOrder {
-		if sub, ok := evmQueryPlaceholderReplacements[p]; ok {
-			replaced = strings.ReplaceAll(replaced, p, sub)
+	if strings.IndexByte(replaced, '$') >= 0 {
+		for _, p := range evmQueryPlaceholdersOrder {
+			if sub, ok := evmQueryPlaceholderReplacements[p]; ok {
+				replaced = strings.ReplaceAll(replaced, p, sub)
+			}
 		}
 	}
 	hexStr := strings.TrimPrefix(strings.TrimSpace(replaced), "0x")
@@ -2263,10 +2460,7 @@ func ValidateEVMQueryCalldata(calldata string) error {
 	if len(hexStr)%2 != 0 {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "calldata must have even hex length (got %d)", len(hexStr))
 	}
-	for _, c := range hexStr {
-		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
-			continue
-		}
+	if !isValidHexString(hexStr) {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "calldata contains non-hex character (only 0-9, a-f, A-F and placeholders $initiator, $sender, $recipient, $collectionId, $recipients are allowed)")
 	}
 	if len(hexStr) < 8 {
@@ -2285,10 +2479,7 @@ func ValidateEVMQueryExpectedResult(expectedResult string) error {
 	if len(hexStr)%2 != 0 {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "expected result must have even hex length (got %d)", len(hexStr))
 	}
-	for _, c := range hexStr {
-		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') {
-			continue
-		}
+	if !isValidHexString(hexStr) {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "expected result contains non-hex character")
 	}
 	return nil

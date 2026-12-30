@@ -473,14 +473,14 @@ func cmpIntervalKey(startA sdkmath.Uint, origA int, startB sdkmath.Uint, origB i
 	return 0
 }
 
-func intervalAVLInsert(n *intervalAVLNode, origIdx int, r *UintRange) *intervalAVLNode {
+func intervalAVLInsertNode(n *intervalAVLNode, node *intervalAVLNode) *intervalAVLNode {
 	if n == nil {
-		return &intervalAVLNode{origIdx: origIdx, r: r, maxEnd: r.End, height: 1}
+		return node
 	}
-	if cmpIntervalKey(r.Start, origIdx, n.r.Start, n.origIdx) < 0 {
-		n.left = intervalAVLInsert(n.left, origIdx, r)
+	if cmpIntervalKey(node.r.Start, node.origIdx, n.r.Start, n.origIdx) < 0 {
+		n.left = intervalAVLInsertNode(n.left, node)
 	} else {
-		n.right = intervalAVLInsert(n.right, origIdx, r)
+		n.right = intervalAVLInsertNode(n.right, node)
 	}
 	return intervalAVLRebalance(n)
 }
@@ -579,17 +579,36 @@ func removeUintRangesIntervalTree(idsToRemove []*UintRange, rangeToRemoveFrom []
 	m := len(rangeToRemoveFrom)
 	initNodes := make([]*intervalAVLNode, m)
 	nodePool := make([]intervalAVLNode, m)
+	sortedByStart := true
 	for j, r := range rangeToRemoveFrom {
 		nodePool[j] = intervalAVLNode{origIdx: j, r: r, maxEnd: r.End, height: 1}
 		initNodes[j] = &nodePool[j]
+		if j > 0 && sortedByStart && r.Start.LT(rangeToRemoveFrom[j-1].Start) {
+			sortedByStart = false
+		}
 	}
-	slices.SortFunc(initNodes, func(a, b *intervalAVLNode) int {
-		return cmpIntervalKey(a.r.Start, a.origIdx, b.r.Start, b.origIdx)
-	})
+	if !sortedByStart {
+		slices.SortFunc(initNodes, func(a, b *intervalAVLNode) int {
+			return cmpIntervalKey(a.r.Start, a.origIdx, b.r.Start, b.origIdx)
+		})
+	}
 	root := intervalAVLBuildSorted(initNodes)
 
 	removedRanges := []*UintRange{}
 	hits := make([]*intervalAVLNode, 0, 8)
+	var freeNodes []*intervalAVLNode
+	allocNode := func(origIdx int, r *UintRange) *intervalAVLNode {
+		var node *intervalAVLNode
+		if n := len(freeNodes); n > 0 {
+			node = freeNodes[n-1]
+			freeNodes = freeNodes[:n-1]
+			*node = intervalAVLNode{origIdx: origIdx, r: r, maxEnd: r.End, height: 1}
+		} else {
+			node = &intervalAVLNode{origIdx: origIdx, r: r, maxEnd: r.End, height: 1}
+		}
+		return node
+	}
+
 	for _, handledValue := range idsToRemove {
 		if root == nil {
 			break
@@ -600,7 +619,16 @@ func removeUintRangesIntervalTree(idsToRemove []*UintRange, rangeToRemoveFrom []
 			continue
 		}
 		if len(hits) > 1 {
-			slices.SortFunc(hits, cmpIntervalOrigOrder)
+			hitsOrdered := true
+			for k := 1; k < len(hits); k++ {
+				if cmpIntervalOrigOrder(hits[k-1], hits[k]) > 0 {
+					hitsOrdered = false
+					break
+				}
+			}
+			if !hitsOrdered {
+				slices.SortFunc(hits, cmpIntervalOrigOrder)
+			}
 		}
 		for _, h := range hits {
 			origIdx := h.origIdx
@@ -608,8 +636,11 @@ func removeUintRangesIntervalTree(idsToRemove []*UintRange, rangeToRemoveFrom []
 			after, removed := RemoveUintRangeFromUintRange(handledValue, oldRange)
 			removedRanges = append(removedRanges, removed...)
 			root = intervalAVLDelete(root, oldRange.Start, origIdx)
+			h.left = nil
+			h.right = nil
+			freeNodes = append(freeNodes, h)
 			for _, piece := range after {
-				root = intervalAVLInsert(root, origIdx, piece)
+				root = intervalAVLInsertNode(root, allocNode(origIdx, piece))
 			}
 		}
 	}
@@ -620,7 +651,16 @@ func removeUintRangesIntervalTree(idsToRemove []*UintRange, rangeToRemoveFrom []
 
 	remainingNodes := make([]*intervalAVLNode, 0, m)
 	intervalAVLCollect(root, &remainingNodes)
-	slices.SortFunc(remainingNodes, cmpIntervalOrigOrder)
+	remOrdered := true
+	for k := 1; k < len(remainingNodes); k++ {
+		if cmpIntervalOrigOrder(remainingNodes[k-1], remainingNodes[k]) > 0 {
+			remOrdered = false
+			break
+		}
+	}
+	if !remOrdered {
+		slices.SortFunc(remainingNodes, cmpIntervalOrigOrder)
+	}
 
 	remaining := make([]*UintRange, len(remainingNodes))
 	for i, n := range remainingNodes {
@@ -726,11 +766,28 @@ func SortUintRangesAndMergeAdjacentAndIntersecting(ids []*UintRange) []*UintRang
 // Will sort the ID ranges in order and merge overlapping IDs if we can
 // If mergeIntersecting is true, we will merge intersecting ranges. If false, we will panic if any intersect and only sort and merge adjacent ranges (i.e. [1-5], [6-10])
 func SortUintRangesAndMerge(ids []*UintRange, mergeIntersecting bool) ([]*UintRange, error) {
-	sortUintRanges(ids)
 	n := len(ids)
+	if n == 0 {
+		return ids, nil
+	}
+	if n == 1 {
+		return []*UintRange{CreateUintRange(ids[0].Start, ids[0].End)}, nil
+	}
+
+	sorted := true
+	for i := 1; i < n; i++ {
+		prev, curr := ids[i-1], ids[i]
+		if curr.Start.LT(prev.Start) || (curr.Start.Equal(prev.Start) && curr.End.LT(prev.End)) {
+			sorted = false
+			break
+		}
+	}
+	if !sorted {
+		sortUintRanges(ids)
+	}
 
 	if !mergeIntersecting {
-		// We don't want to merge intersecting ranges, so we panic if any interesect
+		// We don't want to merge intersecting ranges, so we error if any intersect
 		for i := 1; i < n; i++ {
 			if ids[i-1].End.GTE(ids[i].Start) {
 				return nil, sdkerrors.Wrap(ErrRangesOverlap, "ranges overlap but mergeIntersecting is not allowed")
@@ -738,37 +795,39 @@ func SortUintRangesAndMerge(ids []*UintRange, mergeIntersecting bool) ([]*UintRa
 		}
 	}
 
-	// Merge overlapping ranges
-	if n > 0 {
-		newUintRanges := []*UintRange{CreateUintRange(ids[0].Start, ids[0].End)}
-		// Iterate through and compare with previously inserted range
-		for i := 1; i < n; i++ {
-			prevInsertedRange := newUintRanges[len(newUintRanges)-1]
-			currRange := ids[i]
+	// Merge overlapping/adjacent ranges into a contiguous slab.
+	slab := make([]UintRange, n)
+	slab[0] = UintRange{Start: ids[0].Start, End: ids[0].End}
+	newUintRanges := make([]*UintRange, 1, n)
+	newUintRanges[0] = &slab[0]
+	slabUsed := 1
 
-			if currRange.Start.Equal(prevInsertedRange.Start) {
-				// Both have same start, so we set to currRange.End because currRange.End is greater due to our sorting
-				// Example: prevRange = [1, 5], currRange = [1, 10] -> newRange = [1, 10]
-				newUintRanges[len(newUintRanges)-1].End = currRange.End
-			} else if currRange.End.GT(prevInsertedRange.End) {
-				// We have different starts and curr end is greater than prev end
+	// Iterate through and compare with previously inserted range
+	for i := 1; i < n; i++ {
+		prevInsertedRange := newUintRanges[len(newUintRanges)-1]
+		currRange := ids[i]
 
-				if currRange.Start.GT(prevInsertedRange.End.AddUint64(1)) {
-					// We have a gap between the prev range end and curr range start, so we just append currRange
-					// Example: prevRange = [1, 5], currRange = [7, 10] -> newRange = [1, 5], [7, 10]
-					newUintRanges = append(newUintRanges, CreateUintRange(currRange.Start, currRange.End))
-				} else {
-					// They overlap and we can merge them
-					// Example: prevRange = [1, 5], currRange = [2, 10] -> newRange = [1, 10]
-					newUintRanges[len(newUintRanges)-1].End = currRange.End
-				}
-			} // else: If currRange.End <= prevInsertedRange.End, it is already fully contained within the previous. We can just continue.
-		}
-
-		return newUintRanges, nil
-	} else {
-		return ids, nil
+		if currRange.Start.Equal(prevInsertedRange.Start) {
+			// Both have same start, so we set to currRange.End because currRange.End is greater due to our sorting
+			// Example: prevRange = [1, 5], currRange = [1, 10] -> newRange = [1, 10]
+			prevInsertedRange.End = currRange.End
+		} else if currRange.End.GT(prevInsertedRange.End) {
+			// We have different starts and curr end is greater than prev end
+			if hasGapBetweenRanges(prevInsertedRange.End, currRange.Start) {
+				// We have a gap between the prev range end and curr range start, so we just append currRange
+				// Example: prevRange = [1, 5], currRange = [7, 10] -> newRange = [1, 5], [7, 10]
+				slab[slabUsed] = UintRange{Start: currRange.Start, End: currRange.End}
+				newUintRanges = append(newUintRanges, &slab[slabUsed])
+				slabUsed++
+			} else {
+				// They overlap and we can merge them
+				// Example: prevRange = [1, 5], currRange = [2, 10] -> newRange = [1, 10]
+				prevInsertedRange.End = currRange.End
+			}
+		} // else: If currRange.End <= prevInsertedRange.End, it is already fully contained within the previous. We can just continue.
 	}
+
+	return newUintRanges, nil
 }
 
 func sortUintRanges(ids []*UintRange) {
