@@ -26,6 +26,13 @@ func (k msgServer) TransferTokens(goCtx context.Context, msg *types.MsgTransferT
 	return k.executeCleanedTransferTokensWithCollection(ctx, collection, collectionId, msg, nil)
 }
 
+// TransferTokensWithCollection executes a MsgTransferTokens using a collection
+// already loaded by the caller (e.g. custom-hooks ExecuteTransferTokens), avoiding
+// a redundant Collection KVStore read + protobuf unmarshal.
+func (k msgServer) TransferTokensWithCollection(ctx sdk.Context, collection *types.TokenCollection, msg *types.MsgTransferTokens) (*types.MsgTransferTokensResponse, error) {
+	return k.executeTransferTokensForCollection(ctx, collection, msg, nil)
+}
+
 // executeTransferTokensForCollection validates/cleans msg and executes a token transfer
 // using an already-loaded collection, avoiding redundant Collection Has/Get KVStore ops.
 func (k Keeper) executeTransferTokensForCollection(

@@ -158,6 +158,15 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(ctx sdk.Context, from sdk.AccA
 // CheckPoolLiquidityInvariant checks that the pool address has enough underlying assets for all recorded pool liquidity.
 // This is a global invariant check that compares recorded liquidity with actual balances behind the scenes.
 func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertypes.PoolI) error {
+	return k.checkPoolLiquidityInvariantWithHints(ctx, pool, nil, nil)
+}
+
+func (k Keeper) checkPoolLiquidityInvariantWithHints(
+	ctx sdk.Context,
+	pool poolmanagertypes.PoolI,
+	colByDenom map[string]*tokenizationtypes.TokenCollection,
+	poolBalByColID map[string]*tokenizationtypes.UserBalanceStore,
+) error {
 	poolAddress := pool.GetAddress()
 
 	// Convert to CFMMPoolI to access GetTotalPoolLiquidity
@@ -184,7 +193,10 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 			isAlias    bool
 		)
 		if tokenizationkeeper.CheckStartsWithAliasDenom(coin.Denom) {
-			if col, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, coin.Denom); err == nil {
+			if hintedCol, ok := colByDenom[coin.Denom]; ok && hintedCol != nil {
+				collection = hintedCol
+				isAlias = true
+			} else if col, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, coin.Denom); err == nil {
 				if _, pathErr := tokenizationkeeper.GetCorrespondingAliasPath(col, coin.Denom); pathErr == nil {
 					collection = col
 					isAlias = true
@@ -232,18 +244,28 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 		return nil
 	}
 
-	poolAddressStr := poolAddress.String()
+	var poolAddressStr string
 	// Verify accumulated native token requirements per collection once against the pool's actual balance.
 	for _, colKey := range aliasCollectionOrder {
 		req := aliasRequirements[colKey]
-		poolBalances, _, err := k.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, req.collection, poolAddressStr)
-		if err != nil {
-			return err
+		poolBalances := poolBalByColID[colKey]
+		if poolBalances == nil {
+			if poolAddressStr == "" {
+				poolAddressStr = poolAddress.String()
+			}
+			var err error
+			poolBalances, _, err = k.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, req.collection, poolAddressStr)
+			if err != nil {
+				return err
+			}
 		}
 
 		poolBalancesCopy := tokenizationtypes.DeepCopyBalances(poolBalances.Balances)
-		_, err = tokenizationtypes.SubtractBalances(ctx, req.balances, poolBalancesCopy)
+		_, err := tokenizationtypes.SubtractBalances(ctx, req.balances, poolBalancesCopy)
 		if err != nil {
+			if poolAddressStr == "" {
+				poolAddressStr = poolAddress.String()
+			}
 			return fmt.Errorf("pool address %s has insufficient badges liquidity for collection %s (denoms: %v)",
 				poolAddressStr, colKey, req.denoms)
 		}

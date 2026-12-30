@@ -396,6 +396,7 @@ func New(
 	}
 
 	// Wire up keepers for address checks
+	app.TokenizationKeeper.SetStoreKey(app.GetKey(types.StoreKey))
 	app.TokenizationKeeper.SetGammKeeper(&app.GammKeeper)
 	app.BankKeeper.AppendSendRestriction(app.GammKeeper.SendRestrictionFn)
 	if app.EVMKeeper != nil {

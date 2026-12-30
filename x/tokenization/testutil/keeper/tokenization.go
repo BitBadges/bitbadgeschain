@@ -96,6 +96,7 @@ func initSharedTokenizationKeeper(t testing.TB) {
 			mockSendManagerKeeper, // SendManagerKeeper
 			nil,                   // IBCKeeperFn (IBC v10: capabilities removed)
 		)
+		k.SetStoreKey(storeKey)
 
 		ctx := sdk.NewContext(stateStore, cmtproto.Header{}, false, log.NewNopLogger())
 

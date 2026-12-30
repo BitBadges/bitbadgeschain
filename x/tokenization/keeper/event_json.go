@@ -209,7 +209,7 @@ func marshalApprovalsUsedJSON(aus []ApprovalsUsed) string {
 	if len(aus) == 0 {
 		return "[]"
 	}
-	var stack [256]byte
+	var stack [640]byte
 	var buf []byte
 	if est := len(aus) * 160; est <= len(stack) {
 		buf = stack[:0]

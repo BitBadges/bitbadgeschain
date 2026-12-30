@@ -231,7 +231,8 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 	}
 
 	collection := &types.TokenCollection{}
-	if msg.CollectionId.Equal(sdkmath.NewUint(NewCollectionId)) {
+	isNewCollection := msg.CollectionId.Equal(sdkmath.NewUint(NewCollectionId))
+	if isNewCollection {
 		// Creation case
 		nextCollectionId, err := k.allocateNextCollectionId(ctx)
 		if err != nil {
@@ -317,10 +318,6 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 					return nil, err
 				}
 
-				if !k.IsAddressReservedProtocolInStore(ctx, backedAccountAddr.String()) {
-					return nil, errorsmod.Wrapf(ErrPathAddressNotReserved, "cosmos coin backed path address: %s", backedAccountAddr.String())
-				}
-
 				collection.Invariants.CosmosCoinBackedPath = backedPath
 			}
 		}
@@ -359,7 +356,7 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 	}
 
 	// Invariants are set once at creation and cannot be modified afterward.
-	if !msg.CollectionId.Equal(sdkmath.NewUint(NewCollectionId)) && msg.Invariants != nil {
+	if !isNewCollection && msg.Invariants != nil {
 		return nil, errorsmod.Wrap(ErrInvariantsImmutable, "invariants cannot be modified after collection creation")
 	}
 
@@ -423,16 +420,23 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 		// Only increment versions for approvals that have changed
 		// Use proper field-by-field comparison instead of string comparison to avoid
 		// issues with protobuf serialization differences or semantic equivalence
-		newApprovalsWithVersion := []*types.CollectionApproval{}
+		newApprovalsWithVersion := make([]*types.CollectionApproval, 0, len(msg.CollectionApprovals))
 		for _, newApproval := range msg.CollectionApprovals {
 			existingApproval, exists := existingApprovals[newApproval.ApprovalId]
 			// Only increment version if approval is new or changed (excluding Version field)
 			if !exists || !collectionApprovalEqual(existingApproval, newApproval) {
-				newVersion, err := k.IncrementApprovalVersion(ctx, collection.CollectionId, "collection", "", newApproval.ApprovalId)
-				if err != nil {
-					return nil, err
+				if isNewCollection {
+					// Brand-new monotonically allocated collection ID with validated unique approval IDs
+					// cannot have prior ApprovalVersion keys; write initial version "0" directly without
+					// a guaranteed-miss KVStore Get.
+					newApproval.Version = k.ResetApprovalVersion(ctx, collection.CollectionId, "collection", "", newApproval.ApprovalId)
+				} else {
+					newVersion, err := k.IncrementApprovalVersion(ctx, collection.CollectionId, "collection", "", newApproval.ApprovalId)
+					if err != nil {
+						return nil, err
+					}
+					newApproval.Version = newVersion
 				}
-				newApproval.Version = newVersion
 			} else {
 				// Keep existing version if approval hasn't changed
 				newApproval.Version = existingApproval.Version
@@ -520,11 +524,6 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 			// This prevents conflicts with user addresses and ensures proper access control
 			if err := k.setReservedProtocolAddressForPath(ctx, addrString, "cosmoscoinwrapper"); err != nil {
 				return nil, errorsmod.Wrapf(err, "failed to set reserved protocol address for path: %s", path.Denom)
-			}
-
-			// Verify the address was properly reserved (defense in depth)
-			if !k.IsAddressReservedProtocolInStore(ctx, addrString) {
-				return nil, errorsmod.Wrapf(ErrPathAddressNotReserved, "address: %s", addrString)
 			}
 
 			pathsToAdd[i] = &types.CosmosCoinWrapperPath{

@@ -53,6 +53,11 @@ func (suite *TestSuite) TestDeductAndGetUserApprovals_RollbackOnGetBalancesForId
 		ApprovalCriteria: &types.ApprovalCriteria{
 			OverridesFromOutgoingApprovals: true,
 			OverridesToIncomingApprovals:   true,
+			// Include a stateful criterion so DeductAndGetUserApprovals allocates an AtomicContext
+			// and this test genuinely exercises snapshot rollback on GetBalancesForIds error.
+			MaxNumTransfers: &types.MaxNumTransfers{
+				OverallMaxNumTransfers: sdkmath.NewUint(10),
+			},
 		},
 	}
 	transfer := &types.Transfer{

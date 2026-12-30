@@ -97,6 +97,12 @@ func (p *poolWithdrawalAuth) consume(
 type transferExecutionOptions struct {
 	poolAuth                   *poolWithdrawalAuth
 	ensureCleanSystemRecipient bool
+	// Optional post-transfer balance capture for a single-transfer, single-recipient
+	// GAMM pool swap leg so CheckPoolLiquidityInvariant can verify the exact balance
+	// just written without a redundant KVStore Get + protobuf Unmarshal.
+	captureAddress      string
+	capturedBalance     *types.UserBalanceStore
+	capturedClean       bool
 }
 
 func coinTransfersHaveAliasDenom(coinTransfers []*types.CoinTransfer) bool {
@@ -336,6 +342,9 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 		}
 
 		totalMinted := []*types.Balance{}
+		isMintTransfer := types.IsMintAddress(transfer.From)
+		canCoalesceMintStats := isMintTransfer && !hasCustomCollectionChecker && !collectionMayReadOrAlias
+		var mintHolderDelta int64
 
 		fromOutgoingMayReadOrAlias := outgoingApprovalsMayReadBalanceOrAliasTransfer(fromUserBalance.OutgoingApprovals)
 		hasCustomOutgoingChecker := k.hasCustomCheckerForOutgoingApprovals(fromUserBalance.OutgoingApprovals, transfer.From)
@@ -597,8 +606,37 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				}
 			}
 
-			if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, to, toUserBalance, toOldHadBalance); err != nil {
-				return err
+			if canCoalesceMintStats && !hasAliasCoinTransfer && !toIsSpecial && !ranGlobalChecker && !eventTracking.RanCustomApprovalChecker {
+				if !k.isExcludedFromHolderCount(ctx, collection, to) {
+					toHasBalance := hasNonZeroBalance(toUserBalance)
+					if !toOldHadBalance && toHasBalance {
+						mintHolderDelta++
+					} else if toOldHadBalance && !toHasBalance {
+						mintHolderDelta--
+					}
+				}
+				if err := k.setUserBalanceInStoreWithCollection(ctx, ConstructBalanceKey(to, collection.CollectionId), toUserBalance, false, collection); err != nil {
+					return err
+				}
+			} else {
+				if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, to, toUserBalance, toOldHadBalance); err != nil {
+					return err
+				}
+			}
+
+			if opts != nil && opts.captureAddress != "" {
+				if len(transfers) == 1 && len(transfer.ToAddresses) == 1 &&
+					!hasAliasCoinTransfer && !toIsSpecial && !ranGlobalChecker &&
+					!eventTracking.RanCustomApprovalChecker &&
+					!k.IsBackedOrWrappingPathAddress(ctx, collection, recipientTransfer.From) {
+					if recipientTransfer.From == opts.captureAddress {
+						opts.capturedBalance = fromUserBalance
+						opts.capturedClean = true
+					} else if to == opts.captureAddress {
+						opts.capturedBalance = toUserBalance
+						opts.capturedClean = true
+					}
+				}
 			}
 
 			// Calculate and distribute protocol fees
@@ -645,8 +683,8 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				return err
 			}
 
-			// Increment circulating supply for minted tokens
-			if err := k.IncrementCirculatingSupplyOnMint(ctx, collection.CollectionId, totalMinted); err != nil {
+			// Update circulating supply and coalesced holder count delta in one CollectionStats KV op
+			if err := k.applyMintCollectionStats(ctx, collection.CollectionId, totalMinted, mintHolderDelta); err != nil {
 				return err
 			}
 		}
