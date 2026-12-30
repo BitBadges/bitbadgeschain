@@ -65,6 +65,17 @@ var (
 		'A': true, 'B': true, 'C': true, 'D': true, 'E': true, 'F': true,
 		'a': true, 'b': true, 'c': true, 'd': true, 'e': true, 'f': true,
 	}
+
+	// hexInvalidTable[b] == 0 iff b is an ASCII hex digit, 1 otherwise (enables branchless validation).
+	hexInvalidTable = func() [256]byte {
+		var t [256]byte
+		for i := range t {
+			if !hexByteTable[i] {
+				t[i] = 1
+			}
+		}
+		return t
+	}()
 )
 
 func isValidETHNonce(s string) bool {
@@ -77,12 +88,29 @@ func isValidETHNonce(s string) bool {
 }
 
 func isValidHexString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if !hexByteTable[s[i]] {
-			return false
-		}
+	var bad byte
+	i := 0
+	for ; i+8 <= len(s); i += 8 {
+		bad |= hexInvalidTable[s[i]] | hexInvalidTable[s[i+1]] | hexInvalidTable[s[i+2]] | hexInvalidTable[s[i+3]] |
+			hexInvalidTable[s[i+4]] | hexInvalidTable[s[i+5]] | hexInvalidTable[s[i+6]] | hexInvalidTable[s[i+7]]
 	}
-	return true
+	for ; i < len(s); i++ {
+		bad |= hexInvalidTable[s[i]]
+	}
+	return bad == 0
+}
+
+func isValidHex64(s string) bool {
+	if len(s) != MerkleAuntHexLength {
+		return false
+	}
+	_ = s[MerkleAuntHexLength-1]
+	var bad byte
+	for i := 0; i < MerkleAuntHexLength; i += 8 {
+		bad |= hexInvalidTable[s[i]] | hexInvalidTable[s[i+1]] | hexInvalidTable[s[i+2]] | hexInvalidTable[s[i+3]] |
+			hexInvalidTable[s[i+4]] | hexInvalidTable[s[i+5]] | hexInvalidTable[s[i+6]] | hexInvalidTable[s[i+7]]
+	}
+	return bad == 0
 }
 
 func ValidateETHSignatureProofs(proofs []*ETHSignatureProof) error {
@@ -136,7 +164,7 @@ func ValidateMerkleProofs(proofs []*MerkleProof) error {
 			if len(aunt.Aunt) != MerkleAuntHexLength {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] must be %d hex characters (32 bytes), got %d", i, j, MerkleAuntHexLength, len(aunt.Aunt))
 			}
-			if !isValidHexString(aunt.Aunt) {
+			if !isValidHex64(aunt.Aunt) {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] contains non-hex character", i, j)
 			}
 		}

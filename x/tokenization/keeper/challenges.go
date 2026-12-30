@@ -11,7 +11,6 @@ import (
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	ethcommon "github.com/ethereum/go-ethereum/common"
-	"github.com/storyicon/sigverify"
 )
 
 const (
@@ -103,7 +102,6 @@ func (k Keeper) HandleMerkleChallenges(
 		}
 
 		challengeId := challenge.ChallengeTrackerId
-		root := challenge.Root
 		// ExpectedProofLength is already bounded by MaxMerkleProofLength (<= 63), so 2^depth fits in uint64.
 		expectedProofLen := challenge.ExpectedProofLength.Uint64()
 		expectedProofLenInt := int(expectedProofLen)
@@ -114,11 +112,7 @@ func (k Keeper) HandleMerkleChallenges(
 		// Validate algorithm-specific leaf signer configuration once per challenge.
 		// ML-DSA-65 public key unpacking is deferred lazily until a candidate proof passes
 		// structural checks and is metered and cached once per challenge.
-		var (
-			ethAddress            ethcommon.Address
-			mldsaLeafPubKey       cmtmldsa65.PubKey
-			mldsaLeafPubKeyParsed bool
-		)
+		var ethAddress ethcommon.Address
 		switch challenge.LeafSignerAlgorithm {
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
 			// Legacy behavior: optional ETH leafSigner.
@@ -148,180 +142,69 @@ func (k Keeper) HandleMerkleChallenges(
 			baseErrorStr = "invalid code / password"
 		}
 
-		// We check that 1 of N proofs is valid
-		detailedErrorStr := ""
-		for _, proof := range merkleProofs {
-			detailedErrorStr = ""
-			if root != "" {
-				// Must be proper length to avoid preimage attacks
-				if len(proof.Aunts) != expectedProofLenInt {
-					detailedErrorStr = "invalid proof length"
-					continue
-				}
-
-				// Use local variable to avoid mutating the original transfer object
-				leafValue := proof.Leaf
-				if challenge.UseCreatorAddressAsLeaf {
-					leafValue = creatorAddress
-				}
-
-				if leafValue == "" {
-					detailedErrorStr = "empty leaf"
-					continue
-				}
-
-				if challenge.LeafSigner != "" {
-					leafSignature := proof.LeafSignature
-
-					switch challenge.LeafSignerAlgorithm {
-					case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED:
-						if len(leafSignature) > types.MaxETHSecp256k1SignatureHexLength {
-							detailedErrorStr = "invalid leaf signature"
-							continue
-						}
-						leafSignatureString := leafValue + "-" + creatorAddress
-						ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
-						isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
-							ethAddress,
-							[]byte(leafSignatureString),
-							leafSignature,
-						)
-						if !isValid || err != nil {
-							detailedErrorStr = "invalid leaf signature"
-							continue
-						}
-					case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
-						if len(leafSignature) > types.MaxETHSecp256k1SignatureHexLength {
-							detailedErrorStr = "invalid leaf signature"
-							continue
-						}
-						leafSignatureString := types.MerkleLeafSignatureMessage(
-							chainID,
-							leafValue,
-							creatorAddress,
-							collectionIdStr,
-							approverAddress,
-							approvalLevel,
-							approval.ApprovalId,
-							challengeId,
-						)
-						ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
-						isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
-							ethAddress,
-							[]byte(leafSignatureString),
-							leafSignature,
-						)
-						if !isValid || err != nil {
-							detailedErrorStr = "invalid leaf signature"
-							continue
-						}
-					case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
-						if !types.HasMLDSA65SignatureHexLength(leafSignature) {
-							detailedErrorStr = "invalid leaf signature"
-							continue
-						}
-						ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 leaf signature hex decode")
-						sigBytes, err := types.DecodeMLDSA65SignatureHex(leafSignature)
-						if err != nil {
-							detailedErrorStr = "invalid leaf signature"
-							continue
-						}
-						if !mldsaLeafPubKeyParsed {
-							ctx.GasMeter().ConsumeGas(types.MLDSA65PubKeyUnpackGas, "ML-DSA-65 pubkey unpack")
-							pubBytes, err := types.ValidateMLDSA65PublicKeyHex(challenge.LeafSigner)
-							if err != nil {
-								detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
-								return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
-							}
-							parsed, err := k.parseMLDSA65PubKey(pubBytes)
-							if err != nil {
-								detErrMsg := fmt.Sprintf("invalid ML-DSA-65 leaf signer: %s", err.Error())
-								return detErrMsg, numIncrements, sdkerrors.Wrap(ErrInvalidLeafSigner, detErrMsg)
-							}
-							mldsaLeafPubKey = parsed
-							mldsaLeafPubKeyParsed = true
-						}
-						leafSignatureString := types.MerkleLeafSignatureMessage(
-							chainID,
-							leafValue,
-							creatorAddress,
-							collectionIdStr,
-							approverAddress,
-							approvalLevel,
-							approval.ApprovalId,
-							challengeId,
-						)
-						ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 leaf signature verify")
-						if !mldsaLeafPubKey.VerifySignature([]byte(leafSignatureString), sigBytes) {
-							detailedErrorStr = "invalid leaf signature"
-							continue
-						}
-					}
-				}
-
-				// Get leftmost leaf index for layer === challenge.ExpectedProofLength
-				leafIndex := GetLeafIndex(proof.Aunts)
-
-				if useLeafIndexForTransferOrder {
-					// Prevent underflow: ensure leafIndex >= leftmostLeafIndex
-					// If leafIndex < leftmostLeafIndex, the proof is invalid for predetermined balance calculation
-					if leafIndex.LT(leftmostLeafIndex) {
-						detErrMsg := fmt.Sprintf("leaf index %s is less than leftmost leaf index %s, invalid for predetermined balance calculation", leafIndex.String(), leftmostLeafIndex.String())
-						return detErrMsg, numIncrements, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-					}
-					numIncrements = leafIndex.Sub(leftmostLeafIndex)
-				}
-
-				err := CheckMerklePath(ctx, leafValue, root, proof.Aunts)
-				if err != nil {
-					detailedErrorStr = ""
-					continue
-				}
-
-				// If there is a max uses per leaf, we need to check it has not exceeded the treshold uses
-				if !challenge.MaxUsesPerLeaf.IsNil() && challenge.MaxUsesPerLeaf.GT(sdkmath.NewUint(0)) {
-					leafOffset := leafIndex.Sub(leftmostLeafIndex)
-					numUsed, err := k.GetChallengeTrackerFromStore(ctx, collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, leafOffset)
-					if err != nil {
-						detailedErrorStr = "error getting num processed"
-						continue
-					}
-					numUsed = numUsed.Add(sdkmath.NewUint(1))
-
-					maxUses := challenge.MaxUsesPerLeaf
-					if numUsed.GT(maxUses) {
-						detailedErrorStr = "exceeded max number of uses"
-						continue
-					}
-
-					// Increment the number of uses in store if we are doing it for real
-					if !simulation {
-						newNumUsed, err := k.IncrementChallengeTrackerInStore(ctx, collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, leafOffset)
-						if err != nil {
-							detErrMsg := "failed to increment challenge tracker"
-							return detErrMsg, numIncrements, sdkerrors.Wrap(err, detErrMsg)
-						}
-
-						// Currently added for indexer, but note that it is planned to be deprecated
-						ctx.EventManager().EmitEvent(
-							sdk.NewEvent("challenge"+fmt.Sprint(approval.ApprovalId)+fmt.Sprint(challengeId)+fmt.Sprint(leafIndex)+fmt.Sprint(approverAddress)+fmt.Sprint(approvalLevel)+fmt.Sprint(newNumUsed),
-								sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
-								sdk.NewAttribute("creator", creatorAddress),
-								sdk.NewAttribute("collectionId", collectionIdStr),
-								sdk.NewAttribute("challengeTrackerId", fmt.Sprint(challengeId)),
-								sdk.NewAttribute("approvalId", fmt.Sprint(approval.ApprovalId)),
-								sdk.NewAttribute("leafIndex", fmt.Sprint(leafOffset)),
-								sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
-								sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
-								sdk.NewAttribute("numUsed", fmt.Sprint(newNumUsed)),
-							),
-						)
-					}
-				}
-
-				hasValidSolution = true
-				break
-			}
+		// We check that 1 of N proofs is valid.
+		var (
+			detailedErrorStr string
+			fatalDetErrMsg   string
+			fatalErr         error
+		)
+		if challenge.LeafSigner == "" {
+			hasValidSolution, detailedErrorStr, numIncrements, fatalDetErrMsg, fatalErr = k.handleMerkleNoSignerChallenge(
+				ctx,
+				collectionId,
+				collectionIdStr,
+				creatorAddress,
+				approverAddress,
+				approvalLevel,
+				approval.ApprovalId,
+				challenge,
+				expectedProofLenInt,
+				leftmostLeafIndex,
+				useLeafIndexForTransferOrder,
+				merkleProofs,
+				simulation,
+				numIncrements,
+			)
+		} else if challenge.LeafSignerAlgorithm == types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65 {
+			hasValidSolution, detailedErrorStr, numIncrements, fatalDetErrMsg, fatalErr = k.handleMerkleMLDSA65SignerChallenge(
+				ctx,
+				collectionId,
+				collectionIdStr,
+				chainID,
+				creatorAddress,
+				approverAddress,
+				approvalLevel,
+				approval.ApprovalId,
+				challenge,
+				expectedProofLenInt,
+				leftmostLeafIndex,
+				useLeafIndexForTransferOrder,
+				merkleProofs,
+				simulation,
+				numIncrements,
+			)
+		} else {
+			hasValidSolution, detailedErrorStr, numIncrements, fatalDetErrMsg, fatalErr = k.handleMerkleETHSignerChallenge(
+				ctx,
+				collectionId,
+				collectionIdStr,
+				chainID,
+				creatorAddress,
+				approverAddress,
+				approvalLevel,
+				approval.ApprovalId,
+				challenge,
+				ethAddress,
+				expectedProofLenInt,
+				leftmostLeafIndex,
+				useLeafIndexForTransferOrder,
+				merkleProofs,
+				simulation,
+				numIncrements,
+			)
+		}
+		if fatalErr != nil {
+			return fatalDetErrMsg, numIncrements, fatalErr
 		}
 
 		if !hasValidSolution {
@@ -331,6 +214,63 @@ func (k Keeper) HandleMerkleChallenges(
 	}
 
 	return "", numIncrements, nil
+}
+
+// checkAndRecordMerkleLeafUse checks and increments the per-leaf usage tracker when
+// MaxUsesPerLeaf > 0. Must only be called serially on the main goroutine.
+func (k Keeper) checkAndRecordMerkleLeafUse(
+	ctx sdk.Context,
+	collectionId sdkmath.Uint,
+	collectionIdStr string,
+	creatorAddress string,
+	approverAddress string,
+	approvalLevel string,
+	approvalId string,
+	challengeId string,
+	maxUsesPerLeaf sdkmath.Uint,
+	leafIndex sdkmath.Uint,
+	leftmostLeafIndex sdkmath.Uint,
+	simulation bool,
+) (detailedErrStr string, fatalDetErrMsg string, fatalErr error, ok bool) {
+	if maxUsesPerLeaf.IsNil() || !maxUsesPerLeaf.GT(sdkmath.NewUint(0)) {
+		return "", "", nil, true
+	}
+
+	leafOffset := leafIndex.Sub(leftmostLeafIndex)
+	numUsed, err := k.GetChallengeTrackerFromStore(ctx, collectionId, approverAddress, approvalLevel, approvalId, challengeId, leafOffset)
+	if err != nil {
+		return "error getting num processed", "", nil, false
+	}
+	numUsed = numUsed.Add(sdkmath.NewUint(1))
+
+	if numUsed.GT(maxUsesPerLeaf) {
+		return "exceeded max number of uses", "", nil, false
+	}
+
+	// Increment the number of uses in store if we are doing it for real
+	if !simulation {
+		newNumUsed, err := k.IncrementChallengeTrackerInStore(ctx, collectionId, approverAddress, approvalLevel, approvalId, challengeId, leafOffset)
+		if err != nil {
+			return "", "failed to increment challenge tracker", sdkerrors.Wrap(err, "failed to increment challenge tracker"), false
+		}
+
+		// Currently added for indexer, but note that it is planned to be deprecated
+		ctx.EventManager().EmitEvent(
+			sdk.NewEvent("challenge"+fmt.Sprint(approvalId)+fmt.Sprint(challengeId)+fmt.Sprint(leafIndex)+fmt.Sprint(approverAddress)+fmt.Sprint(approvalLevel)+fmt.Sprint(newNumUsed),
+				sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
+				sdk.NewAttribute("creator", creatorAddress),
+				sdk.NewAttribute("collectionId", collectionIdStr),
+				sdk.NewAttribute("challengeTrackerId", fmt.Sprint(challengeId)),
+				sdk.NewAttribute("approvalId", fmt.Sprint(approvalId)),
+				sdk.NewAttribute("leafIndex", fmt.Sprint(leafOffset)),
+				sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
+				sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
+				sdk.NewAttribute("numUsed", fmt.Sprint(newNumUsed)),
+			),
+		)
+	}
+
+	return "", "", nil, true
 }
 
 // HandleETHSignatureChallenges processes ETH signature challenges for approval validation
@@ -361,7 +301,6 @@ func (k Keeper) HandleETHSignatureChallenges(
 			return detErrMsg, sdkerrors.Wrap(types.ErrChallengeTrackerIdIsNil, detErrMsg)
 		}
 
-		challengeId := challenge.ChallengeTrackerId
 		signerAddress := challenge.Signer
 		hasValidSolution := false
 
@@ -379,137 +318,49 @@ func (k Keeper) HandleETHSignatureChallenges(
 			}
 		}
 
-		var (
-			ethAddress        ethcommon.Address
-			mldsaPubKey       cmtmldsa65.PubKey
-			mldsaPubKeyParsed bool
-		)
 		switch challenge.Algorithm {
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
-			ethAddress = ethcommon.HexToAddress(signerAddress)
+			ethAddress := ethcommon.HexToAddress(signerAddress)
+			hasValidSolution = k.handleETHSecp256k1Challenge(
+				ctx,
+				collectionId,
+				collectionIdStr,
+				chainID,
+				initiatorAddress,
+				approverAddress,
+				approvalLevel,
+				approval.ApprovalId,
+				challenge,
+				ethAddress,
+				transferDigest,
+				ethSignatureProofs,
+			)
 		case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
 			// ML-DSA-65 public key unpacking is deferred lazily until a candidate proof passes
 			// structural checks and is metered and cached once per challenge.
+			var (
+				detErrMsg string
+				err       error
+			)
+			hasValidSolution, detErrMsg, err = k.handleETHMLDSA65Challenge(
+				ctx,
+				collectionId,
+				collectionIdStr,
+				chainID,
+				initiatorAddress,
+				approverAddress,
+				approvalLevel,
+				approval.ApprovalId,
+				challenge,
+				transferDigest,
+				ethSignatureProofs,
+			)
+			if err != nil {
+				return detErrMsg, err
+			}
 		default:
 			detErrMsg := fmt.Sprintf("unknown signature algorithm: %d", challenge.Algorithm)
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-		}
-
-		// We check that 1 of N proofs is valid
-		for _, proof := range ethSignatureProofs {
-			if proof.Nonce == "" || proof.Signature == "" {
-				continue
-			}
-
-			switch challenge.Algorithm {
-			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_UNSPECIFIED, types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1:
-				if len(proof.Signature) > types.MaxETHSecp256k1SignatureHexLength {
-					continue
-				}
-				var signatureString string
-				if challenge.BindTransferPayload {
-					signatureString = types.ETHSignatureChallengeMessageBound(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId, transferDigest)
-				} else {
-					signatureString = types.ETHSignatureChallengeMessage(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId)
-				}
-				ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
-				isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(
-					ethAddress,
-					[]byte(signatureString),
-					proof.Signature,
-				)
-				if !isValid || err != nil {
-					continue
-				}
-			case types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65:
-				if !types.HasMLDSA65SignatureHexLength(proof.Signature) {
-					continue
-				}
-				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
-				sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.Signature)
-				if err != nil {
-					continue
-				}
-				if !mldsaPubKeyParsed {
-					ctx.GasMeter().ConsumeGas(types.MLDSA65PubKeyUnpackGas, "ML-DSA-65 pubkey unpack")
-					pubBytes, err := types.ValidateMLDSA65PublicKeyHex(signerAddress)
-					if err != nil {
-						detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
-						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
-					}
-					parsed, err := k.parseMLDSA65PubKey(pubBytes)
-					if err != nil {
-						detErrMsg := fmt.Sprintf("invalid ML-DSA-65 signer: %s", err.Error())
-						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidAddress, detErrMsg)
-					}
-					mldsaPubKey = parsed
-					mldsaPubKeyParsed = true
-				}
-				var signatureString string
-				if challenge.BindTransferPayload {
-					signatureString = types.ETHSignatureChallengeMessageBound(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId, transferDigest)
-				} else {
-					signatureString = types.ETHSignatureChallengeMessage(chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approval.ApprovalId, challengeId)
-				}
-				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
-				if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
-					continue
-				}
-			}
-
-			// Usage is tracked per nonce: the signed message binds the nonce to this exact
-			// (initiator, collection, approver, level, approval, challenge[, transferDigest]) context, so a valid
-			// signature for a nonce is one use regardless of how the signature bytes are encoded.
-			signatureKey := ConstructETHSignatureTrackerKey(collectionId, approverAddress, approvalLevel, approval.ApprovalId, challengeId, proof.Nonce)
-			numUsed, exists := k.GetETHSignatureTrackerFromStore(ctx, signatureKey)
-			if !exists {
-				numUsed = zeroUint
-			}
-
-			// Each signature can only be used once
-			if !isUintZero(numUsed) {
-				continue
-			}
-
-			// Increment the usage count
-			newNumUsed, err := k.IncrementETHSignatureTrackerInStore(ctx, signatureKey)
-			if err != nil {
-				continue
-			}
-
-			// Hash oversized signatures (e.g. 6.6KB ML-DSA-65 hex) before embedding in event type/attributes.
-			eventSig := proof.Signature
-			if len(eventSig) > 200 {
-				eventSig = fmt.Sprintf("%x", sha256.Sum256([]byte(proof.Signature)))
-			}
-
-			newNumUsedStr := newNumUsed.String()
-			eventAttrs := make([]sdk.Attribute, 0, 11)
-			eventAttrs = append(eventAttrs,
-				sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
-				sdk.NewAttribute("creator", initiatorAddress),
-				sdk.NewAttribute("initiator", initiatorAddress),
-				sdk.NewAttribute("collectionId", collectionIdStr),
-				sdk.NewAttribute("challengeTrackerId", challengeId),
-				sdk.NewAttribute("approvalId", approval.ApprovalId),
-				sdk.NewAttribute("signature", eventSig),
-				sdk.NewAttribute("approverAddress", approverAddress),
-				sdk.NewAttribute("approvalLevel", approvalLevel),
-				sdk.NewAttribute("numUsed", newNumUsedStr),
-			)
-			if challenge.BindTransferPayload {
-				eventAttrs = append(eventAttrs, sdk.NewAttribute("transferDigest", transferDigest))
-			}
-
-			// Currently added for indexer, but note that it is planned to be deprecated
-			ctx.EventManager().EmitEvent(
-				sdk.NewEvent("ethSignatureChallenge"+approval.ApprovalId+challengeId+eventSig+approverAddress+approvalLevel+newNumUsedStr,
-					eventAttrs...,
-				),
-			)
-
-			hasValidSolution = true
-			break
 		}
 
 		if !hasValidSolution {
@@ -519,6 +370,75 @@ func (k Keeper) HandleETHSignatureChallenges(
 	}
 
 	return "", nil
+}
+
+// checkAndRecordETHSignatureUse enforces single-use nonce tracking in the KVStore
+// and emits the challenge event. Must only be called serially on the main goroutine.
+func (k Keeper) checkAndRecordETHSignatureUse(
+	ctx sdk.Context,
+	collectionId sdkmath.Uint,
+	collectionIdStr string,
+	initiatorAddress string,
+	approverAddress string,
+	approvalLevel string,
+	approvalId string,
+	challengeId string,
+	bindTransferPayload bool,
+	transferDigest string,
+	proof *types.ETHSignatureProof,
+) bool {
+	// Usage is tracked per nonce: the signed message binds the nonce to this exact
+	// (initiator, collection, approver, level, approval, challenge[, transferDigest]) context, so a valid
+	// signature for a nonce is one use regardless of how the signature bytes are encoded.
+	signatureKey := ConstructETHSignatureTrackerKey(collectionId, approverAddress, approvalLevel, approvalId, challengeId, proof.Nonce)
+	numUsed, exists := k.GetETHSignatureTrackerFromStore(ctx, signatureKey)
+	if !exists {
+		numUsed = zeroUint
+	}
+
+	// Each signature can only be used once
+	if !isUintZero(numUsed) {
+		return false
+	}
+
+	// Increment the usage count
+	newNumUsed, err := k.IncrementETHSignatureTrackerInStore(ctx, signatureKey)
+	if err != nil {
+		return false
+	}
+
+	// Hash oversized signatures (e.g. 6.6KB ML-DSA-65 hex) before embedding in event type/attributes.
+	eventSig := proof.Signature
+	if len(eventSig) > 200 {
+		eventSig = fmt.Sprintf("%x", sha256.Sum256([]byte(proof.Signature)))
+	}
+
+	newNumUsedStr := newNumUsed.String()
+	eventAttrs := make([]sdk.Attribute, 0, 11)
+	eventAttrs = append(eventAttrs,
+		sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
+		sdk.NewAttribute("creator", initiatorAddress),
+		sdk.NewAttribute("initiator", initiatorAddress),
+		sdk.NewAttribute("collectionId", collectionIdStr),
+		sdk.NewAttribute("challengeTrackerId", challengeId),
+		sdk.NewAttribute("approvalId", approvalId),
+		sdk.NewAttribute("signature", eventSig),
+		sdk.NewAttribute("approverAddress", approverAddress),
+		sdk.NewAttribute("approvalLevel", approvalLevel),
+		sdk.NewAttribute("numUsed", newNumUsedStr),
+	)
+	if bindTransferPayload {
+		eventAttrs = append(eventAttrs, sdk.NewAttribute("transferDigest", transferDigest))
+	}
+
+	// Currently added for indexer, but note that it is planned to be deprecated
+	ctx.EventManager().EmitEvent(
+		sdk.NewEvent("ethSignatureChallenge"+approvalId+challengeId+eventSig+approverAddress+approvalLevel+newNumUsedStr,
+			eventAttrs...,
+		),
+	)
+
+	return true
 }
 
 // CheckMerklePath verifies a Merkle proof for a given leaf value against an expected root.
