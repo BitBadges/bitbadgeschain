@@ -87,6 +87,45 @@ func DeepCopyRanges(ranges []*UintRange) []*UintRange {
 	return newRanges
 }
 
+// SearchUintRangesForUint64 is the uint64 specialization of SearchUintRangesForUint,
+// avoiding big.Int/sdkmath.Uint allocation on the common uint64 fast path while falling
+// back to SearchUintRangesForUint for >MaxUint64 or non-canonical/overlapping ranges.
+func SearchUintRangesForUint64(idU64 uint64, uintRanges []*UintRange) (bool, error) {
+	n := len(uintRanges)
+	if n == 0 {
+		return false, nil
+	}
+	found := false
+	checked := false
+	var prevEnd uint64
+	for i := 0; i < n; i++ {
+		r := uintRanges[i]
+		if r == nil || r.Start.IsNil() || r.End.IsNil() {
+			return searchUintRangesForUintSlow(NewUintFromU64(idU64), uintRanges)
+		}
+		sBI := r.Start.BigIntMut()
+		eBI := r.End.BigIntMut()
+		if !sBI.IsUint64() || !eBI.IsUint64() {
+			return SearchUintRangesForUint(NewUintFromU64(idU64), uintRanges)
+		}
+		s := sBI.Uint64()
+		e := eBI.Uint64()
+		if s > e || (i > 0 && prevEnd >= s) {
+			return searchUintRangesForUintSlow(NewUintFromU64(idU64), uintRanges)
+		}
+		if !checked {
+			if s > idU64 {
+				checked = true
+			} else if e >= idU64 {
+				found = true
+				checked = true
+			}
+		}
+		prevEnd = e
+	}
+	return found, nil
+}
+
 // Search ID ranges for a specific ID. Returns [found, err].
 func SearchUintRangesForUint(id sdkmath.Uint, uintRanges []*UintRange) (bool, error) {
 	n := len(uintRanges)

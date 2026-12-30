@@ -1,7 +1,6 @@
 package keeper
 
 import (
-	"encoding/json"
 	"fmt"
 	"math/big"
 	"math/bits"
@@ -61,6 +60,58 @@ var (
 	}
 )
 
+// approvalCriteriaNeedsAtomicContext reports whether evaluating approvalCriteria
+// may perform any KVStore write, event emission, or eventTracking.CoinTransfers mutation
+// that must be rolled back if the approval later fails. Pure read-only criteria
+// (e.g. Overrides*, MustPrioritize, AllowBackedMinting, AllowSpecialWrapping,
+// Require*InitiatedBy, AltTimeChecks, MustOwnTokens, DynamicStoreChallenges, static
+// PredeterminedBalances) share the exact same GasMeter on ctx directly without
+// allocating a CacheMultiStore/cachekv B-tree.
+func approvalCriteriaNeedsAtomicContext(c *types.ApprovalCriteria, hasCustomCheckers bool) bool {
+	if c == nil {
+		return false
+	}
+	if hasCustomCheckers ||
+		len(c.CoinTransfers) > 0 ||
+		len(c.MerkleChallenges) > 0 ||
+		len(c.EthSignatureChallenges) > 0 ||
+		len(c.VotingChallenges) > 0 ||
+		len(c.EvmQueryChallenges) > 0 ||
+		c.SenderChecks != nil ||
+		c.RecipientChecks != nil ||
+		c.InitiatorChecks != nil {
+		return true
+	}
+	if c.ApprovalAmounts != nil {
+		aa := c.ApprovalAmounts
+		if (!aa.OverallApprovalAmount.IsNil() && !isUintZero(aa.OverallApprovalAmount)) ||
+			(!aa.PerToAddressApprovalAmount.IsNil() && !isUintZero(aa.PerToAddressApprovalAmount)) ||
+			(!aa.PerFromAddressApprovalAmount.IsNil() && !isUintZero(aa.PerFromAddressApprovalAmount)) ||
+			(!aa.PerInitiatedByAddressApprovalAmount.IsNil() && !isUintZero(aa.PerInitiatedByAddressApprovalAmount)) {
+			return true
+		}
+	}
+	if c.MaxNumTransfers != nil {
+		mt := c.MaxNumTransfers
+		if (!mt.OverallMaxNumTransfers.IsNil() && !isUintZero(mt.OverallMaxNumTransfers)) ||
+			(!mt.PerToAddressMaxNumTransfers.IsNil() && !isUintZero(mt.PerToAddressMaxNumTransfers)) ||
+			(!mt.PerFromAddressMaxNumTransfers.IsNil() && !isUintZero(mt.PerFromAddressMaxNumTransfers)) ||
+			(!mt.PerInitiatedByAddressMaxNumTransfers.IsNil() && !isUintZero(mt.PerInitiatedByAddressMaxNumTransfers)) {
+			return true
+		}
+	}
+	if c.PredeterminedBalances != nil && c.PredeterminedBalances.OrderCalculationMethod != nil {
+		ocm := c.PredeterminedBalances.OrderCalculationMethod
+		if ocm.UseOverallNumTransfers ||
+			ocm.UsePerToAddressNumTransfers ||
+			ocm.UsePerFromAddressNumTransfers ||
+			ocm.UsePerInitiatedByAddressNumTransfers {
+			return true
+		}
+	}
+	return false
+}
+
 // All in one approval deduction function. We also return the user approvals to check (only used when collection approvals)
 func (k Keeper) DeductAndGetUserApprovals(
 	ctx sdk.Context,
@@ -73,14 +124,49 @@ func (k Keeper) DeductAndGetUserApprovals(
 	approvalLevel string,
 	userApprovalSettings *types.UserApprovalSettings,
 ) ([]*UserApprovalsToCheck, error) {
+	return k.deductAndGetUserApprovals(
+		ctx,
+		collection,
+		originalTransferBalances,
+		transfer,
+		_approvals,
+		transferMetadata,
+		eventTracking,
+		approvalLevel,
+		userApprovalSettings,
+		true,
+	)
+}
+
+func (k Keeper) deductAndGetUserApprovals(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	originalTransferBalances []*types.Balance,
+	transfer *types.Transfer,
+	_approvals []*types.CollectionApproval,
+	transferMetadata TransferMetadata,
+	eventTracking *EventTracking,
+	approvalLevel string,
+	userApprovalSettings *types.UserApprovalSettings,
+	collectUserApprovals bool,
+) ([]*UserApprovalsToCheck, error) {
 	fromAddress := transferMetadata.From
 	toAddress := transferMetadata.To
 	initiatedBy := transferMetadata.InitiatedBy
 	// Use the approvalLevel parameter passed in (not from transferMetadata)
 	approverAddress := transferMetadata.ApproverAddress
 
-	originalTransferBalances = types.DeepCopyBalances(originalTransferBalances)
-	remainingBalances := types.FilterZeroBalances(types.DeepCopyBalances(transfer.Balances)) // Keep a running tally of all the tokens we still have to handle
+	// Lazily isolate originalTransferBalances only when an approval with ApprovalCriteria
+	// actually references it (digest, predetermined balances, or approval trackers).
+	var origBalancesCopy []*types.Balance
+	getOriginalTransferBalances := func() []*types.Balance {
+		if origBalancesCopy == nil {
+			origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
+		}
+		return origBalancesCopy
+	}
+
+	remainingBalances := types.DeepCopyNonZeroBalances(transfer.Balances) // Keep a running tally of all the tokens we still have to handle
 	if len(remainingBalances) == 0 {
 		return []*UserApprovalsToCheck{}, sdkerrors.Wrapf(types.ErrInvalidTransfers, "transfer balances cannot be empty")
 	}
@@ -101,7 +187,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 		if hasTransferDigest {
 			return cachedTransferDigest, nil
 		}
-		digest, digestErr := types.ComputeTransferDigestWithCtx(evalCtx, fromAddress, toAddress, originalTransferBalances)
+		digest, digestErr := types.ComputeTransferDigestWithCtx(evalCtx, fromAddress, toAddress, getOriginalTransferBalances())
 		if digestErr != nil {
 			return "", digestErr
 		}
@@ -126,7 +212,8 @@ func (k Keeper) DeductAndGetUserApprovals(
 		}
 	}
 
-	approvalIdxsChecked := []int{} // We keep track of the indexes of the approvals that we have checked
+	var approvalIdxsCheckedArr [8]int
+	approvalIdxsChecked := approvalIdxsCheckedArr[:0] // We keep track of the indexes of the approvals that we have checked
 
 	// For each approved transfer, we check if the transfer is allowed
 	// 1: If transfer meets all criteria, we deduct, get user approvals to check, and continue (if there are any remaining balances)
@@ -138,8 +225,12 @@ func (k Keeper) DeductAndGetUserApprovals(
 		isWrappingTransfer  bool
 	)
 
-	userApprovalsToCheck := []*UserApprovalsToCheck{}
-	currTime := sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli()))
+	var userApprovalsToCheck []*UserApprovalsToCheck
+	if collectUserApprovals {
+		userApprovalsToCheck = []*UserApprovalsToCheck{}
+	}
+	currTimeU64 := uint64(ctx.BlockTime().UnixMilli())
+	hasCustomCheckers := len(k.customCheckerProviders) > 0
 	remainingDirty := false
 
 	for idx, approval := range approvals {
@@ -209,7 +300,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 			}
 			ctx.GasMeter().ConsumeGas(gas, "transfer time range scan")
 		}
-		currTimeFound, err := types.SearchUintRangesForUint(currTime, approval.TransferTimes)
+		currTimeFound, err := types.SearchUintRangesForUint64(currTimeU64, approval.TransferTimes)
 		if !currTimeFound || err != nil {
 			addPotentialError(isExplicitlyPrioritized, idx, "transfer time not in range")
 			continue
@@ -238,42 +329,54 @@ func (k Keeper) DeductAndGetUserApprovals(
 			remainingDirty = true
 
 			// If we do not override the approved outgoing / incoming transfers, we need to check the user approvals
-			userApprovalsToCheck = append(userApprovalsToCheck,
-				&UserApprovalsToCheck{
-					Address:              fromAddress,
-					Balances:             allBalancesForIdsAndTimes,
-					Outgoing:             true,
-					UserApprovalSettings: nil,
-				},
-				&UserApprovalsToCheck{
-					Address:              toAddress,
-					Balances:             allBalancesForIdsAndTimes,
-					Outgoing:             false,
-					UserApprovalSettings: nil,
-				},
-			)
+			if collectUserApprovals {
+				userApprovalsToCheck = append(userApprovalsToCheck,
+					&UserApprovalsToCheck{
+						Address:              fromAddress,
+						Balances:             allBalancesForIdsAndTimes,
+						Outgoing:             true,
+						UserApprovalSettings: nil,
+					},
+					&UserApprovalsToCheck{
+						Address:              toAddress,
+						Balances:             allBalancesForIdsAndTimes,
+						Outgoing:             false,
+						UserApprovalSettings: nil,
+					},
+				)
+			}
 			*eventTracking.ApprovalsUsed = append(*eventTracking.ApprovalsUsed, ApprovalsUsed{
 				ApprovalId:      approval.ApprovalId,
 				ApprovalLevel:   approvalLevel,
 				ApproverAddress: approverAddress,
-				Version:         approval.Version.String(),
+				Version:         formatUintDecimal(approval.Version),
 			})
 		} else {
-			// Use AtomicContext for state management with rollback support.
-			// This handles both EVM precompile contexts (using native snapshots) and
-			// normal Cosmos contexts (using CacheContext) transparently.
-			// See pkg/evmcompat for details on why ctx.CacheContext() cannot be used in EVM context.
-			atomic := evmcompat.NewAtomicContext(ctx)
-			cachedCtx := atomic.Ctx()
-			writeCache := atomic.Commit
+			// Use AtomicContext only when approvalCriteria can mutate KVStore, emit events,
+			// or record coin transfers. Read-only criteria run directly on ctx with identical
+			// GasMeter accounting and zero CacheMultiStore allocation overhead.
+			var (
+				atomic     *evmcompat.AtomicContext
+				cachedCtx  sdk.Context
+				writeCache func()
+			)
+			if approvalCriteriaNeedsAtomicContext(approvalCriteria, hasCustomCheckers) {
+				atomic = evmcompat.NewAtomicContext(ctx)
+				cachedCtx = atomic.Ctx()
+				writeCache = atomic.Commit
+			} else {
+				cachedCtx = ctx
+			}
 			coinTransfersStart := 0
-			if eventTracking != nil && eventTracking.CoinTransfers != nil {
+			if atomic != nil && eventTracking != nil && eventTracking.CoinTransfers != nil {
 				coinTransfersStart = len(*eventTracking.CoinTransfers)
 			}
 			rollbackOnFailure := func() {
-				atomic.Rollback()
-				if eventTracking != nil && eventTracking.CoinTransfers != nil {
-					*eventTracking.CoinTransfers = (*eventTracking.CoinTransfers)[:coinTransfersStart]
+				if atomic != nil {
+					atomic.Rollback()
+					if eventTracking != nil && eventTracking.CoinTransfers != nil {
+						*eventTracking.CoinTransfers = (*eventTracking.CoinTransfers)[:coinTransfersStart]
+					}
 				}
 			}
 
@@ -313,7 +416,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 			hasPredeterminedBalances := approvalCriteria.PredeterminedBalances != nil &&
 				!types.PredeterminedBalancesIsBasicallyNil(approvalCriteria.PredeterminedBalances)
 			if hasPredeterminedBalances {
-				if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, originalTransferBalances, false) {
+				if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, getOriginalTransferBalances(), false) {
 					addPotentialError(isExplicitlyPrioritized, idx,
 						"predetermined balances require the full transfer to match this approval (no splitting)")
 					rollbackOnFailure()
@@ -332,7 +435,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 				baseBalances := approvalCriteria.PredeterminedBalances.IncrementedBalances.StartBalances
 				scalingMultiplier, scalingErr := k.calculateConversionMultiplier(
 					cachedCtx,
-					originalTransferBalances,
+					getOriginalTransferBalances(),
 					baseBalances,
 				)
 				if scalingErr != nil {
@@ -479,7 +582,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 						collection,
 						approval,
 						transfer,
-						originalTransferBalances,
+						getOriginalTransferBalances(),
 						approvedAmounts[i],
 						challengeNumIncrements,
 						transferMetadata,
@@ -518,7 +621,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 			}
 
 			// Re-verify predetermined balances cannot split after ApprovalAmounts truncation.
-			if hasPredeterminedBalances && !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, originalTransferBalances, false) {
+			if hasPredeterminedBalances && !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, getOriginalTransferBalances(), false) {
 				addPotentialError(isExplicitlyPrioritized, idx,
 					"predetermined balances require the full transfer to match this approval (no splitting)")
 				rollbackOnFailure()
@@ -531,7 +634,11 @@ func (k Keeper) DeductAndGetUserApprovals(
 				precalculationOptions = transfer.PrecalculateBalancesFromApproval.PrecalculationOptions
 			}
 			for i, trackerType := range trackerTypeNames {
-				detErrMsg, err := k.IncrementApprovalsAndAssertWithinThreshold(cachedCtx, collection, approval, originalTransferBalances, approvedAmounts[i], maxNumTransfers[i], transferBalancesToCheck, challengeNumIncrements, transferMetadata, trackerType, approvedAddresses[i], precalculationOptions)
+				var origForTracker []*types.Balance
+				if hasPredeterminedBalances {
+					origForTracker = getOriginalTransferBalances()
+				}
+				detErrMsg, err := k.IncrementApprovalsAndAssertWithinThreshold(cachedCtx, collection, approval, origForTracker, approvedAmounts[i], maxNumTransfers[i], transferBalancesToCheck, challengeNumIncrements, transferMetadata, trackerType, approvedAddresses[i], precalculationOptions)
 				if err != nil {
 					if detErrMsg != "" {
 						addPotentialError(isExplicitlyPrioritized, idx, detErrMsg)
@@ -581,31 +688,35 @@ func (k Keeper) DeductAndGetUserApprovals(
 
 			// If we get here, all operations succeeded on the cached context
 			// Write the cache back to the main context atomically
-			writeCache()
-
-			if !approvalCriteria.OverridesFromOutgoingApprovals {
-				userApprovalsToCheck = append(userApprovalsToCheck, &UserApprovalsToCheck{
-					Address:              fromAddress,
-					Balances:             transferBalancesToCheck,
-					Outgoing:             true,
-					UserApprovalSettings: approvalUserSettings,
-				})
+			if writeCache != nil {
+				writeCache()
 			}
 
-			if !approvalCriteria.OverridesToIncomingApprovals {
-				userApprovalsToCheck = append(userApprovalsToCheck, &UserApprovalsToCheck{
-					Address:              toAddress,
-					Balances:             transferBalancesToCheck,
-					Outgoing:             false,
-					UserApprovalSettings: approvalUserSettings,
-				})
+			if collectUserApprovals {
+				if !approvalCriteria.OverridesFromOutgoingApprovals {
+					userApprovalsToCheck = append(userApprovalsToCheck, &UserApprovalsToCheck{
+						Address:              fromAddress,
+						Balances:             transferBalancesToCheck,
+						Outgoing:             true,
+						UserApprovalSettings: approvalUserSettings,
+					})
+				}
+
+				if !approvalCriteria.OverridesToIncomingApprovals {
+					userApprovalsToCheck = append(userApprovalsToCheck, &UserApprovalsToCheck{
+						Address:              toAddress,
+						Balances:             transferBalancesToCheck,
+						Outgoing:             false,
+						UserApprovalSettings: approvalUserSettings,
+					})
+				}
 			}
 
 			*eventTracking.ApprovalsUsed = append(*eventTracking.ApprovalsUsed, ApprovalsUsed{
 				ApprovalId:      approval.ApprovalId,
 				ApprovalLevel:   approvalLevel,
 				ApproverAddress: approverAddress,
-				Version:         approval.Version.String(),
+				Version:         formatUintDecimal(approval.Version),
 			})
 		}
 	}
@@ -1015,8 +1126,8 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 
 	// Handle max transfers tracking
 	if maxNumActive {
-		maxNumTransfersTrackerDetails.NumTransfers = maxNumTransfersTrackerDetails.NumTransfers.Add(sdkmath.NewUint(1))
-		if maxNumTransfers.GT(sdkmath.NewUint(0)) && maxNumTransfersTrackerDetails.NumTransfers.GT(maxNumTransfers) {
+		maxNumTransfersTrackerDetails.NumTransfers = maxNumTransfersTrackerDetails.NumTransfers.Add(oneUint)
+		if maxNumTransfers.GT(zeroUint) && maxNumTransfersTrackerDetails.NumTransfers.GT(maxNumTransfers) {
 			detErrMsg := fmt.Sprintf("exceeded max transfers allowed - %s", maxNumTransfers.String())
 			return detErrMsg, sdkerrors.Wrap(ErrDisallowedTransfer, detErrMsg)
 		}
@@ -1024,14 +1135,6 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 
 	// Handle event emission and store updates only for active trackers
 	if needToFetchApprovalTrackerDetails {
-		marshalToString := func(v interface{}) (string, error) {
-			data, err := json.Marshal(v)
-			if err != nil {
-				return "", err
-			}
-			return string(data), nil
-		}
-
 		isSameId := amountsActive && maxNumActive && amountsTrackerId == maxNumTransfersTrackerId
 		if isSameId {
 			mergedTracker := amountsTrackerDetails
@@ -1040,11 +1143,11 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 				mergedTracker.LastUpdatedAt = maxNumTransfersTrackerDetails.LastUpdatedAt
 			}
 
-			amountsStr, err := marshalToString(mergedTracker.Amounts)
+			amountsStr, err := marshalBalancesJSON(mergedTracker.Amounts)
 			if err != nil {
 				return "", err
 			}
-			numTransfersStr, err := marshalToString(mergedTracker.NumTransfers)
+			numTransfersStr, err := marshalUintJSON(mergedTracker.NumTransfers)
 			if err != nil {
 				return "", err
 			}
@@ -1079,11 +1182,11 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 			}
 		} else {
 			if amountsActive {
-				amountsStr, err := marshalToString(amountsTrackerDetails.Amounts)
+				amountsStr, err := marshalBalancesJSON(amountsTrackerDetails.Amounts)
 				if err != nil {
 					return "", err
 				}
-				amountsNumTransfersStr, err := marshalToString(amountsTrackerDetails.NumTransfers)
+				amountsNumTransfersStr, err := marshalUintJSON(amountsTrackerDetails.NumTransfers)
 				if err != nil {
 					return "", err
 				}
@@ -1119,11 +1222,11 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 			}
 
 			if maxNumActive {
-				maxNumTransfersAmountsStr, err := marshalToString(maxNumTransfersTrackerDetails.Amounts)
+				maxNumTransfersAmountsStr, err := marshalBalancesJSON(maxNumTransfersTrackerDetails.Amounts)
 				if err != nil {
 					return "", err
 				}
-				numTransfersStr, err := marshalToString(maxNumTransfersTrackerDetails.NumTransfers)
+				numTransfersStr, err := marshalUintJSON(maxNumTransfersTrackerDetails.NumTransfers)
 				if err != nil {
 					return "", err
 				}

@@ -20,6 +20,36 @@ import (
 
 // All the following CRUD operations must obey the key prefixes defined in keys.go.
 
+/****************************************KV STORE HELPERS****************************************/
+
+func (k Keeper) kvGet(ctx sdk.Context, key []byte) []byte {
+	bz, err := k.storeService.OpenKVStore(ctx).Get(key)
+	if err != nil {
+		panic(err)
+	}
+	return bz
+}
+
+func (k Keeper) kvSet(ctx sdk.Context, key, value []byte) {
+	if err := k.storeService.OpenKVStore(ctx).Set(key, value); err != nil {
+		panic(err)
+	}
+}
+
+func (k Keeper) kvHas(ctx sdk.Context, key []byte) bool {
+	ok, err := k.storeService.OpenKVStore(ctx).Has(key)
+	if err != nil {
+		panic(err)
+	}
+	return ok
+}
+
+func (k Keeper) kvDelete(ctx sdk.Context, key []byte) {
+	if err := k.storeService.OpenKVStore(ctx).Delete(key); err != nil {
+		panic(err)
+	}
+}
+
 /****************************************COLLECTIONS****************************************/
 
 // validateCollectionBeforeStore validates a collection before storing it
@@ -107,7 +137,7 @@ func (k Keeper) validateCollectionBeforeStore(ctx sdk.Context, collection *types
 
 // Sets a token in the store using BadgeKey ([]byte{0x01}) as the prefix. No check if store has key already.
 func (k Keeper) SetCollectionInStore(ctx sdk.Context, collection *types.TokenCollection, skipInvariants bool) error {
-	if collection == nil || collection.CollectionId.IsNil() || !collection.CollectionId.BigInt().IsUint64() {
+	if collection == nil || collection.CollectionId.IsNil() || !collection.CollectionId.BigIntMut().IsUint64() {
 		return sdkerrors.Wrap(types.ErrInvalidCollectionID, "collection ID must be a valid uint64")
 	}
 
@@ -134,19 +164,17 @@ func (k Keeper) SetCollectionInStore(ctx sdk.Context, collection *types.TokenCol
 		return sdkerrors.Wrap(err, "Marshal types.TokenCollection failed")
 	}
 
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(collectionStoreKey(collection.CollectionId), marshaled_token)
+	k.kvSet(ctx, collectionStoreKey(collection.CollectionId), marshaled_token)
 	return nil
 }
 
 // Gets a token from the store according to the collectionId.
 func (k Keeper) GetCollectionFromStore(ctx sdk.Context, collectionId sdkmath.Uint) (*types.TokenCollection, bool) {
 	var collection types.TokenCollection
-	if collectionId.IsNil() || !collectionId.BigInt().IsUint64() {
+	if collectionId.IsNil() || !collectionId.BigIntMut().IsUint64() {
 		return &collection, false
 	}
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	marshaled_collection := store.Get(collectionStoreKey(collectionId))
+	marshaled_collection := k.kvGet(ctx, collectionStoreKey(collectionId))
 
 	if len(marshaled_collection) == 0 {
 		return &collection, false
@@ -174,20 +202,18 @@ func (k Keeper) GetCollectionsFromStore(ctx sdk.Context) (collections []*types.T
 
 // StoreHasCollectionID determines whether the specified collectionId exists
 func (k Keeper) StoreHasCollectionID(ctx sdk.Context, collectionId sdkmath.Uint) bool {
-	if collectionId.IsNil() || !collectionId.BigInt().IsUint64() {
+	if collectionId.IsNil() || !collectionId.BigIntMut().IsUint64() {
 		return false
 	}
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	return store.Has(collectionStoreKey(collectionId))
+	return k.kvHas(ctx, collectionStoreKey(collectionId))
 }
 
 // DeleteCollectionFromStore deletes a token from the store.
 func (k Keeper) DeleteCollectionFromStore(ctx sdk.Context, collectionId sdkmath.Uint) {
-	if collectionId.IsNil() || !collectionId.BigInt().IsUint64() {
+	if collectionId.IsNil() || !collectionId.BigIntMut().IsUint64() {
 		return
 	}
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Delete(collectionStoreKey(collectionId))
+	k.kvDelete(ctx, collectionStoreKey(collectionId))
 }
 
 /****************************************USER BALANCES****************************************/
@@ -284,30 +310,28 @@ func (k Keeper) setUserBalanceInStoreWithCollection(ctx sdk.Context, balanceKey 
 	}
 
 	// Prevent accidental non-BitBadges addresses from being stored
-	balanceKeyDetails, err := GetDetailsFromBalanceKey(balanceKey)
+	_, balanceAddr, err := validateBalanceKeyAndExtractAddress(balanceKey)
 	if err != nil {
 		return sdkerrors.Wrapf(err, "invalid balance key format")
 	}
 
-	if types.IsMintAddress(balanceKeyDetails.address) {
+	if types.IsMintAddress(balanceAddr) {
 		return sdkerrors.Wrap(types.ErrInvalidRequest, "mint address cannot be stored")
 	}
 
-	if !types.IsTotalAddress(balanceKeyDetails.address) {
-		if err = types.ValidateAddress(balanceKeyDetails.address, false); err != nil {
+	if !types.IsTotalAddress(balanceAddr) {
+		if err = types.ValidateAddress(balanceAddr, false); err != nil {
 			return sdkerrors.Wrap(err, "Invalid address")
 		}
 	}
 
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(userBalanceStoreKey(balanceKey), marshaled_token_balance_info)
+	k.kvSet(ctx, userBalanceStoreKey(balanceKey), marshaled_token_balance_info)
 	return nil
 }
 
 // Gets a user balance from the store according to the balanceID.
 func (k Keeper) GetUserBalanceFromStore(ctx sdk.Context, balanceKey string) (*types.UserBalanceStore, bool) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	marshaled_token_balance_info := store.Get(userBalanceStoreKey(balanceKey))
+	marshaled_token_balance_info := k.kvGet(ctx, userBalanceStoreKey(balanceKey))
 
 	var UserBalance types.UserBalanceStore
 	if len(marshaled_token_balance_info) == 0 {
@@ -364,22 +388,19 @@ func (k Keeper) GetUserBalanceIdsFromStore(ctx sdk.Context) (ids []string) {
 
 // StoreHasUserBalanceID determines whether the specified user balanceID exists in the store
 func (k Keeper) StoreHasUserBalance(ctx sdk.Context, balanceKey string) bool {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	return store.Has(userBalanceStoreKey(balanceKey))
+	return k.kvHas(ctx, userBalanceStoreKey(balanceKey))
 }
 
 // DeleteUserBalanceFromStore deletes a user balance from the store.
 func (k Keeper) DeleteUserBalanceFromStore(ctx sdk.Context, balanceKey string) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Delete(userBalanceStoreKey(balanceKey))
+	k.kvDelete(ctx, userBalanceStoreKey(balanceKey))
 }
 
 /****************************************NEXT COLLECTION ID****************************************/
 
 // Gets the next collection ID.
 func (k Keeper) GetNextCollectionId(ctx sdk.Context) sdkmath.Uint {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	nextCollectionId := store.Get(nextCollectionIdKey())
+	nextCollectionId := k.kvGet(ctx, nextCollectionIdKey())
 	nextCollectionIdStr := string((nextCollectionId))
 	nextID := types.NewUintFromString(nextCollectionIdStr)
 	return nextID
@@ -387,8 +408,7 @@ func (k Keeper) GetNextCollectionId(ctx sdk.Context) sdkmath.Uint {
 
 // Sets the next asset ID. Should only be used in InitGenesis. Everything else should call IncrementNextAssetID()
 func (k Keeper) SetNextCollectionId(ctx sdk.Context, nextID sdkmath.Uint) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(nextCollectionIdKey(), []byte(nextID.String()))
+	k.kvSet(ctx, nextCollectionIdKey(), []byte(nextID.String()))
 }
 
 // allocateNextCollectionId reads the current next collection ID once, advances
@@ -443,30 +463,39 @@ func (k Keeper) IncrementNextAddressListCounter(ctx sdk.Context) error {
 /********************************************************************************/
 // Sets a usedClaimData in the store using UsedClaimDataKey ([]byte{0x07}) as the prefix. No check if store has key already.
 func (k Keeper) IncrementChallengeTrackerInStore(ctx sdk.Context, collectionId sdkmath.Uint, addressForChallenge string, approvalLevel string, approvalId, challengeId string, leafIndex sdkmath.Uint) (sdkmath.Uint, error) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
+	store := k.storeService.OpenKVStore(ctx)
 	key := ConstructUsedClaimChallengeKey(collectionId, addressForChallenge, approvalLevel, approvalId, challengeId, leafIndex)
-	currBytes := store.Get(usedClaimChallengeStoreKey(key))
+	storeKeyBytes := usedClaimChallengeStoreKey(key)
+	currBytes, err := store.Get(storeKeyBytes)
+	if err != nil {
+		panic(err)
+	}
 	if len(currBytes) == 0 {
 		legacyKey := constructLegacyUsedClaimChallengeKey(collectionId, addressForChallenge, approvalLevel, approvalId, challengeId, leafIndex)
-		currBytes = store.Get(usedClaimChallengeStoreKey(legacyKey))
-	}
-	curr := sdkmath.NewUint(0)
-	if currBytes != nil {
-		currUint, err := strconv.ParseUint(string((currBytes)), 10, 64)
+		currBytes, err = store.Get(usedClaimChallengeStoreKey(legacyKey))
 		if err != nil {
-			return sdkmath.NewUint(0), sdkerrors.Wrapf(err, "failed to parse num used")
+			panic(err)
+		}
+	}
+	curr := zeroUint
+	if currBytes != nil {
+		currUint, parseErr := strconv.ParseUint(string(currBytes), 10, 64)
+		if parseErr != nil {
+			return zeroUint, sdkerrors.Wrapf(parseErr, "failed to parse num used")
 		}
 
-		curr = sdkmath.NewUint(currUint)
+		curr = types.NewUintFromU64(currUint)
 	}
 
 	// Check for overflow before incrementing
 	if curr.Equal(sdkmath.NewUint(math.MaxUint64)) {
-		return sdkmath.NewUint(0), sdkerrors.Wrapf(types.ErrOverflow, "challenge tracker overflow: cannot increment beyond MaxUint64")
+		return zeroUint, sdkerrors.Wrapf(types.ErrOverflow, "challenge tracker overflow: cannot increment beyond MaxUint64")
 	}
 
 	incrementedNum := curr.AddUint64(1)
-	store.Set(usedClaimChallengeStoreKey(key), []byte(incrementedNum.String()))
+	if err := store.Set(storeKeyBytes, []byte(incrementedNum.String())); err != nil {
+		panic(err)
+	}
 	return incrementedNum, nil
 }
 
@@ -522,14 +551,12 @@ func (k Keeper) SetAddressListInStore(ctx sdk.Context, addressList types.Address
 		return sdkerrors.Wrap(err, "Marshal types.AddressList failed")
 	}
 
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(addressListStoreKey(addressList.ListId), marshaled_address_list)
+	k.kvSet(ctx, addressListStoreKey(addressList.ListId), marshaled_address_list)
 	return nil
 }
 
 func (k Keeper) GetAddressListFromStore(ctx sdk.Context, addressListId string) (types.AddressList, bool) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	marshaled_address_list := store.Get(addressListStoreKey(addressListId))
+	marshaled_address_list := k.kvGet(ctx, addressListStoreKey(addressListId))
 
 	var addressList types.AddressList
 	if len(marshaled_address_list) == 0 {
@@ -573,8 +600,7 @@ func (k Keeper) SetApprovalTrackerInStore(ctx sdk.Context, collectionId sdkmath.
 		return sdkerrors.Wrap(err, "Marshal types.ApprovalTracker failed")
 	}
 
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(approvalTrackerStoreKey(ConstructApprovalTrackerKey(collectionId, addressForApproval, approvalId, amountTrackerId, level, trackerType, address)), marshaled_transfer_tracker)
+	k.kvSet(ctx, approvalTrackerStoreKey(ConstructApprovalTrackerKey(collectionId, addressForApproval, approvalId, amountTrackerId, level, trackerType, address)), marshaled_transfer_tracker)
 	return nil
 }
 
@@ -584,17 +610,22 @@ func (k Keeper) SetApprovalTrackerInStoreViaKey(ctx sdk.Context, key string, app
 		return sdkerrors.Wrap(err, "Marshal types.ApprovalTracker failed")
 	}
 
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(approvalTrackerStoreKey(key), marshaled_transfer_tracker)
+	k.kvSet(ctx, approvalTrackerStoreKey(key), marshaled_transfer_tracker)
 	return nil
 }
 
 func (k Keeper) GetApprovalTrackerFromStore(ctx sdk.Context, collectionId sdkmath.Uint, addressForApproval string, approvalId string, amountTrackerId string, level string, trackerType string, address string) (types.ApprovalTracker, bool) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	marshaled_transfer_tracker := store.Get(approvalTrackerStoreKey(ConstructApprovalTrackerKey(collectionId, addressForApproval, approvalId, amountTrackerId, level, trackerType, address)))
+	store := k.storeService.OpenKVStore(ctx)
+	marshaled_transfer_tracker, err := store.Get(approvalTrackerStoreKey(ConstructApprovalTrackerKey(collectionId, addressForApproval, approvalId, amountTrackerId, level, trackerType, address)))
+	if err != nil {
+		panic(err)
+	}
 	if len(marshaled_transfer_tracker) == 0 {
 		// Preserve consumed limits from before v2. New writes isolate any legacy-colliding tuples.
-		marshaled_transfer_tracker = store.Get(approvalTrackerStoreKey(constructLegacyApprovalTrackerKey(collectionId, addressForApproval, approvalId, amountTrackerId, level, trackerType, address)))
+		marshaled_transfer_tracker, err = store.Get(approvalTrackerStoreKey(constructLegacyApprovalTrackerKey(collectionId, addressForApproval, approvalId, amountTrackerId, level, trackerType, address)))
+		if err != nil {
+			panic(err)
+		}
 	}
 
 	var approvalTracker types.ApprovalTracker
@@ -638,29 +669,37 @@ func (k Keeper) DeleteApprovalTrackerFromStore(ctx sdk.Context, collectionId sdk
 /** -------------------------------------- VERSION TRACKERS FOR APPROVAL IDS -------------------------------------- */
 
 func (k Keeper) IncrementApprovalVersion(ctx sdk.Context, collectionId sdkmath.Uint, approvalLevel string, approverAddress string, approvalId string) (sdkmath.Uint, error) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	version := store.Get(approvalVersionStoreKey(ConstructApprovalVersionKey(collectionId, approvalLevel, approverAddress, approvalId)))
+	store := k.storeService.OpenKVStore(ctx)
+	keyBytes := approvalVersionStoreKey(ConstructApprovalVersionKey(collectionId, approvalLevel, approverAddress, approvalId))
+	version, err := store.Get(keyBytes)
+	if err != nil {
+		panic(err)
+	}
 	if version == nil {
-		store.Set(approvalVersionStoreKey(ConstructApprovalVersionKey(collectionId, approvalLevel, approverAddress, approvalId)), []byte("0"))
-		return sdkmath.NewUint(0), nil
+		if err := store.Set(keyBytes, []byte("0")); err != nil {
+			panic(err)
+		}
+		return zeroUint, nil
 	} else {
 		versionUint, err := strconv.ParseUint(string(version), 10, 64)
 		if err != nil {
 			// Return error on parse failure to prevent silent data corruption
-			return sdkmath.NewUint(0), sdkerrors.Wrapf(err, "failed to parse approval version for collection %s, level %s, approver %s, approvalId %s", collectionId.String(), approvalLevel, approverAddress, approvalId)
+			return zeroUint, sdkerrors.Wrapf(err, "failed to parse approval version for collection %s, level %s, approver %s, approvalId %s", collectionId.String(), approvalLevel, approverAddress, approvalId)
 		}
 
 		versionUint++
-		newVersion := sdkmath.NewUint(versionUint)
-		store.Set(approvalVersionStoreKey(ConstructApprovalVersionKey(collectionId, approvalLevel, approverAddress, approvalId)), []byte(newVersion.String()))
+		newVersion := types.NewUintFromU64(versionUint)
+		var buf [24]byte
+		if err := store.Set(keyBytes, strconv.AppendUint(buf[:0], versionUint, 10)); err != nil {
+			panic(err)
+		}
 		return newVersion, nil
 	}
 }
 
 func (k Keeper) ResetApprovalVersion(ctx sdk.Context, collectionId sdkmath.Uint, approvalLevel string, approverAddress string, approvalId string) sdkmath.Uint {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(approvalVersionStoreKey(ConstructApprovalVersionKey(collectionId, approvalLevel, approverAddress, approvalId)), []byte("0"))
-	return sdkmath.NewUint(0)
+	k.kvSet(ctx, approvalVersionStoreKey(ConstructApprovalVersionKey(collectionId, approvalLevel, approverAddress, approvalId)), []byte("0"))
+	return zeroUint
 }
 
 func (k Keeper) GetApprovalTrackerVersionsFromStore(ctx sdk.Context) (versions []sdkmath.Uint, ids []string, err error) {
@@ -1281,20 +1320,17 @@ func (k Keeper) DeleteAllVotesForProposalWithDigest(ctx sdk.Context, collectionI
 
 // SetReservedProtocolAddressInStore sets a reserved protocol address in the store.
 func (k Keeper) SetReservedProtocolAddressInStore(ctx sdk.Context, address string, isReservedProtocol bool) error {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-
 	if isReservedProtocol {
-		store.Set(reservedProtocolAddressStoreKey(address), []byte{1})
+		k.kvSet(ctx, reservedProtocolAddressStoreKey(address), []byte{1})
 	} else {
-		store.Delete(reservedProtocolAddressStoreKey(address))
+		k.kvDelete(ctx, reservedProtocolAddressStoreKey(address))
 	}
 	return nil
 }
 
 // IsAddressReservedProtocolInStore checks if an address is a reserved protocol address.
 func (k Keeper) IsAddressReservedProtocolInStore(ctx sdk.Context, address string) bool {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	value := store.Get(reservedProtocolAddressStoreKey(address))
+	value := k.kvGet(ctx, reservedProtocolAddressStoreKey(address))
 	return len(value) > 0 && value[0] == 1
 }
 
@@ -1302,17 +1338,15 @@ func (k Keeper) IsAddressReservedProtocolInStore(ctx sdk.Context, address string
 
 // SetPoolAddressInCache stores a mapping of pool address to pool ID in the cache
 func (k Keeper) SetPoolAddressInCache(ctx sdk.Context, address string, poolId uint64) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
 	// Use big endian encoding for consistency with Cosmos SDK
 	key := make([]byte, 8)
 	binary.BigEndian.PutUint64(key, poolId)
-	store.Set(poolAddressCacheStoreKey(address), key)
+	k.kvSet(ctx, poolAddressCacheStoreKey(address), key)
 }
 
 // GetPoolIdFromAddressCache retrieves the pool ID for a given address from the cache
 func (k Keeper) GetPoolIdFromAddressCache(ctx sdk.Context, address string) (uint64, bool) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	value := store.Get(poolAddressCacheStoreKey(address))
+	value := k.kvGet(ctx, poolAddressCacheStoreKey(address))
 	if len(value) == 0 || len(value) != 8 {
 		return 0, false
 	}
@@ -1322,8 +1356,7 @@ func (k Keeper) GetPoolIdFromAddressCache(ctx sdk.Context, address string) (uint
 
 // RemovePoolAddressFromCache removes a pool address from the cache
 func (k Keeper) RemovePoolAddressFromCache(ctx sdk.Context, address string) {
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Delete(poolAddressCacheStoreKey(address))
+	k.kvDelete(ctx, poolAddressCacheStoreKey(address))
 }
 
 // GetAllReservedProtocolAddressesFromStore gets all reserved protocol addresses from the store.
@@ -1348,33 +1381,31 @@ func (k Keeper) GetAllReservedProtocolAddressesFromStore(ctx sdk.Context) []stri
 
 // SetCollectionStatsInStore stores collection stats by collection ID.
 func (k Keeper) SetCollectionStatsInStore(ctx sdk.Context, collectionId sdkmath.Uint, stats *types.CollectionStats) error {
-	if collectionId.IsNil() || !collectionId.BigInt().IsUint64() {
+	if collectionId.IsNil() || !collectionId.BigIntMut().IsUint64() {
 		return sdkerrors.Wrap(types.ErrInvalidCollectionID, "collection ID must be a valid uint64")
 	}
 	marshaled, err := k.cdc.Marshal(stats)
 	if err != nil {
 		return sdkerrors.Wrap(err, "Marshal types.CollectionStats failed")
 	}
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	store.Set(collectionStatsStoreKey(collectionId), marshaled)
+	k.kvSet(ctx, collectionStatsStoreKey(collectionId), marshaled)
 	return nil
 }
 
 // GetCollectionStatsFromStore returns collection stats by collection ID.
 // When not found, returns default zero stats and false.
 func (k Keeper) GetCollectionStatsFromStore(ctx sdk.Context, collectionId sdkmath.Uint) (*types.CollectionStats, bool) {
-	if collectionId.IsNil() || !collectionId.BigInt().IsUint64() {
+	if collectionId.IsNil() || !collectionId.BigIntMut().IsUint64() {
 		return &types.CollectionStats{
-			HolderCount: sdkmath.ZeroUint(),
+			HolderCount: zeroUint,
 			Balances:    []*types.Balance{},
 		}, false
 	}
-	store := runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx))
-	marshaled := store.Get(collectionStatsStoreKey(collectionId))
+	marshaled := k.kvGet(ctx, collectionStatsStoreKey(collectionId))
 
 	if len(marshaled) == 0 {
 		return &types.CollectionStats{
-			HolderCount: sdkmath.ZeroUint(),
+			HolderCount: zeroUint,
 			Balances:    []*types.Balance{},
 		}, false
 	}

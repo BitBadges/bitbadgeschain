@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -27,6 +28,16 @@ func EmitMessageAndIndexerEvents(ctx sdk.Context, attributes ...sdk.Attribute) {
 // prevent DoS attacks. The data in messages is public blockchain data anyway, so there's no
 // security concern with including it in events.
 func MarshalMessageForEvent(msg interface{}) (string, error) {
+	if transferMsg, ok := msg.(*types.MsgTransferTokens); ok {
+		s, handled, err := tryMarshalMsgTransferTokensJSON(transferMsg)
+		if err != nil {
+			return "", fmt.Errorf("failed to marshal message: %w", err)
+		}
+		if handled {
+			return s, nil
+		}
+	}
+
 	msgBytes, err := json.Marshal(msg)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal message: %w", err)

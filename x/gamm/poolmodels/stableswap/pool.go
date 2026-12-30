@@ -9,6 +9,7 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 
+	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/poolmodels/internal/cfmm_common"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
@@ -67,7 +68,7 @@ func NewStableswapPool(poolId uint64,
 }
 
 func (p Pool) GetAddress() sdk.AccAddress {
-	addr, err := sdk.AccAddressFromBech32(p.Address)
+	addr, err := bech32fast.AccAddressFromBech32(p.Address)
 	if err != nil {
 		panic(fmt.Sprintf("could not bech32 decode address of pool with id: %d", p.GetId()))
 	}

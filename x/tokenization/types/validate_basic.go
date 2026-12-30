@@ -4,15 +4,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
-	"sync/atomic"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
+	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
@@ -201,117 +200,15 @@ func ValidateApprovalId(approvalId string) error {
 	return nil
 }
 
-var bech32LowerCharset = func() [256]uint8 {
-	var t [256]uint8
-	for i := range t {
-		t[i] = 0xFF
-	}
-	const charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-	for i := 0; i < len(charset); i++ {
-		t[charset[i]] = uint8(i)
-	}
-	return t
-}()
-
-func bech32PolymodStep(chk uint32) uint32 {
-	b := chk >> 25
-	chk = (chk & 0x1ffffff) << 5
-	if b&1 != 0 {
-		chk ^= 0x3b6a57b2
-	}
-	if b&2 != 0 {
-		chk ^= 0x26508e6d
-	}
-	if b&4 != 0 {
-		chk ^= 0x1ea119fa
-	}
-	if b&8 != 0 {
-		chk ^= 0x3d4233dd
-	}
-	if b&16 != 0 {
-		chk ^= 0x2a1462b3
-	}
-	return chk
-}
-
-var defaultSDKConfig atomic.Pointer[sdk.Config]
-
-// getSDKConfigFast returns the process-scoped *sdk.Config without invoking
-// os.Executable/os.Hostname syscalls or locking the global registry mutex when
-// COSMOS_SDK_CONFIG_SCOPE is unset (the default for all nodes and standard tests).
-// Because Cosmos SDK never replaces or deletes configRegistry entries for a process,
-// returning the cached pointer preserves live visibility of any unsealed mutations.
+// getSDKConfigFast delegates to the shared process-scoped *sdk.Config fast path.
 func getSDKConfigFast() *sdk.Config {
-	if os.Getenv(sdk.EnvConfigScope) != "" {
-		return sdk.GetConfig()
-	}
-	if cfg := defaultSDKConfig.Load(); cfg != nil {
-		return cfg
-	}
-	cfg := sdk.GetConfig()
-	defaultSDKConfig.Store(cfg)
-	return cfg
+	return bech32fast.GetSDKConfigFast()
 }
 
-// isValidCanonicalLowerBech32AccAddr performs a zero-allocation stack verification
-// of a canonical lowercase Bech32 account address matching sdk.AccAddressFromBech32
-// + accAddr.String() == address when no custom AddressVerifier is configured.
-// Any failure or edge case falls back to the standard SDK path for exact error parity.
+// isValidCanonicalLowerBech32AccAddr delegates to the shared zero-allocation stack
+// Bech32 account address verifier.
 func isValidCanonicalLowerBech32AccAddr(address string) bool {
-	cfg := getSDKConfigFast()
-	if cfg.GetAddressVerifier() != nil {
-		return false
-	}
-	prefix := cfg.GetBech32AccountAddrPrefix()
-	pLen := len(prefix)
-	// Max length 1023 matches cosmos-sdk/types/bech32.DecodeAndConvert.
-	// Minimum: prefix + '1' + at least 2 data chars (1 byte) + 6 checksum chars.
-	if pLen == 0 || len(address) > 1023 || len(address) < pLen+9 {
-		return false
-	}
-	if address[pLen] != '1' || !strings.HasPrefix(address, prefix) {
-		return false
-	}
-
-	chk := uint32(1)
-	for i := 0; i < pLen; i++ {
-		c := prefix[i]
-		if c < 33 || c > 126 || (c >= 'A' && c <= 'Z') {
-			return false
-		}
-		chk = bech32PolymodStep(chk) ^ uint32(c>>5)
-	}
-	chk = bech32PolymodStep(chk)
-	for i := 0; i < pLen; i++ {
-		chk = bech32PolymodStep(chk) ^ uint32(prefix[i]&31)
-	}
-
-	dataStart := pLen + 1
-	dataLen := len(address) - dataStart - 6
-	for i := dataStart; i < len(address); i++ {
-		v := bech32LowerCharset[address[i]]
-		if v == 0xFF {
-			return false
-		}
-		chk = bech32PolymodStep(chk) ^ uint32(v)
-	}
-	if chk != 1 {
-		return false
-	}
-
-	totalBits := dataLen * 5
-	remBits := totalBits % 8
-	if remBits >= 5 {
-		return false
-	}
-	if remBits > 0 {
-		lastVal := bech32LowerCharset[address[dataStart+dataLen-1]]
-		if lastVal&((uint8(1)<<remBits)-1) != 0 {
-			return false
-		}
-	}
-	byteLen := totalBits / 8
-	return byteLen >= 1 && byteLen <= 255
+	return bech32fast.IsValidCanonicalLowerAccAddr(address)
 }
 
 func ValidateAddress(address string, alowMint bool) error {

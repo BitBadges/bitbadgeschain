@@ -208,40 +208,54 @@ func CollectionReviewItems(collection *types.TokenCollection, approvalChanges []
 
 // TransferReviewItems generates advisory review strings for token transfers.
 func TransferReviewItems(approvalsUsed []ApprovalsUsed) []string {
-	items := []string{}
-
-	for _, au := range approvalsUsed {
-		items = append(items, fmt.Sprintf("Transfer used approval '%s' (level: %s, version: %s)", au.ApprovalId, au.ApprovalLevel, au.Version))
+	if len(approvalsUsed) == 0 {
+		return []string{}
 	}
-
+	items := make([]string, len(approvalsUsed))
+	for i := range approvalsUsed {
+		au := &approvalsUsed[i]
+		items[i] = "Transfer used approval '" + au.ApprovalId + "' (level: " + au.ApprovalLevel + ", version: " + au.Version + ")"
+	}
 	return items
 }
 
 // ConvertApprovalsUsedToProto converts the Go-only ApprovalsUsed to proto types.
 func ConvertApprovalsUsedToProto(approvalsUsed []ApprovalsUsed) []*types.ApprovalUsed {
+	if len(approvalsUsed) == 0 {
+		return []*types.ApprovalUsed{}
+	}
+	slab := make([]types.ApprovalUsed, len(approvalsUsed))
 	result := make([]*types.ApprovalUsed, len(approvalsUsed))
-	for i, au := range approvalsUsed {
-		result[i] = &types.ApprovalUsed{
+	for i := range approvalsUsed {
+		au := &approvalsUsed[i]
+		slab[i] = types.ApprovalUsed{
 			ApprovalId:      au.ApprovalId,
 			ApprovalLevel:   au.ApprovalLevel,
 			ApproverAddress: au.ApproverAddress,
 			Version:         au.Version,
 		}
+		result[i] = &slab[i]
 	}
 	return result
 }
 
 // ConvertCoinTransfersToProto converts the Go-only CoinTransfers to proto types.
 func ConvertCoinTransfersToProto(coinTransfers []CoinTransfers) []*types.CoinTransferProto {
+	if len(coinTransfers) == 0 {
+		return []*types.CoinTransferProto{}
+	}
+	slab := make([]types.CoinTransferProto, len(coinTransfers))
 	result := make([]*types.CoinTransferProto, len(coinTransfers))
-	for i, ct := range coinTransfers {
-		result[i] = &types.CoinTransferProto{
+	for i := range coinTransfers {
+		ct := &coinTransfers[i]
+		slab[i] = types.CoinTransferProto{
 			From:          ct.From,
 			To:            ct.To,
 			Amount:        ct.Amount,
 			Denom:         ct.Denom,
 			IsProtocolFee: ct.IsProtocolFee,
 		}
+		result[i] = &slab[i]
 	}
 	return result
 }

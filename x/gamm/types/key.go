@@ -1,11 +1,10 @@
 package types
 
 import (
+	"encoding/binary"
 	"fmt"
 	"strconv"
 	"strings"
-
-	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
 const (
@@ -56,21 +55,36 @@ func GetPoolIdFromShareDenom(denom string) (uint64, error) {
 }
 
 func GetDenomPrefix(denom string) []byte {
-	return append(KeyTotalLiquidity, []byte(denom)...)
+	key := make([]byte, len(KeyTotalLiquidity)+len(denom))
+	copy(key, KeyTotalLiquidity)
+	copy(key[len(KeyTotalLiquidity):], denom)
+	return key
 }
 
 func GetPoolShareDenom(poolId uint64) string {
-	return fmt.Sprintf("%s%d", GAMMTokenPrefix, poolId)
+	var buf [32]byte
+	b := append(buf[:0], GAMMTokenPrefix...)
+	b = strconv.AppendUint(b, poolId, 10)
+	return string(b)
 }
 
 func GetKeyPrefixPools(poolId uint64) []byte {
-	return append(KeyPrefixPools, sdk.Uint64ToBigEndian(poolId)...)
+	key := make([]byte, len(KeyPrefixPools)+8)
+	copy(key, KeyPrefixPools)
+	binary.BigEndian.PutUint64(key[len(KeyPrefixPools):], poolId)
+	return key
 }
 
 func GetKeyPrefixMigrationInfoBalancerPool(balancerPoolId uint64) []byte {
-	return append(KeyPrefixMigrationInfoBalancerPool, sdk.Uint64ToBigEndian(balancerPoolId)...)
+	key := make([]byte, len(KeyPrefixMigrationInfoBalancerPool)+8)
+	copy(key, KeyPrefixMigrationInfoBalancerPool)
+	binary.BigEndian.PutUint64(key[len(KeyPrefixMigrationInfoBalancerPool):], balancerPoolId)
+	return key
 }
 
 func GetKeyPrefixMigrationInfoPoolCLPool(concentratedPoolId uint64) []byte {
-	return append(KeyPrefixMigrationInfoCLPool, sdk.Uint64ToBigEndian(concentratedPoolId)...)
+	key := make([]byte, len(KeyPrefixMigrationInfoCLPool)+8)
+	copy(key, KeyPrefixMigrationInfoCLPool)
+	binary.BigEndian.PutUint64(key[len(KeyPrefixMigrationInfoCLPool):], concentratedPoolId)
+	return key
 }
