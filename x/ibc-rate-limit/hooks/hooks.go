@@ -244,56 +244,6 @@ func (h *RateLimitOverrideHooks) SendPacketOverride(i ibchooks.ICS4Middleware, c
 	return seq, err
 }
 
-// recordPendingSend stores, per limit, the window the outbound debit landed in
-// so that a later error ack or timeout can refund exactly that debit. Must run
-// after updateTrackingAfterTransfer, which resets expired windows.
-func (h *RateLimitOverrideHooks) recordPendingSend(ctx sdk.Context, sourcePort, sourceChannel string, sequence uint64, denom, senderAddr string) {
-	h.recordPendingTransfer(ctx, sourcePort, sourceChannel, sequence, denom, senderAddr, false)
-}
-
-// pendingScopeForConfig namespaces wildcard config pending-window records
-// separately from exact-channel config records so both can coexist for the
-// same packet and timeframe without overwriting each other.
-func pendingScopeForConfig(baseScope string, config *types.RateLimitConfig) string {
-	if config.ChannelId == "" {
-		return baseScope + ":*"
-	}
-	return baseScope
-}
-
-func (h *RateLimitOverrideHooks) recordPendingTransfer(ctx sdk.Context, sourcePort, sourceChannel string, sequence uint64, denom, senderAddr string, incoming bool) {
-	setWindow := h.keeper.SetPendingSendWindow
-	if incoming {
-		setWindow = h.keeper.SetPendingReceiveWindow
-	}
-	params := h.keeper.GetParams(ctx)
-	configs := params.FindMatchingConfigs(sourceChannel, denom)
-	if len(configs) == 0 {
-		return
-	}
-
-	for _, config := range configs {
-		flowChannel := config.FlowChannelID(sourceChannel)
-		supplyScope := pendingScopeForConfig(types.PendingSendScopeSupplyShift, config)
-		addrScope := pendingScopeForConfig(types.PendingSendScopeAddress, config)
-
-		for _, limit := range config.SupplyShiftLimits {
-			if limit.MaxAmount.IsZero() {
-				continue
-			}
-			window, _ := h.keeper.GetChannelFlowWindowWithTimeframe(ctx, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-			setWindow(ctx, sourcePort, sourceChannel, sequence, supplyScope, limit.TimeframeType, limit.TimeframeDuration, window.WindowStart)
-		}
-
-		if senderAddr != "" {
-			for _, limit := range config.AddressLimits {
-				window, _ := h.keeper.GetAddressTransferWindow(ctx, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
-				setWindow(ctx, sourcePort, sourceChannel, sequence, addrScope, limit.TimeframeType, limit.TimeframeDuration, window.WindowStart)
-			}
-		}
-	}
-}
-
 // OnAcknowledgementPacketOverride refunds outbound quota when the counterparty
 // returns an error acknowledgement. A failed ACK means the sent tokens are
 // refunded to the sender by the transfer module, so the quota we consumed on
@@ -385,8 +335,8 @@ func (h *RateLimitOverrideHooks) refundTransferTracking(ctx sdk.Context, packet 
 
 	for _, config := range configs {
 		flowChannel := config.FlowChannelID(sourceChannel)
-		supplyScope := pendingScopeForConfig(types.PendingSendScopeSupplyShift, config)
-		addrScope := pendingScopeForConfig(types.PendingSendScopeAddress, config)
+		supplyScope := keeper.PendingScopeForConfig(types.PendingSendScopeSupplyShift, config)
+		addrScope := keeper.PendingScopeForConfig(types.PendingSendScopeAddress, config)
 
 		// Reverse supply shift tracking. Outflow added amount.Neg(); undo by adding amount.
 		for _, limit := range config.SupplyShiftLimits {
@@ -441,11 +391,6 @@ func (h *RateLimitOverrideHooks) refundTransferTracking(ctx sdk.Context, packet 
 	// Unique-sender tracking is not reversed: we cannot know whether this sender
 	// had other in-window transfers, and the cost of an over-count is a slightly
 	// tighter limit, not a quota drain.
-}
-
-// updateTrackingAfterTransfer updates all tracking across every matching config after a successful transfer
-func (h *RateLimitOverrideHooks) updateTrackingAfterTransfer(ctx sdk.Context, channelID, denom string, amount sdkmath.Int, isInflow bool, senderAddr string) {
-	h.keeper.ApplyTransferTracking(ctx, "", channelID, 0, denom, amount, isInflow, senderAddr, false, nil)
 }
 
 // extractDenomFromPacketOnRecv extracts the local denom from a received packet

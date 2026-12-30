@@ -202,13 +202,30 @@ func (k Keeper) HasUniqueSender(ctx sdk.Context, channelID, denom, senderAddr st
 
 // SetUniqueSenders sets the legacy unique senders record for a channel, denom,
 // and timeframe (retained for backward compatibility and legacy state tests).
-// Clears any v37 count metadata key so the legacy record is authoritative until
-// promoted or rolled over.
+// Clears any v37 count metadata key and cleans up or queues its 0x0a markers so
+// 0x09/0x0a parity is never violated if the legacy record is later promoted.
 func (k Keeper) SetUniqueSenders(ctx sdk.Context, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, senders types.UniqueSenders) {
 	markMutated(ctx)
 	store := ctx.KVStore(k.storeKey)
 	countKey := types.UniqueSenderCountKey(channelID, denom, int32(timeframeType), timeframeDuration)
-	if store.Has(countKey) {
+	if metaBz := store.Get(countKey); metaBz != nil {
+		if oldStart, _, oldCount, ok := types.DecodeUniqueSenderMeta(metaBz); ok && oldCount > 0 {
+			curWin, hasCurWin := k.getUniqueSendersWindow(store, channelID, denom, timeframeType, timeframeDuration)
+			if hasCurWin && curWin.WindowStart == oldStart {
+				prefix := types.UniqueSenderMemberWindowPrefix(channelID, denom, int32(timeframeType), timeframeDuration, oldStart)
+				it := storetypes.KVStorePrefixIterator(store, prefix)
+				var keys [][]byte
+				for ; it.Valid(); it.Next() {
+					keys = append(keys, append([]byte(nil), it.Key()...))
+				}
+				it.Close()
+				for _, key := range keys {
+					store.Delete(key)
+				}
+			} else {
+				store.Set(types.StaleUniqueSendersWindowKey(channelID, denom, int32(timeframeType), timeframeDuration, oldStart), uniqueSenderMarkerValue)
+			}
+		}
 		store.Delete(countKey)
 	}
 	key := types.UniqueSendersKey(channelID, denom, int32(timeframeType), timeframeDuration)
@@ -315,7 +332,7 @@ func (k Keeper) checkUniqueSenderLimit(
 					snap.SenderExists = false
 					return snap, int64(0) < limit.MaxUniqueSenders
 				}
-				if int64(count) >= limit.MaxUniqueSenders {
+				if limit.MaxUniqueSenders < 0 || count >= uint64(limit.MaxUniqueSenders) {
 					memberKey := types.UniqueSenderMemberKey(flowChannel, denom, int32(limit.TimeframeType), limit.TimeframeDuration, winStart, senderAddr)
 					exists := store.Has(memberKey)
 					snap.SenderChecked = true
@@ -544,8 +561,15 @@ func (k Keeper) SetUniqueSendersWindow(ctx sdk.Context, channelID, denom string,
 	k.setUniqueSendersWindowRaw(store, channelID, denom, timeframeType, timeframeDuration, window)
 	countKey := types.UniqueSenderCountKey(channelID, denom, int32(timeframeType), timeframeDuration)
 	if metaBz := store.Get(countKey); metaBz != nil {
-		if oldStart, _, oldCount, ok := types.DecodeUniqueSenderMeta(metaBz); ok && oldStart == window.WindowStart {
-			store.Set(countKey, types.EncodeUniqueSenderMeta(window.WindowStart, window.WindowDuration, oldCount))
+		if oldStart, _, oldCount, ok := types.DecodeUniqueSenderMeta(metaBz); ok {
+			if oldStart == window.WindowStart {
+				store.Set(countKey, types.EncodeUniqueSenderMeta(window.WindowStart, window.WindowDuration, oldCount))
+			} else {
+				if oldCount > 0 {
+					store.Set(types.StaleUniqueSendersWindowKey(channelID, denom, int32(timeframeType), timeframeDuration, oldStart), uniqueSenderMarkerValue)
+				}
+				store.Delete(countKey)
+			}
 		} else {
 			store.Delete(countKey)
 		}
@@ -592,21 +616,24 @@ func (k Keeper) ResetUniqueSendersWindow(ctx sdk.Context, channelID, denom strin
 	}
 }
 
-// PruneStaleUniqueSenderWindows deletes up to maxDeletes expired unique-sender
-// membership markers (0x0a) queued under KeyPrefixStaleUniqueSendersWindow (0x0b)
-// in deterministic lexicographical order.
+// PruneStaleUniqueSenderWindows deletes expired unique-sender membership
+// markers (0x0a) and stale-window queue entries (0x0b) in deterministic
+// lexicographical order. Total KV delete operations (including empty or
+// clock-rewind-skipped 0x0b entries) are unconditionally bounded by maxDeletes.
+// Returns the number of expired member markers (0x0a) deleted.
 func (k Keeper) PruneStaleUniqueSenderWindows(ctx sdk.Context, maxDeletes int) int {
 	if maxDeletes <= 0 {
 		return 0
 	}
 	store := ctx.KVStore(k.storeKey)
-	deleted := 0
+	ops := 0
+	deletedMembers := 0
 
-	for deleted < maxDeletes {
+	for ops < maxDeletes {
 		staleIt := storetypes.KVStorePrefixIterator(store, types.KeyPrefixStaleUniqueSendersWindow)
 		if !staleIt.Valid() {
 			staleIt.Close()
-			return deleted
+			return deletedMembers
 		}
 		staleKey := append([]byte(nil), staleIt.Key()...)
 		staleIt.Close()
@@ -623,6 +650,7 @@ func (k Keeper) PruneStaleUniqueSenderWindows(ctx sdk.Context, maxDeletes int) i
 					if activeStart, _, _, ok := types.DecodeUniqueSenderMeta(metaBz); ok && activeStart == staleStart {
 						markMutated(ctx)
 						store.Delete(staleKey)
+						ops++
 						continue
 					}
 				}
@@ -634,7 +662,7 @@ func (k Keeper) PruneStaleUniqueSenderWindows(ctx sdk.Context, maxDeletes int) i
 		memberPrefix = append(memberPrefix, suffix...)
 		memberPrefix = append(memberPrefix, '|')
 
-		remaining := maxDeletes - deleted
+		remaining := maxDeletes - ops
 		keys := make([][]byte, 0, remaining)
 		memberIt := storetypes.KVStorePrefixIterator(store, memberPrefix)
 		for ; memberIt.Valid() && len(keys) < remaining; memberIt.Next() {
@@ -647,16 +675,18 @@ func (k Keeper) PruneStaleUniqueSenderWindows(ctx sdk.Context, maxDeletes int) i
 		for _, key := range keys {
 			store.Delete(key)
 		}
-		deleted += len(keys)
+		deletedMembers += len(keys)
+		ops += len(keys)
 
 		if !moreLeft {
 			store.Delete(staleKey)
+			ops++
 		} else {
 			break
 		}
 	}
 
-	return deleted
+	return deletedMembers
 }
 
 func (k Keeper) getAddressTransferData(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.AddressTransferData, bool) {

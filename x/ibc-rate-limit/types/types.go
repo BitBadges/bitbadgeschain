@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"strings"
 
 	channeltypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/04-channel/types"
 	ibcexported "github.com/lfdt-ibc/ibc-go/v11/modules/core/exported"
@@ -51,6 +52,12 @@ func (c RateLimitConfig) Validate() error {
 	// Denom must always be specified (no empty denoms allowed)
 	if c.Denom == "" {
 		return fmt.Errorf("denom must be specified (empty denoms are not allowed)")
+	}
+	if strings.ContainsRune(c.ChannelId, '|') {
+		return fmt.Errorf("channel_id must not contain delimiter '|': %q", c.ChannelId)
+	}
+	if strings.ContainsRune(c.Denom, '|') {
+		return fmt.Errorf("denom must not contain delimiter '|': %q", c.Denom)
 	}
 
 	type timeframeKey struct {

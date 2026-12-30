@@ -299,3 +299,130 @@ func TestV37PruneClockRewindGuard(t *testing.T) {
 	require.Nil(t, ctx.KVStore(storeKey).Get(staleKey), "stale queue entry matching active window should be cleared")
 	require.True(t, k.HasUniqueSender(ctx, channelID, denom, "cosmos1alice", tfType, tfDur))
 }
+
+func TestV37PruneBoundedForEmptyStaleEntries(t *testing.T) {
+	k, storeKey, ctx := setupV37Keeper(t)
+	store := ctx.KVStore(storeKey)
+
+	const totalEntries = 500
+	const batchLimit = 100
+	for i := 0; i < totalEntries; i++ {
+		staleKey := types.StaleUniqueSendersWindowKey("channel-0", "uatom", int32(types.TimeframeType_TIMEFRAME_TYPE_BLOCK), 10, int64(i+1))
+		store.Set(staleKey, []byte{1})
+	}
+
+	countStale := func() int {
+		it := storetypes.KVStorePrefixIterator(store, types.KeyPrefixStaleUniqueSendersWindow)
+		defer it.Close()
+		n := 0
+		for ; it.Valid(); it.Next() {
+			n++
+		}
+		return n
+	}
+
+	require.Equal(t, totalEntries, countStale())
+	for step := 1; step <= totalEntries/batchLimit; step++ {
+		deletedMembers := k.PruneStaleUniqueSenderWindows(ctx, batchLimit)
+		require.Equal(t, 0, deletedMembers)
+		require.Equal(t, totalEntries-step*batchLimit, countStale(),
+			"step %d must delete strictly %d empty 0x0b entries", step, batchLimit)
+	}
+	require.Equal(t, 0, countStale())
+}
+
+func TestV37SetUniqueSenders_MaintainsMarkerParity(t *testing.T) {
+	k, storeKey, ctx := setupV37Keeper(t)
+	store := ctx.KVStore(storeKey)
+	channelID := "channel-0"
+	denom := "uatom"
+	tfType := types.TimeframeType_TIMEFRAME_TYPE_BLOCK
+	tfDur := int64(100)
+
+	// 1. Same-windowStart overwrite: v37 markers must be deleted immediately so
+	// promoting the new legacy list preserves exact count == actual markers.
+	k.AddUniqueSender(ctx, channelID, denom, "cosmos1oldA", tfType, tfDur)
+	k.AddUniqueSender(ctx, channelID, denom, "cosmos1oldB", tfType, tfDur)
+	winStart := ctx.BlockHeight()
+
+	k.SetUniqueSenders(ctx, channelID, denom, tfType, tfDur, types.UniqueSenders{Senders: []string{"cosmos1newA"}})
+	require.Nil(t, store.Get(types.UniqueSenderCountKey(channelID, denom, int32(tfType), tfDur)))
+
+	// Old 0x0a markers at the same windowStart must be gone immediately.
+	it := storetypes.KVStorePrefixIterator(store, types.UniqueSenderMemberWindowPrefix(channelID, denom, int32(tfType), tfDur, winStart))
+	require.False(t, it.Valid(), "same-window 0x0a markers must be deleted on SetUniqueSenders")
+	it.Close()
+
+	// Promoting by adding cosmos1newB must produce exact count=2 matching 2 markers.
+	k.AddUniqueSender(ctx, channelID, denom, "cosmos1newB", tfType, tfDur)
+	cnt, ok := k.GetUniqueSenderCount(ctx, channelID, denom, tfType, tfDur)
+	require.True(t, ok)
+	require.Equal(t, uint64(2), cnt)
+	got, _ := k.GetUniqueSenders(ctx, channelID, denom, tfType, tfDur)
+	require.Equal(t, []string{"cosmos1newA", "cosmos1newB"}, got.Senders)
+
+	// 2. Different-windowStart overwrite: old markers must be queued in 0x0b.
+	// Simulate 0x04 pointing to a different windowStart than 0x09.
+	store.Set(types.UniqueSendersWindowKey(channelID, denom, int32(tfType), tfDur),
+		codec.NewProtoCodec(codectypes.NewInterfaceRegistry()).MustMarshal(&types.ChannelFlowWindow{WindowStart: winStart + 50, WindowDuration: tfDur}))
+	k.SetUniqueSenders(ctx, channelID, denom, tfType, tfDur, types.UniqueSenders{Senders: []string{"cosmos1other"}})
+	staleKey := types.StaleUniqueSendersWindowKey(channelID, denom, int32(tfType), tfDur, winStart)
+	require.NotNil(t, store.Get(staleKey), "old windowStart markers must be queued in 0x0b")
+	require.Equal(t, 2, k.PruneStaleUniqueSenderWindows(ctx, 100))
+	require.Nil(t, store.Get(staleKey))
+}
+
+func TestV37SetUniqueSendersWindow_QueuesStaleMarkersOnWindowChange(t *testing.T) {
+	k, storeKey, ctx := setupV37Keeper(t)
+	store := ctx.KVStore(storeKey)
+	channelID := "channel-0"
+	denom := "uatom"
+	tfType := types.TimeframeType_TIMEFRAME_TYPE_BLOCK
+	tfDur := int64(100)
+
+	k.AddUniqueSender(ctx, channelID, denom, "cosmos1alice", tfType, tfDur)
+	k.AddUniqueSender(ctx, channelID, denom, "cosmos1bob", tfType, tfDur)
+	oldStart := ctx.BlockHeight()
+
+	// Shift windowStart via SetUniqueSendersWindow.
+	k.SetUniqueSendersWindow(ctx, channelID, denom, tfType, tfDur, types.ChannelFlowWindow{
+		WindowStart:    oldStart + 50,
+		WindowDuration: tfDur,
+	})
+
+	require.Nil(t, store.Get(types.UniqueSenderCountKey(channelID, denom, int32(tfType), tfDur)),
+		"0x09 metadata must be deleted when windowStart changes")
+	staleKey := types.StaleUniqueSendersWindowKey(channelID, denom, int32(tfType), tfDur, oldStart)
+	require.NotNil(t, store.Get(staleKey), "old windowStart must be queued under 0x0b")
+
+	// Pruning must delete both old markers and clear the 0x0b entry.
+	require.Equal(t, 2, k.PruneStaleUniqueSenderWindows(ctx, 100))
+	require.Nil(t, store.Get(staleKey))
+	it := storetypes.KVStorePrefixIterator(store, types.UniqueSenderMemberWindowPrefix(channelID, denom, int32(tfType), tfDur, oldStart))
+	require.False(t, it.Valid())
+	it.Close()
+}
+
+func TestV37RateLimitConfigRejectsPipeDelimiter(t *testing.T) {
+	k, _, ctx := setupV37Keeper(t)
+
+	badChannel := types.Params{
+		RateLimits: []types.RateLimitConfig{{
+			ChannelId: "channel-0|extra",
+			Denom:     "uatom",
+		}},
+	}
+	require.Error(t, badChannel.Validate())
+	require.Contains(t, badChannel.Validate().Error(), "channel_id")
+	require.Error(t, k.SetParams(ctx, badChannel))
+
+	badDenom := types.Params{
+		RateLimits: []types.RateLimitConfig{{
+			ChannelId: "channel-0",
+			Denom:     "uatom|evil",
+		}},
+	}
+	require.Error(t, badDenom.Validate())
+	require.Contains(t, badDenom.Validate().Error(), "denom")
+	require.Error(t, k.SetParams(ctx, badDenom))
+}

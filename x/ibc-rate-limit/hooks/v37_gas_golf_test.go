@@ -340,8 +340,8 @@ func legacyOnRecvPacketOverride(
 		params3 := getParams()
 		for _, cfg := range params3.FindMatchingConfigs(channelID, denom) {
 			flowCh := cfg.FlowChannelID(channelID)
-			sScope := pendingScopeForConfig(ratelimittypes.PendingSendScopeSupplyShift, cfg)
-			aScope := pendingScopeForConfig(ratelimittypes.PendingSendScopeAddress, cfg)
+			sScope := keeper.PendingScopeForConfig(ratelimittypes.PendingSendScopeSupplyShift, cfg)
+			aScope := keeper.PendingScopeForConfig(ratelimittypes.PendingSendScopeAddress, cfg)
 			for _, limit := range cfg.SupplyShiftLimits {
 				if limit.MaxAmount.IsZero() {
 					continue

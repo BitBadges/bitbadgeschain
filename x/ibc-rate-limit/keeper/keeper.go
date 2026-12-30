@@ -411,7 +411,10 @@ func (k Keeper) getParamsFromStore(store storetypes.KVStore) types.Params {
 	return params
 }
 
-func pendingScopeForConfig(baseScope string, config *types.RateLimitConfig) string {
+// PendingScopeForConfig namespaces wildcard config pending-window records
+// separately from exact-channel config records so both can coexist for the
+// same packet and timeframe without overwriting each other.
+func PendingScopeForConfig(baseScope string, config *types.RateLimitConfig) string {
 	if config.ChannelId == "" {
 		return baseScope + ":*"
 	}
@@ -458,8 +461,8 @@ func (k Keeper) ApplyTransferTracking(
 		for i := range snap.Configs {
 			cfgSnap := &snap.Configs[i]
 			flowChannel := cfgSnap.FlowChannel
-			supplyScope := pendingScopeForConfig(types.PendingSendScopeSupplyShift, cfgSnap.Config)
-			addrScope := pendingScopeForConfig(types.PendingSendScopeAddress, cfgSnap.Config)
+			supplyScope := PendingScopeForConfig(types.PendingSendScopeSupplyShift, cfgSnap.Config)
+			addrScope := PendingScopeForConfig(types.PendingSendScopeAddress, cfgSnap.Config)
 
 			for _, s := range cfgSnap.SupplyShifts {
 				var windowStart int64
@@ -531,8 +534,8 @@ func (k Keeper) ApplyTransferTracking(
 
 	for _, config := range configs {
 		flowChannel := config.FlowChannelID(channelID)
-		supplyScope := pendingScopeForConfig(types.PendingSendScopeSupplyShift, config)
-		addrScope := pendingScopeForConfig(types.PendingSendScopeAddress, config)
+		supplyScope := PendingScopeForConfig(types.PendingSendScopeSupplyShift, config)
+		addrScope := PendingScopeForConfig(types.PendingSendScopeAddress, config)
 
 		for _, limit := range config.SupplyShiftLimits {
 			if limit.MaxAmount.IsZero() {
