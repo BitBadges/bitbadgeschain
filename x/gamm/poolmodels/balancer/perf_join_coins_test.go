@@ -64,6 +64,60 @@ func TestCalcJoinSingleAssetTokensIn_DifferentialAndGasParity(t *testing.T) {
 		require.Equal(t, wantLiq, gotLiq, "n=%d", n)
 		require.Equal(t, ctxRef.GasMeter().GasConsumed(), ctxOpt.GasMeter().GasConsumed(), "n=%d GasConsumed mismatch", n)
 	}
+
+	// Adversarial fallback cases: unsorted denoms, duplicate denoms, and zero-amount coins.
+	pool, _, byDenom := makeBalancerJoinFixture(4)
+	spreadFactor := osmomath.MustNewDecFromStr("0.003")
+	fallbackCases := []struct {
+		name     string
+		tokensIn sdk.Coins
+	}{
+		{
+			name: "unsorted_denoms",
+			tokensIn: sdk.Coins{
+				sdk.NewCoin("udenom0003", osmomath.NewInt(50_000)),
+				sdk.NewCoin("udenom0001", osmomath.NewInt(25_000)),
+				sdk.NewCoin("udenom0002", osmomath.NewInt(75_000)),
+				sdk.NewCoin("udenom0000", osmomath.NewInt(10_000)),
+			},
+		},
+		{
+			name: "duplicate_denoms",
+			tokensIn: sdk.Coins{
+				sdk.NewCoin("udenom0001", osmomath.NewInt(20_000)),
+				sdk.NewCoin("udenom0001", osmomath.NewInt(30_000)),
+				sdk.NewCoin("udenom0000", osmomath.NewInt(15_000)),
+			},
+		},
+		{
+			name: "zero_amount_coins",
+			tokensIn: sdk.Coins{
+				sdk.NewCoin("udenom0000", osmomath.ZeroInt()),
+				sdk.NewCoin("udenom0001", osmomath.NewInt(10_000)),
+				sdk.NewCoin("udenom0002", osmomath.ZeroInt()),
+			},
+		},
+	}
+	for _, tc := range fallbackCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctxOpt := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+			ctxRef := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+
+			gotShares, gotLiq, gotErr := pool.calcJoinSingleAssetTokensIn(ctxOpt, tc.tokensIn, pool.TotalShares.Amount, byDenom, spreadFactor)
+			wantShares, wantLiq, wantErr := legacyCalcJoinSingleAssetTokensIn(pool, ctxRef, tc.tokensIn, pool.TotalShares.Amount, byDenom, spreadFactor)
+
+			if wantErr != nil {
+				require.Error(t, gotErr)
+				require.Equal(t, wantErr.Error(), gotErr.Error())
+			} else {
+				require.NoError(t, gotErr)
+			}
+			require.Equal(t, wantShares, gotShares)
+			require.Equal(t, wantLiq == nil, gotLiq == nil)
+			require.Equal(t, wantLiq, gotLiq)
+			require.Equal(t, ctxRef.GasMeter().GasConsumed(), ctxOpt.GasMeter().GasConsumed())
+		})
+	}
 }
 
 func BenchmarkCalcJoinSingleAssetTokensIn_50(b *testing.B) {

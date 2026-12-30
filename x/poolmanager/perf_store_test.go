@@ -111,6 +111,93 @@ func TestGetAllTakerFeeShareAccumulators_DifferentialAndGasParity(t *testing.T) 
 	require.NoError(t, gotErr)
 	require.Equal(t, want, got)
 	require.Equal(t, ctxRef.GasMeter().GasConsumed(), ctxOpt.GasMeter().GasConsumed())
+
+	// Adversarial: invalid denom panic parity ("!bad")
+	t.Run("InvalidDenom_PanicParity", func(t *testing.T) {
+		k, baseCtx := setupPerfPoolManagerKeeper(t)
+		require.NoError(t, k.SetTakerFeeShareDenomsToAccruedValue(baseCtx, "tierA", "!bad", osmomath.NewInt(42)))
+
+		capturePanic := func(fn func(sdk.Context) ([]types.TakerFeeSkimAccumulator, error)) (panicked any, gas uint64) {
+			ctx := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+			defer func() {
+				panicked = recover()
+				gas = ctx.GasMeter().GasConsumed()
+			}()
+			_, _ = fn(ctx)
+			return nil, ctx.GasMeter().GasConsumed()
+		}
+
+		wantP, wantGas := capturePanic(func(ctx sdk.Context) ([]types.TakerFeeSkimAccumulator, error) {
+			return legacyGetAllTakerFeeShareAccumulators(k, ctx)
+		})
+		gotP, gotGas := capturePanic(k.GetAllTakerFeeShareAccumulators)
+		require.NotNil(t, wantP)
+		require.Equal(t, fmt.Sprint(wantP), fmt.Sprint(gotP))
+		require.Equal(t, wantGas, gotGas)
+	})
+
+	// Adversarial: nil-Int ([]byte{} protobuf value) panic parity
+	t.Run("NilInt_PanicParity", func(t *testing.T) {
+		k, baseCtx := setupPerfPoolManagerKeeper(t)
+		store := baseCtx.KVStore(k.storeKey)
+		store.Set(types.KeyTakerFeeShareDenomAccrualForTakerFeeChargedDenom("tierA", "uatom"), []byte{})
+
+		capturePanic := func(fn func(sdk.Context) ([]types.TakerFeeSkimAccumulator, error)) (panicked any, gas uint64) {
+			ctx := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+			defer func() {
+				panicked = recover()
+				gas = ctx.GasMeter().GasConsumed()
+			}()
+			_, _ = fn(ctx)
+			return nil, ctx.GasMeter().GasConsumed()
+		}
+
+		wantP, wantGas := capturePanic(func(ctx sdk.Context) ([]types.TakerFeeSkimAccumulator, error) {
+			return legacyGetAllTakerFeeShareAccumulators(k, ctx)
+		})
+		gotP, gotGas := capturePanic(k.GetAllTakerFeeShareAccumulators)
+		require.NotNil(t, wantP)
+		require.Equal(t, fmt.Sprint(wantP), fmt.Sprint(gotP))
+		require.Equal(t, wantGas, gotGas)
+	})
+
+	// Adversarial: duplicate & out-of-order takerFeeDenom fallback (keys sharing tierDenom + takerFeeDenom with distinct suffixes)
+	t.Run("UnsortedAndDuplicateDenom_FallbackParity", func(t *testing.T) {
+		k, baseCtx := setupPerfPoolManagerKeeper(t)
+		store := baseCtx.KVStore(k.storeKey)
+		putRaw := func(key string, val int64) {
+			bz, err := proto.Marshal(&sdk.IntProto{Int: osmomath.NewInt(val)})
+			require.NoError(t, err)
+			store.Set([]byte(key), bz)
+		}
+		sep := types.KeySeparator
+		keyFor := func(tier, denom, suffix string) string {
+			base := string(types.KeyTakerFeeShareDenomAccrualForTakerFeeChargedDenom(tier, denom))
+			if suffix == "" {
+				return base
+			}
+			return base + sep + suffix
+		}
+		// Duplicate denom accumulation, out-of-order denom ("udenomB0" sorts before "udenomB|1"
+		// in KVStore because '0' < '|', while "udenomB" < "udenomB0" as coin denoms), and zero-value entry.
+		putRaw(keyFor("tierA", "udenomB0", ""), 9)
+		putRaw(keyFor("tierA", "udenomB", "1"), 10)
+		putRaw(keyFor("tierA", "udenomB", "2"), 25)
+		putRaw(keyFor("tierA", "udenomB", "3"), 0)
+		putRaw(keyFor("tierA", "udenomC", "1"), 7)
+		putRaw(keyFor("tierA", "udenomA", ""), 3)
+		putRaw(keyFor("tierA", "udenomZ", "a"), 11)
+		putRaw(keyFor("tierA", "udenomZ", "b"), 19)
+
+		ctxOpt := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+		ctxRef := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+		got, gotErr := k.GetAllTakerFeeShareAccumulators(ctxOpt)
+		want, wantErr := legacyGetAllTakerFeeShareAccumulators(k, ctxRef)
+		require.NoError(t, wantErr)
+		require.NoError(t, gotErr)
+		require.Equal(t, want, got)
+		require.Equal(t, ctxRef.GasMeter().GasConsumed(), ctxOpt.GasMeter().GasConsumed())
+	})
 }
 
 func BenchmarkGetAllTakerFeeShareAccumulators_500(b *testing.B) {

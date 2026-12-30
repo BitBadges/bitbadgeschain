@@ -294,6 +294,192 @@ func TestAddUniqueSender_DifferentialAndGasParity(t *testing.T) {
 	}
 }
 
+func TestUniqueSendersWire_AdversarialParity(t *testing.T) {
+	rawCases := []struct {
+		name      string
+		rawBytes  []byte
+		probe     string
+		maxCap    int64
+		expectPnc bool
+	}{
+		{
+			name:     "empty_non_nil_slice",
+			rawBytes: []byte{},
+			probe:    "bb1alice",
+			maxCap:   1,
+		},
+		{
+			name:     "empty_string_sender_and_duplicates",
+			rawBytes: []byte{0x0a, 0x00, 0x0a, 0x03, 'a', 'b', 'c', 0x0a, 0x00, 0x0a, 0x03, 'a', 'b', 'c'},
+			probe:    "abc",
+			maxCap:   4,
+		},
+		{
+			name:     "duplicate_senders_at_cap_miss",
+			rawBytes: []byte{0x0a, 0x03, 'a', 'b', 'c', 0x0a, 0x03, 'a', 'b', 'c'},
+			probe:    "xyz",
+			maxCap:   2,
+		},
+		{
+			name:     "overlong_varint_length_valid_proto",
+			rawBytes: []byte{0x0a, 0x83, 0x00, 'a', 'b', 'c'},
+			probe:    "abc",
+			maxCap:   1,
+		},
+		{
+			name:      "overflowing_varint_length_panics",
+			rawBytes:  []byte{0x0a, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01},
+			probe:     "abc",
+			maxCap:    1,
+			expectPnc: true,
+		},
+		{
+			name:     "unknown_field_tag_valid_proto",
+			rawBytes: []byte{0x0a, 0x03, 'a', 'b', 'c', 0x12, 0x02, 'x', 'y'},
+			probe:    "abc",
+			maxCap:   1,
+		},
+		{
+			name:      "wrong_wire_type_field1_panics",
+			rawBytes:  []byte{0x08, 0x01},
+			probe:     "abc",
+			maxCap:    1,
+			expectPnc: true,
+		},
+		{
+			name:      "trailing_garbage_after_match_panics",
+			rawBytes:  []byte{0x0a, 0x03, 'a', 'b', 'c', 0xff, 0xff},
+			probe:     "abc",
+			maxCap:    1,
+			expectPnc: true,
+		},
+		{
+			name:      "truncated_string_payload_panics",
+			rawBytes:  []byte{0x0a, 0x05, 'a', 'b'},
+			probe:     "ab",
+			maxCap:    1,
+			expectPnc: true,
+		},
+		{
+			name:     "malformed_utf8_sender",
+			rawBytes: []byte{0x0a, 0x03, 0xff, 0xfe, 0xfd, 0x0a, 0x03, 'a', 'b', 'c'},
+			probe:    string([]byte{0xff, 0xfe, 0xfd}),
+			maxCap:   2,
+		},
+		{
+			name:     "malformed_utf8_miss_at_cap",
+			rawBytes: []byte{0x0a, 0x03, 0xff, 0xfe, 0xfd},
+			probe:    "bb1other",
+			maxCap:   1,
+		},
+	}
+
+	for _, tc := range rawCases {
+		t.Run("CheckRateLimit/"+tc.name, func(t *testing.T) {
+			k, baseCtx := setupPerfRateLimitKeeper(t)
+			require.NoError(t, k.SetParams(baseCtx, types.Params{
+				RateLimits: []types.RateLimitConfig{
+					{
+						ChannelId: "channel-0",
+						Denom:     "uatom",
+						UniqueSenderLimits: []types.UniqueSenderLimit{
+							{
+								TimeframeType:     types.TimeframeType_TIMEFRAME_TYPE_BLOCK,
+								TimeframeDuration: 1000,
+								MaxUniqueSenders:  tc.maxCap,
+							},
+						},
+					},
+				},
+			}))
+			k.SetUniqueSendersWindow(baseCtx, "channel-0", "uatom", types.TimeframeType_TIMEFRAME_TYPE_BLOCK, 1000, types.ChannelFlowWindow{
+				WindowStart:    90,
+				WindowDuration: 1000,
+			})
+			store := baseCtx.KVStore(k.storeKey)
+			store.Set(types.UniqueSendersKey("channel-0", "uatom", int32(types.TimeframeType_TIMEFRAME_TYPE_BLOCK), 1000), tc.rawBytes)
+
+			runCheck := func(fn func(sdk.Context) ibcexported.Acknowledgement) (ack ibcexported.Acknowledgement, panicked any, gas uint64) {
+				ctx := baseCtx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+				defer func() {
+					panicked = recover()
+					gas = ctx.GasMeter().GasConsumed()
+				}()
+				ack = fn(ctx)
+				return ack, nil, ctx.GasMeter().GasConsumed()
+			}
+
+			wantAck, wantP, wantGas := runCheck(func(ctx sdk.Context) ibcexported.Acknowledgement {
+				return legacyCheckRateLimit(k, ctx, "channel-0", "uatom", sdkmath.NewInt(10), true, tc.probe)
+			})
+			gotAck, gotP, gotGas := runCheck(func(ctx sdk.Context) ibcexported.Acknowledgement {
+				return k.CheckRateLimit(ctx, "channel-0", "uatom", sdkmath.NewInt(10), true, tc.probe)
+			})
+
+			if tc.expectPnc {
+				require.NotNil(t, wantP)
+				require.NotNil(t, gotP)
+				require.Equal(t, fmt.Sprint(wantP), fmt.Sprint(gotP))
+			} else {
+				require.Nil(t, wantP)
+				require.Nil(t, gotP)
+				require.Equal(t, wantAck.Success(), gotAck.Success())
+				require.Equal(t, wantAck.Acknowledgement(), gotAck.Acknowledgement())
+			}
+			require.Equal(t, wantGas, gotGas)
+		})
+
+		t.Run("AddUniqueSender/"+tc.name, func(t *testing.T) {
+			setup := func() (Keeper, sdk.Context) {
+				k, baseCtx := setupPerfRateLimitKeeper(t)
+				k.SetUniqueSendersWindow(baseCtx, "channel-0", "uatom", types.TimeframeType_TIMEFRAME_TYPE_BLOCK, 1000, types.ChannelFlowWindow{
+					WindowStart:    90,
+					WindowDuration: 1000,
+				})
+				rawCopy := make([]byte, len(tc.rawBytes))
+				copy(rawCopy, tc.rawBytes)
+				baseCtx.KVStore(k.storeKey).Set(
+					types.UniqueSendersKey("channel-0", "uatom", int32(types.TimeframeType_TIMEFRAME_TYPE_BLOCK), 1000),
+					rawCopy,
+				)
+				return k, baseCtx
+			}
+
+			kOpt, baseOpt := setup()
+			kRef, baseRef := setup()
+
+			runAdd := func(base sdk.Context, fn func(sdk.Context)) (panicked any, gas uint64) {
+				ctx := base.WithGasMeter(storetypes.NewInfiniteGasMeter())
+				defer func() {
+					panicked = recover()
+					gas = ctx.GasMeter().GasConsumed()
+				}()
+				fn(ctx)
+				return nil, ctx.GasMeter().GasConsumed()
+			}
+
+			wantP, wantGas := runAdd(baseRef, func(ctx sdk.Context) {
+				legacyAddUniqueSender(kRef, ctx, "channel-0", "uatom", tc.probe, types.TimeframeType_TIMEFRAME_TYPE_BLOCK, 1000)
+			})
+			gotP, gotGas := runAdd(baseOpt, func(ctx sdk.Context) {
+				kOpt.AddUniqueSender(ctx, "channel-0", "uatom", tc.probe, types.TimeframeType_TIMEFRAME_TYPE_BLOCK, 1000)
+			})
+
+			if tc.expectPnc {
+				require.NotNil(t, wantP)
+				require.NotNil(t, gotP)
+				require.Equal(t, fmt.Sprint(wantP), fmt.Sprint(gotP))
+			} else {
+				require.Nil(t, wantP)
+				require.Nil(t, gotP)
+				key := types.UniqueSendersKey("channel-0", "uatom", int32(types.TimeframeType_TIMEFRAME_TYPE_BLOCK), 1000)
+				require.Equal(t, baseRef.KVStore(kRef.storeKey).Get(key), baseOpt.KVStore(kOpt.storeKey).Get(key))
+			}
+			require.Equal(t, wantGas, gotGas)
+		})
+	}
+}
+
 func BenchmarkAddUniqueSender_Existing5000(b *testing.B) {
 	k, ctx := setupPerfRateLimitKeeper(b)
 	senders := make([]string, 5000)

@@ -1,6 +1,7 @@
 package cfmm_common
 
 import (
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -28,17 +29,24 @@ func (p perfMockPool) GetTotalShares() osmomath.Int {
 }
 
 func legacyMaximalExactRatioJoin(p types.CFMMPoolI, ctx sdk.Context, tokensIn sdk.Coins) (numShares osmomath.Int, remCoins sdk.Coins, err error) {
-	coinShareRatios := make([]osmomath.Dec, len(tokensIn))
-	minShareRatio := math.LegacyMaxSortableDec
-	maxShareRatio := osmomath.ZeroDec()
+	if len(tokensIn) == 0 {
+		return osmomath.ZeroInt(), sdk.Coins{}, errors.New("unexpected error in MaximalExactRatioJoin")
+	}
 
 	poolLiquidity := p.GetTotalPoolLiquidity(ctx)
 	totalShares := p.GetTotalShares()
+	if totalShares.IsNil() || !totalShares.IsPositive() {
+		return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
+	}
+
+	coinShareRatios := make([]osmomath.Dec, len(tokensIn))
+	var minShareRatio osmomath.Dec
+	maxShareRatio := osmomath.ZeroDec()
 
 	for i, coin := range tokensIn {
 		poolBal := poolLiquidity.AmountOfNoDenomValidation(coin.Denom)
-		if poolBal.IsZero() {
-			return osmomath.ZeroInt(), sdk.Coins{}, fmt.Errorf("unexpected error in MaximalExactRatioJoin, denom %s has zero balance in pool", coin.Denom)
+		if coin.Amount.IsNil() || !coin.Amount.IsPositive() || poolBal.IsNil() || !poolBal.IsPositive() {
+			return osmomath.ZeroInt(), sdk.Coins{}, types.ErrInvalidMathApprox
 		}
 		shareRatioRaw := new(big.Int).Mul(coin.Amount.BigInt(), legacyDecPrecision)
 		shareRatioRaw.Quo(shareRatioRaw, poolBal.BigInt())
@@ -134,6 +142,58 @@ func TestMaximalExactRatioJoin_DifferentialAndGasParity(t *testing.T) {
 			require.Equal(t, wantRem, gotRem, "n=%d exact=%v", n, exact)
 			require.Equal(t, ctxRef.GasMeter().GasConsumed(), ctxOpt.GasMeter().GasConsumed(), "n=%d exact=%v GasConsumed mismatch", n, exact)
 		}
+	}
+
+	// Adversarial fallback cases: unsorted denoms, duplicate denoms, and zero-coin input.
+	pool, _ := makeLPFixture(4, false)
+	fallbackCases := []struct {
+		name     string
+		tokensIn sdk.Coins
+	}{
+		{
+			name: "unsorted_denoms",
+			tokensIn: sdk.Coins{
+				sdk.NewCoin("udenom0003", osmomath.NewInt(130_000)),
+				sdk.NewCoin("udenom0001", osmomath.NewInt(110_000)),
+				sdk.NewCoin("udenom0002", osmomath.NewInt(120_000)),
+				sdk.NewCoin("udenom0000", osmomath.NewInt(100_000)),
+			},
+		},
+		{
+			name: "duplicate_denoms",
+			tokensIn: sdk.Coins{
+				sdk.NewCoin("udenom0000", osmomath.NewInt(100_000)),
+				sdk.NewCoin("udenom0001", osmomath.NewInt(150_000)),
+				sdk.NewCoin("udenom0001", osmomath.NewInt(120_000)),
+			},
+		},
+		{
+			name: "zero_coin_triggers_min_ratio_zero",
+			tokensIn: sdk.Coins{
+				sdk.NewCoin("udenom0000", osmomath.ZeroInt()),
+				sdk.NewCoin("udenom0001", osmomath.NewInt(100_000)),
+			},
+		},
+	}
+	for _, tc := range fallbackCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctxOpt := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+			ctxRef := sdk.Context{}.WithGasMeter(storetypes.NewInfiniteGasMeter())
+
+			gotShares, gotRem, gotErr := MaximalExactRatioJoin(pool, ctxOpt, tc.tokensIn)
+			wantShares, wantRem, wantErr := legacyMaximalExactRatioJoin(pool, ctxRef, tc.tokensIn)
+
+			if wantErr != nil {
+				require.Error(t, gotErr)
+				require.Equal(t, wantErr.Error(), gotErr.Error())
+			} else {
+				require.NoError(t, gotErr)
+			}
+			require.Equal(t, wantShares, gotShares)
+			require.Equal(t, wantRem == nil, gotRem == nil)
+			require.Equal(t, wantRem, gotRem)
+			require.Equal(t, ctxRef.GasMeter().GasConsumed(), ctxOpt.GasMeter().GasConsumed())
+		})
 	}
 }
 
