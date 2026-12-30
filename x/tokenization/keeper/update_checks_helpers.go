@@ -262,6 +262,10 @@ func (k Keeper) GetDetailsToCheck(ctx sdk.Context, collection *types.TokenCollec
 		// Note this okay since we already converted everything to first match only in the previous step
 		detailsToReturn := []*types.UniversalPermissionDetails{}
 		overlapObjects, inOldButNotNew, inNewButNotOld := types.GetOverlapsAndNonOverlaps(ctx, firstMatchesForOld, firstMatchesForNew)
+		// Memoize canonical proto comparisons across identical (old, new) ApprovalCriteria
+		// pointer pairs to avoid redundant O(R * |ApprovalCriteria|) marshaling when an
+		// approval spans many disjoint ranges. Map is lookup-only (never iterated).
+		var criteriaEqCache map[[2]*types.ApprovalCriteria]bool
 		for _, overlapObject := range overlapObjects {
 			overlap := overlapObject.Overlap
 			oldDetails := overlapObject.FirstDetails
@@ -282,10 +286,25 @@ func (k Keeper) GetDetailsToCheck(ctx sdk.Context, collection *types.TokenCollec
 				} else {
 					for i := 0; i < len(oldVal); i++ {
 						if oldVal[i].Uri != newVal[i].Uri ||
-							oldVal[i].CustomData != newVal[i].CustomData ||
-							!approvalCriteriaEqual(oldVal[i].ApprovalCriteria, newVal[i].ApprovalCriteria) {
+							oldVal[i].CustomData != newVal[i].CustomData {
 							different = true
 							break
+						}
+						aCrit, bCrit := oldVal[i].ApprovalCriteria, newVal[i].ApprovalCriteria
+						if aCrit != bCrit {
+							key := [2]*types.ApprovalCriteria{aCrit, bCrit}
+							eq, cached := criteriaEqCache[key]
+							if !cached {
+								eq = approvalCriteriaEqual(aCrit, bCrit)
+								if criteriaEqCache == nil {
+									criteriaEqCache = make(map[[2]*types.ApprovalCriteria]bool, 8)
+								}
+								criteriaEqCache[key] = eq
+							}
+							if !eq {
+								different = true
+								break
+							}
 						}
 					}
 				}

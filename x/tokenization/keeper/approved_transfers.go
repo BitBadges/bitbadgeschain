@@ -4,12 +4,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"math/bits"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+)
+
+const (
+	// ApprovalScanGas is charged per additional approval evaluated beyond the first
+	// in DeductAndGetUserApprovals to bound O(recipients * approvals) scan work.
+	ApprovalScanGas uint64 = 50
+
+	// TransferTimeRangeScanGas is charged per additional TransferTimes range beyond
+	// the first evaluated by SearchUintRangesForUint in DeductAndGetUserApprovals.
+	TransferTimeRangeScanGas uint64 = 10
 )
 
 // isUintZero checks u == 0 without the big.NewInt(0) allocation performed by sdkmath.Uint.IsZero.
@@ -139,6 +151,10 @@ func (k Keeper) DeductAndGetUserApprovals(
 			break
 		}
 
+		if idx > 0 && !ctx.IsZero() && ctx.GasMeter() != nil {
+			ctx.GasMeter().ConsumeGas(ApprovalScanGas, "approval scan")
+		}
+
 		var approvalUserSettings *types.UserApprovalSettings
 		if approval.ApprovalCriteria != nil && approval.ApprovalCriteria.UserApprovalSettings != nil {
 			approvalUserSettings = approval.ApprovalCriteria.UserApprovalSettings
@@ -186,6 +202,13 @@ func (k Keeper) DeductAndGetUserApprovals(
 		}
 
 		// Check valid transfer times
+		if n := len(approval.TransferTimes); n > 1 && !ctx.IsZero() && ctx.GasMeter() != nil {
+			hi, gas := bits.Mul64(uint64(n-1), TransferTimeRangeScanGas)
+			if hi != 0 {
+				panic(storetypes.ErrorGasOverflow{Descriptor: "transfer time range scan"})
+			}
+			ctx.GasMeter().ConsumeGas(gas, "transfer time range scan")
+		}
 		currTimeFound, err := types.SearchUintRangesForUint(currTime, approval.TransferTimes)
 		if !currTimeFound || err != nil {
 			addPotentialError(isExplicitlyPrioritized, idx, "transfer time not in range")

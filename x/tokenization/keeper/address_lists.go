@@ -1,13 +1,25 @@
 package keeper
 
 import (
+	"math/bits"
 	"strings"
 
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	sdkerrors "cosmossdk.io/errors"
+)
+
+const (
+	// ColonAddressListFreeEntries is the number of inline colon-separated addresses
+	// validated without extra gas (covering single addresses and 2-address pairs).
+	ColonAddressListFreeEntries = 2
+
+	// ColonAddressListCheckGas is charged per additional Bech32 address validated
+	// in an inline colon-separated list beyond ColonAddressListFreeEntries.
+	ColonAddressListCheckGas uint64 = 250
 )
 
 func (k Keeper) CreateAddressList(ctx sdk.Context, addressList *types.AddressList) error {
@@ -112,7 +124,22 @@ func parseInversionPattern(listId string, allowParentheses bool) (bool, string, 
 	return inverted, listId, originalId
 }
 
-func getReservedListById(addressListId string, allowAliases bool) (*types.AddressList, error) {
+func chargeColonAddressListGas(ctx sdk.Context, s string) {
+	if ctx.IsZero() || ctx.GasMeter() == nil {
+		return
+	}
+	count := strings.Count(s, ":") + 1
+	if count <= ColonAddressListFreeEntries {
+		return
+	}
+	hi, gas := bits.Mul64(uint64(count-ColonAddressListFreeEntries), ColonAddressListCheckGas)
+	if hi != 0 {
+		panic(storetypes.ErrorGasOverflow{Descriptor: "colon address list check"})
+	}
+	ctx.GasMeter().ConsumeGas(gas, "colon address list check")
+}
+
+func getReservedListById(ctx sdk.Context, addressListId string, allowAliases bool) (*types.AddressList, error) {
 	// Handle special reserved IDs
 	switch {
 	case addressListId == types.MintAddress:
@@ -124,7 +151,9 @@ func getReservedListById(addressListId string, allowAliases bool) (*types.Addres
 
 	case strings.HasPrefix(addressListId, "AllWithout"):
 		const allWithoutPrefix = "AllWithout"
-		addresses := strings.Split(addressListId[len(allWithoutPrefix):], ":")
+		rest := addressListId[len(allWithoutPrefix):]
+		chargeColonAddressListGas(ctx, rest)
+		addresses := strings.Split(rest, ":")
 		for _, address := range addresses {
 			if err := types.ValidateAddress(address, true); err != nil {
 				return nil, sdkerrors.Wrapf(ErrInvalidAddressListId, "address list cannot contain invalid addresses")
@@ -151,7 +180,9 @@ func getReservedListById(addressListId string, allowAliases bool) (*types.Addres
 		}, nil
 	}
 
-	// Handle colon-separated addresses
+	// Handle colon-separated addresses (meter strictly before strings.Split on all paths,
+	// including allowAliases == true for tracker lists).
+	chargeColonAddressListGas(ctx, addressListId)
 	addresses := strings.Split(addressListId, ":")
 	if !allowAliases {
 		for _, address := range addresses {
@@ -171,7 +202,7 @@ func getReservedListById(addressListId string, allowAliases bool) (*types.Addres
 func (k Keeper) GetTrackerListById(ctx sdk.Context, trackerListId string) (*types.AddressList, error) {
 	inverted, cleanedId, originalId := parseInversionPattern(trackerListId, true)
 
-	addressList, err := getReservedListById(cleanedId, true)
+	addressList, err := getReservedListById(ctx, cleanedId, true)
 	if err != nil {
 		return nil, sdkerrors.Wrapf(ErrAddressListNotFound, "tracker list with id %s not a reserved ID", cleanedId)
 	}
@@ -186,7 +217,7 @@ func (k Keeper) GetTrackerListById(ctx sdk.Context, trackerListId string) (*type
 func (k Keeper) GetAddressListById(ctx sdk.Context, addressListId string) (*types.AddressList, error) {
 	inverted, cleanedId, originalId := parseInversionPattern(addressListId, true)
 
-	addressList, err := getReservedListById(cleanedId, false)
+	addressList, err := getReservedListById(ctx, cleanedId, false)
 	if err != nil {
 		addressListFetched, found := k.GetAddressListFromStore(ctx, cleanedId)
 		if !found {
@@ -206,7 +237,11 @@ func (k Keeper) GetAddressListById(ctx sdk.Context, addressListId string) (*type
 // types.ValidateAddress(part, true) without allocating a slice, returning
 // (matched, allValid). If any part is invalid, allValid is false so callers
 // fall back to KVStore lookup with 100% identical behavior and gas metering.
-func checkColonAddressList(s string, addressToCheck string) (matched bool, allValid bool) {
+// Beyond ColonAddressListFreeEntries parts, linear gas is metered per Bech32
+// address check to bound CPU work on inline multi-address lists.
+func checkColonAddressList(ctx sdk.Context, s string, addressToCheck string) (matched bool, allValid bool) {
+	meterGas := !ctx.IsZero() && ctx.GasMeter() != nil
+	partIdx := 0
 	rest := s
 	for {
 		idx := strings.IndexByte(rest, ':')
@@ -216,6 +251,10 @@ func checkColonAddressList(s string, addressToCheck string) (matched bool, allVa
 		} else {
 			part = rest[:idx]
 		}
+		if meterGas && partIdx >= ColonAddressListFreeEntries {
+			ctx.GasMeter().ConsumeGas(ColonAddressListCheckGas, "colon address list check")
+		}
+		partIdx++
 		if err := types.ValidateAddress(part, true); err != nil {
 			return false, false
 		}
@@ -256,7 +295,7 @@ func (k Keeper) CheckAddresses(ctx sdk.Context, addressListId string, addressToC
 			}
 			return found, nil
 		}
-		if matched, allValid := checkColonAddressList(rest, addressToCheck); allValid {
+		if matched, allValid := checkColonAddressList(ctx, rest, addressToCheck); allValid {
 			found := !matched
 			if inverted {
 				found = !found
@@ -265,7 +304,7 @@ func (k Keeper) CheckAddresses(ctx sdk.Context, addressListId string, addressToC
 		}
 
 	default:
-		if matched, allValid := checkColonAddressList(cleanedId, addressToCheck); allValid {
+		if matched, allValid := checkColonAddressList(ctx, cleanedId, addressToCheck); allValid {
 			found := matched
 			if inverted {
 				found = !found
