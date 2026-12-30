@@ -714,9 +714,9 @@ func AssertIBCRateLimitInvariants(t testing.TB, bbApp *app.App, ctx sdk.Context)
 //   - No nil/underflowed flows or negative address transfer counts/amounts.
 //   - No future-dated window starts; all window durations positive.
 //   - For every active (non-expired) window matching a configured RateLimitConfig:
-//     * |NetFlow| <= SupplyShiftLimit.MaxAmount
-//     * TransferCount <= AddressLimit.MaxTransfers and TotalAmount <= AddressLimit.MaxAmount
-//     * len(UniqueSenders) <= UniqueSenderLimit.MaxUniqueSenders (and zero duplicates)
+//   - |NetFlow| <= SupplyShiftLimit.MaxAmount
+//   - TransferCount <= AddressLimit.MaxTransfers and TotalAmount <= AddressLimit.MaxAmount
+//   - len(UniqueSenders) <= UniqueSenderLimit.MaxUniqueSenders (and zero duplicates)
 //   - Every pending-send and pending-receive record is well-formed (8 bytes, non-negative,
 //     not future-dated relative to the block clock).
 func AssertIBCRateLimitInvariantsOnStore(
@@ -800,7 +800,7 @@ func AssertIBCRateLimitInvariantsOnStore(
 		}
 	}
 
-	// 3. Validate UniqueSenders windows (0x04) and records (0x03).
+	// 3. Validate UniqueSenders windows (0x04), legacy records (0x03), and v37 keyed count/member records (0x09, 0x0a).
 	uniqueWindows := make(map[string]ratelimittypes.ChannelFlowWindow)
 	{
 		it := storetypes.KVStorePrefixIterator(store, ratelimittypes.KeyPrefixUniqueSendersWindow)
@@ -842,6 +842,58 @@ func AssertIBCRateLimitInvariantsOnStore(
 									require.LessOrEqual(t, int64(len(us.Senders)), limit.MaxUniqueSenders,
 										"ibc-rate-limit unique senders cap violated for %q: %d > %d",
 										suffix, len(us.Senders), limit.MaxUniqueSenders)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	{
+		it := storetypes.KVStorePrefixIterator(store, ratelimittypes.KeyPrefixUniqueSenderCount)
+		defer it.Close()
+		for ; it.Valid(); it.Next() {
+			suffix := string(it.Key()[len(ratelimittypes.KeyPrefixUniqueSenderCount):])
+			winStart, winDur, count, ok := ratelimittypes.DecodeUniqueSenderMeta(it.Value())
+			require.True(t, ok, "ibc-rate-limit UniqueSenderCount %q has malformed metadata", suffix)
+			require.Greater(t, winDur, int64(0),
+				"ibc-rate-limit UniqueSenderCount %q has non-positive duration %d", suffix, winDur)
+			require.GreaterOrEqual(t, winStart, int64(0),
+				"ibc-rate-limit UniqueSenderCount %q has negative windowStart %d", suffix, winStart)
+
+			if w, hasWindow := uniqueWindows[suffix]; hasWindow {
+				require.Equal(t, w.WindowStart, winStart,
+					"ibc-rate-limit UniqueSenderCount %q windowStart mismatch with 0x04", suffix)
+				require.Equal(t, w.WindowDuration, winDur,
+					"ibc-rate-limit UniqueSenderCount %q windowDuration mismatch with 0x04", suffix)
+			}
+
+			parts := strings.Split(suffix, "|")
+			if len(parts) == 4 {
+				channelID, denom := parts[0], parts[1]
+				tfInt, err1 := strconv.Atoi(parts[2])
+				dur, err2 := strconv.ParseInt(parts[3], 10, 64)
+				if err1 == nil && err2 == nil {
+					tfType := ratelimittypes.TimeframeType(tfInt)
+					memberPrefix := ratelimittypes.UniqueSenderMemberWindowPrefix(channelID, denom, int32(tfType), dur, winStart)
+					var actualCount uint64
+					mit := storetypes.KVStorePrefixIterator(store, memberPrefix)
+					for ; mit.Valid(); mit.Next() {
+						actualCount++
+					}
+					mit.Close()
+					require.Equal(t, count, actualCount,
+						"ibc-rate-limit UniqueSenderCount %q count=%d does not match active member markers=%d",
+						suffix, count, actualCount)
+
+					if clockNow(tfType) < winStart+winDur {
+						if cfg := params.FindMatchingConfig(channelID, denom); cfg != nil {
+							for _, limit := range cfg.UniqueSenderLimits {
+								if limit.TimeframeType == tfType && limit.TimeframeDuration == dur && limit.MaxUniqueSenders > 0 {
+									require.LessOrEqual(t, int64(count), limit.MaxUniqueSenders,
+										"ibc-rate-limit unique senders cap violated for %q: %d > %d",
+										suffix, count, limit.MaxUniqueSenders)
 								}
 							}
 						}
