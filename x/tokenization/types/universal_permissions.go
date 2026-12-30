@@ -75,11 +75,11 @@ func GetOverlapsAndNonOverlaps(ctx sdk.Context, firstDetails, secondDetails []*U
 
 	allOverlaps := []*Overlap{}
 
-	// Find all overlaps between old and new permissions
+	// Find all overlaps between old and new permissions without allocating
+	// discarded remaining fragments or wrapper slices.
 	for _, oldPerm := range firstDetails {
 		for _, newPerm := range secondDetails {
-			_, overlaps := UniversalRemoveOverlaps(ctx, newPerm, oldPerm)
-			for _, overlap := range overlaps {
+			if overlap := universalOverlapOnly(ctx, newPerm, oldPerm); overlap != nil {
 				allOverlaps = append(allOverlaps, &Overlap{
 					Overlap:       overlap,
 					FirstDetails:  oldPerm,
@@ -89,10 +89,27 @@ func GetOverlapsAndNonOverlaps(ctx sdk.Context, firstDetails, secondDetails []*U
 		}
 	}
 
-	// Remove overlapping sections from both sets
+	if len(allOverlaps) == 0 {
+		return allOverlaps, inOldButNotNew, inNewButNotOld
+	}
+
+	// Remove overlapping sections from both sets, reusing double-buffered slices
+	// and skipping discarded removedDetails allocations while preserving exact
+	// per-element gas metering and output order.
+	oldNext := make([]*UniversalPermissionDetails, 0, len(inOldButNotNew))
+	newNext := make([]*UniversalPermissionDetails, 0, len(inNewButNotOld))
 	for _, overlap := range allOverlaps {
-		inOldButNotNew, _ = UniversalRemoveOverlapFromValues(ctx, overlap.Overlap, inOldButNotNew)
-		inNewButNotOld, _ = UniversalRemoveOverlapFromValues(ctx, overlap.Overlap, inNewButNotOld)
+		oldNext = oldNext[:0]
+		for _, base := range inOldButNotNew {
+			oldNext = universalRemoveRemainingInto(ctx, overlap.Overlap, base, oldNext)
+		}
+		inOldButNotNew, oldNext = oldNext, inOldButNotNew
+
+		newNext = newNext[:0]
+		for _, base := range inNewButNotOld {
+			newNext = universalRemoveRemainingInto(ctx, overlap.Overlap, base, newNext)
+		}
+		inNewButNotOld, newNext = newNext, inNewButNotOld
 	}
 
 	return allOverlaps, inOldButNotNew, inNewButNotOld
@@ -100,7 +117,7 @@ func GetOverlapsAndNonOverlaps(ctx sdk.Context, firstDetails, secondDetails []*U
 
 // Remove overlap from value -> remaining, removed
 func UniversalRemoveOverlapFromValues(ctx sdk.Context, overlap *UniversalPermissionDetails, valuesToCheck []*UniversalPermissionDetails) ([]*UniversalPermissionDetails, []*UniversalPermissionDetails) {
-	newValuesToCheck := []*UniversalPermissionDetails{}
+	newValuesToCheck := make([]*UniversalPermissionDetails, 0, len(valuesToCheck))
 	removed := []*UniversalPermissionDetails{}
 	for _, base := range valuesToCheck {
 		remaining, overlaps := UniversalRemoveOverlaps(ctx, overlap, base)
@@ -109,6 +126,463 @@ func UniversalRemoveOverlapFromValues(ctx sdk.Context, overlap *UniversalPermiss
 	}
 
 	return newValuesToCheck, removed
+}
+
+func isEmptyBlacklist(list *AddressList) bool {
+	return !list.Whitelist && len(list.Addresses) == 0
+}
+
+func rangeOverlapOnly(idxsToRemove, rangeObject *UintRange) *UintRange {
+	if idxsToRemove.End.LT(rangeObject.Start) || idxsToRemove.Start.GT(rangeObject.End) {
+		return nil
+	}
+	if idxsToRemove.Start.LTE(rangeObject.Start) && idxsToRemove.End.GTE(rangeObject.End) {
+		return rangeObject
+	}
+	startGT := idxsToRemove.Start.GT(rangeObject.Start)
+	endLT := idxsToRemove.End.LT(rangeObject.End)
+	if startGT && endLT {
+		return idxsToRemove
+	}
+	if startGT {
+		minEnd := idxsToRemove.End
+		if idxsToRemove.End.GT(rangeObject.End) {
+			minEnd = rangeObject.End
+		}
+		return &UintRange{
+			Start: idxsToRemove.Start,
+			End:   minEnd,
+		}
+	}
+	if endLT {
+		maxStart := idxsToRemove.Start
+		if idxsToRemove.Start.LT(rangeObject.Start) {
+			maxStart = rangeObject.Start
+		}
+		return &UintRange{
+			Start: maxStart,
+			End:   idxsToRemove.End,
+		}
+	}
+	return nil
+}
+
+func rangesHaveOverlap(idxsToRemove, rangeObject *UintRange) bool {
+	if idxsToRemove.End.LT(rangeObject.Start) || idxsToRemove.Start.GT(rangeObject.End) {
+		return false
+	}
+	if idxsToRemove.Start.LTE(rangeObject.Start) && idxsToRemove.End.GTE(rangeObject.End) {
+		return true
+	}
+	return idxsToRemove.Start.GT(rangeObject.Start) || idxsToRemove.End.LT(rangeObject.End)
+}
+
+func addressListsHaveOverlap(toRemove, base *AddressList) bool {
+	if toRemove == nil {
+		panic("listToRemove cannot be nil")
+	}
+	if base == nil {
+		panic("addressList cannot be nil")
+	}
+	if !toRemove.Whitelist && !base.Whitelist {
+		return true
+	}
+	if len(toRemove.Addresses) == 0 {
+		if base.Whitelist {
+			return !toRemove.Whitelist && len(base.Addresses) > 0
+		}
+		return false
+	}
+	if len(base.Addresses) == 0 {
+		if base.Whitelist {
+			return false
+		}
+		return true
+	}
+
+	switch {
+	case toRemove.Whitelist && base.Whitelist:
+		// Overlap iff intersection(toRemove, base) is non-empty.
+		if len(toRemove.Addresses)*len(base.Addresses) <= 64 {
+			for _, a := range toRemove.Addresses {
+				for _, b := range base.Addresses {
+					if a == b {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		set := make(map[string]struct{}, len(base.Addresses))
+		for _, b := range base.Addresses {
+			set[b] = struct{}{}
+		}
+		for _, a := range toRemove.Addresses {
+			if _, ok := set[a]; ok {
+				return true
+			}
+		}
+		return false
+	case !toRemove.Whitelist && base.Whitelist:
+		// Overlap iff base \ toRemove is non-empty.
+		if len(toRemove.Addresses)*len(base.Addresses) <= 64 {
+			for _, b := range base.Addresses {
+				found := false
+				for _, a := range toRemove.Addresses {
+					if a == b {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return true
+				}
+			}
+			return false
+		}
+		set := make(map[string]struct{}, len(toRemove.Addresses))
+		for _, a := range toRemove.Addresses {
+			set[a] = struct{}{}
+		}
+		for _, b := range base.Addresses {
+			if _, ok := set[b]; !ok {
+				return true
+			}
+		}
+		return false
+	default:
+		// toRemove.Whitelist && !base.Whitelist: overlap iff toRemove \ base is non-empty.
+		if len(toRemove.Addresses)*len(base.Addresses) <= 64 {
+			for _, a := range toRemove.Addresses {
+				found := false
+				for _, b := range base.Addresses {
+					if a == b {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return true
+				}
+			}
+			return false
+		}
+		set := make(map[string]struct{}, len(base.Addresses))
+		for _, b := range base.Addresses {
+			set[b] = struct{}{}
+		}
+		for _, a := range toRemove.Addresses {
+			if _, ok := set[a]; !ok {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// HasUniversalOverlap reports whether UniversalRemoveOverlaps(ctx, toRemove, base)
+// would return a non-empty overlap, preserving exact gas metering and nil-defaulting
+// without allocating remaining or removed detail structs.
+func HasUniversalOverlap(ctx sdk.Context, toRemove, base *UniversalPermissionDetails) bool {
+	if !ctx.IsZero() {
+		ctx.GasMeter().ConsumeGas(20, "UniversalRemoveOverlaps")
+	}
+
+	toRemove = AddDefaultsIfNil(toRemove)
+	base = AddDefaultsIfNil(base)
+
+	if !rangesHaveOverlap(toRemove.TimelineTime, base.TimelineTime) ||
+		!rangesHaveOverlap(toRemove.TokenId, base.TokenId) ||
+		!rangesHaveOverlap(toRemove.TransferTime, base.TransferTime) ||
+		!rangesHaveOverlap(toRemove.OwnershipTime, base.OwnershipTime) {
+		return false
+	}
+
+	return addressListsHaveOverlap(toRemove.ToList, base.ToList) &&
+		addressListsHaveOverlap(toRemove.FromList, base.FromList) &&
+		addressListsHaveOverlap(toRemove.InitiatedByList, base.InitiatedByList) &&
+		addressListsHaveOverlap(toRemove.ApprovalIdList, base.ApprovalIdList)
+}
+
+func removeAddressListFast(toRemove, base *AddressList) (afterRemoval, removed *AddressList, hasRem bool, hasRemoved bool) {
+	if isEmptyBlacklist(toRemove) && isEmptyBlacklist(base) {
+		return nil, &AddressList{Whitelist: false}, false, true
+	}
+	afterRemoval, removed = RemoveAddressListFromAddressList(toRemove, base)
+	if IsAddressListEmpty(removed) {
+		return nil, nil, false, false
+	}
+	return afterRemoval, removed, !IsAddressListEmpty(afterRemoval), true
+}
+
+func universalOverlapOnly(ctx sdk.Context, toRemove, base *UniversalPermissionDetails) *UniversalPermissionDetails {
+	if !ctx.IsZero() {
+		ctx.GasMeter().ConsumeGas(20, "UniversalRemoveOverlaps")
+	}
+
+	toRemove = AddDefaultsIfNil(toRemove)
+	base = AddDefaultsIfNil(base)
+
+	removedTimelineTime := rangeOverlapOnly(toRemove.TimelineTime, base.TimelineTime)
+	if removedTimelineTime == nil {
+		return nil
+	}
+	removedToken := rangeOverlapOnly(toRemove.TokenId, base.TokenId)
+	if removedToken == nil {
+		return nil
+	}
+	removedTransferTime := rangeOverlapOnly(toRemove.TransferTime, base.TransferTime)
+	if removedTransferTime == nil {
+		return nil
+	}
+	removedOwnershipTime := rangeOverlapOnly(toRemove.OwnershipTime, base.OwnershipTime)
+	if removedOwnershipTime == nil {
+		return nil
+	}
+
+	_, removedToList, _, ok := removeAddressListFast(toRemove.ToList, base.ToList)
+	if !ok {
+		return nil
+	}
+	_, removedFromList, _, ok := removeAddressListFast(toRemove.FromList, base.FromList)
+	if !ok {
+		return nil
+	}
+	_, removedInitiatedByList, _, ok := removeAddressListFast(toRemove.InitiatedByList, base.InitiatedByList)
+	if !ok {
+		return nil
+	}
+	_, removedApprovalIdList, _, ok := removeAddressListFast(toRemove.ApprovalIdList, base.ApprovalIdList)
+	if !ok {
+		return nil
+	}
+
+	return &UniversalPermissionDetails{
+		TimelineTime:    removedTimelineTime,
+		TokenId:         removedToken,
+		TransferTime:    removedTransferTime,
+		OwnershipTime:   removedOwnershipTime,
+		ToList:          removedToList,
+		FromList:        removedFromList,
+		InitiatedByList: removedInitiatedByList,
+		ApprovalIdList:  removedApprovalIdList,
+		ArbitraryValue:  base.ArbitraryValue,
+	}
+}
+
+func universalRemoveRemainingInto(ctx sdk.Context, toRemove, base *UniversalPermissionDetails, dst []*UniversalPermissionDetails) []*UniversalPermissionDetails {
+	if !ctx.IsZero() {
+		ctx.GasMeter().ConsumeGas(20, "UniversalRemoveOverlaps")
+	}
+
+	toRemove = AddDefaultsIfNil(toRemove)
+	base = AddDefaultsIfNil(base)
+
+	tlRem0, tlRem1, tlRemLen, removedTimelineTime := removeUintRangeInline(toRemove.TimelineTime, base.TimelineTime)
+	if removedTimelineTime == nil {
+		return append(dst, base)
+	}
+
+	tokRem0, tokRem1, tokRemLen, removedToken := removeUintRangeInline(toRemove.TokenId, base.TokenId)
+	if removedToken == nil {
+		return append(dst, base)
+	}
+
+	trRem0, trRem1, trRemLen, removedTransferTime := removeUintRangeInline(toRemove.TransferTime, base.TransferTime)
+	if removedTransferTime == nil {
+		return append(dst, base)
+	}
+
+	owRem0, owRem1, owRemLen, removedOwnershipTime := removeUintRangeInline(toRemove.OwnershipTime, base.OwnershipTime)
+	if removedOwnershipTime == nil {
+		return append(dst, base)
+	}
+
+	toListAfterRemoval, removedToList, hasToRem, ok := removeAddressListFast(toRemove.ToList, base.ToList)
+	if !ok {
+		return append(dst, base)
+	}
+
+	fromListAfterRemoval, removedFromList, hasFromRem, ok := removeAddressListFast(toRemove.FromList, base.FromList)
+	if !ok {
+		return append(dst, base)
+	}
+
+	initiatedByListAfterRemoval, removedInitiatedByList, hasInitRem, ok := removeAddressListFast(toRemove.InitiatedByList, base.InitiatedByList)
+	if !ok {
+		return append(dst, base)
+	}
+
+	approvalIdListAfterRemoval, _, hasAppRem, ok := removeAddressListFast(toRemove.ApprovalIdList, base.ApprovalIdList)
+	if !ok {
+		return append(dst, base)
+	}
+
+	if tlRemLen >= 1 {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    tlRem0,
+			TokenId:         base.TokenId,
+			TransferTime:    base.TransferTime,
+			OwnershipTime:   base.OwnershipTime,
+			ToList:          base.ToList,
+			FromList:        base.FromList,
+			InitiatedByList: base.InitiatedByList,
+			ApprovalIdList:  base.ApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+		if tlRemLen == 2 {
+			dst = append(dst, &UniversalPermissionDetails{
+				TimelineTime:    tlRem1,
+				TokenId:         base.TokenId,
+				TransferTime:    base.TransferTime,
+				OwnershipTime:   base.OwnershipTime,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
+	}
+
+	if tokRemLen >= 1 {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         tokRem0,
+			TransferTime:    base.TransferTime,
+			OwnershipTime:   base.OwnershipTime,
+			ToList:          base.ToList,
+			FromList:        base.FromList,
+			InitiatedByList: base.InitiatedByList,
+			ApprovalIdList:  base.ApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+		if tokRemLen == 2 {
+			dst = append(dst, &UniversalPermissionDetails{
+				TimelineTime:    removedTimelineTime,
+				TokenId:         tokRem1,
+				TransferTime:    base.TransferTime,
+				OwnershipTime:   base.OwnershipTime,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
+	}
+
+	if trRemLen >= 1 {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    trRem0,
+			OwnershipTime:   base.OwnershipTime,
+			ToList:          base.ToList,
+			FromList:        base.FromList,
+			InitiatedByList: base.InitiatedByList,
+			ApprovalIdList:  base.ApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+		if trRemLen == 2 {
+			dst = append(dst, &UniversalPermissionDetails{
+				TimelineTime:    removedTimelineTime,
+				TokenId:         removedToken,
+				TransferTime:    trRem1,
+				OwnershipTime:   base.OwnershipTime,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
+	}
+
+	if owRemLen >= 1 {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   owRem0,
+			ToList:          base.ToList,
+			FromList:        base.FromList,
+			InitiatedByList: base.InitiatedByList,
+			ApprovalIdList:  base.ApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+		if owRemLen == 2 {
+			dst = append(dst, &UniversalPermissionDetails{
+				TimelineTime:    removedTimelineTime,
+				TokenId:         removedToken,
+				TransferTime:    removedTransferTime,
+				OwnershipTime:   owRem1,
+				ToList:          base.ToList,
+				FromList:        base.FromList,
+				InitiatedByList: base.InitiatedByList,
+				ApprovalIdList:  base.ApprovalIdList,
+				ArbitraryValue:  base.ArbitraryValue,
+			})
+		}
+	}
+
+	if hasToRem {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
+			ToList:          toListAfterRemoval,
+			FromList:        base.FromList,
+			InitiatedByList: base.InitiatedByList,
+			ApprovalIdList:  base.ApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+	}
+
+	if hasFromRem {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
+			ToList:          removedToList,
+			FromList:        fromListAfterRemoval,
+			InitiatedByList: base.InitiatedByList,
+			ApprovalIdList:  base.ApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+	}
+
+	if hasInitRem {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
+			ToList:          removedToList,
+			FromList:        removedFromList,
+			InitiatedByList: initiatedByListAfterRemoval,
+			ApprovalIdList:  base.ApprovalIdList,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+	}
+
+	if hasAppRem {
+		dst = append(dst, &UniversalPermissionDetails{
+			TimelineTime:    removedTimelineTime,
+			TokenId:         removedToken,
+			TransferTime:    removedTransferTime,
+			OwnershipTime:   removedOwnershipTime,
+			ToList:          removedToList,
+			FromList:        removedFromList,
+			InitiatedByList: removedInitiatedByList,
+			ApprovalIdList:  approvalIdListAfterRemoval,
+			ArbitraryValue:  base.ArbitraryValue,
+		})
+	}
+
+	return dst
 }
 
 // removeUintRangeInline computes the exact same (afterRemoval, removed) as

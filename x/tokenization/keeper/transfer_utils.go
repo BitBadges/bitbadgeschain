@@ -20,6 +20,11 @@ const (
 	ProtocolFeeDenominator = 1000
 )
 
+var (
+	protocolFeeDivisorBig = big.NewInt(ProtocolFeeDenominator)
+	protocolFeeBigOne     = big.NewInt(1)
+)
+
 // CalculateProtocolFeeAmount computes the ceiling-rounded protocol fee for a given aggregate
 // coin amount using ProtocolFeeDenominator (0.1% = 1/1000).
 //
@@ -39,10 +44,22 @@ func CalculateProtocolFeeAmount(totalAmount *big.Int) (sdkmath.Int, error) {
 		return sdkmath.ZeroInt(), sdkerrors.Wrapf(types.ErrInvalidRequest, "protocol fee denominator cannot be zero")
 	}
 
-	divisor := big.NewInt(ProtocolFeeDenominator)
-	feeBig, rem := new(big.Int).QuoRem(totalAmount, divisor, new(big.Int))
+	if totalAmount.IsUint64() {
+		u := totalAmount.Uint64()
+		q := u / ProtocolFeeDenominator
+		if u%ProtocolFeeDenominator != 0 {
+			q++
+		}
+		if q > u {
+			q = u
+		}
+		return sdkmath.NewIntFromUint64(q), nil
+	}
+
+	var feeBig, rem big.Int
+	feeBig.QuoRem(totalAmount, protocolFeeDivisorBig, &rem)
 	if rem.Sign() > 0 {
-		feeBig.Add(feeBig, big.NewInt(1))
+		feeBig.Add(&feeBig, protocolFeeBigOne)
 	}
 	if feeBig.Cmp(totalAmount) > 0 {
 		feeBig.Set(totalAmount)
@@ -51,7 +68,7 @@ func CalculateProtocolFeeAmount(totalAmount *big.Int) (sdkmath.Int, error) {
 		return sdkmath.ZeroInt(), sdkerrors.Wrapf(types.ErrOverflow, "protocol fee amount exceeds 256-bit maximum")
 	}
 
-	return sdkmath.NewIntFromBigInt(feeBig), nil
+	return sdkmath.NewIntFromBigInt(&feeBig), nil
 }
 
 // CalculateAndDistributeProtocolFees calculates protocol fees from coin transfers and distributes them
@@ -61,6 +78,13 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 	coinTransfers []CoinTransfers,
 	initiatedBy string,
 ) ([]CoinTransfers, error) {
+	if len(coinTransfers) == 0 {
+		if _, err := sdk.AccAddressFromBech32(initiatedBy); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+
 	// Calculate protocol fees for all denoms (0.1% of each denom transferred, rounded up)
 	denomAmounts := make(map[string]*big.Int, len(coinTransfers))
 
@@ -120,11 +144,13 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 			return nil, sdkerrors.Wrapf(err, "error funding community pool with protocol fees: %s", protocolFees)
 		}
 
+		communityPoolAddr := authtypes.NewModuleAddress(distrtypes.ModuleName).String()
+		protocolFeeTransfers = make([]CoinTransfers, 0, len(protocolFees))
 		// Add all protocol fees to coinTransfers for community pool
 		for _, protocolFee := range protocolFees {
 			protocolFeeTransfers = append(protocolFeeTransfers, CoinTransfers{
 				From:          initiatedBy,
-				To:            authtypes.NewModuleAddress(distrtypes.ModuleName).String(),
+				To:            communityPoolAddr,
 				Amount:        protocolFee.Amount.String(),
 				Denom:         protocolFee.Denom,
 				IsProtocolFee: true,

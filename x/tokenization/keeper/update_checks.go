@@ -139,8 +139,7 @@ func CheckNotForbiddenForAllOverlaps(ctx sdk.Context, castedPermissions []*types
 	// If we find a match for some timeline time, we check that the current time is not explicitly forbidden
 	for _, permissionDetail := range permissionDetails {
 		for _, detailToCheck := range detailsToCheck {
-			_, overlap := types.UniversalRemoveOverlaps(ctx, permissionDetail, detailToCheck)
-			if len(overlap) > 0 {
+			if types.HasUniversalOverlap(ctx, permissionDetail, detailToCheck) {
 				err := CheckNotForbidden(ctx, permissionDetail, permissionStr) // permanentlyForbiddenTimes and permanentlyPermittedTimes are stored in here
 				if err != nil {
 					return err

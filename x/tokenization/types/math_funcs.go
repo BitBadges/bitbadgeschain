@@ -2,6 +2,7 @@ package types
 
 import (
 	"math/big"
+	"math/bits"
 
 	sdkmath "cosmossdk.io/math"
 )
@@ -15,11 +16,20 @@ func Add(left sdkmath.Uint, right sdkmath.Uint) sdkmath.Uint {
 // SafeAddWithOverflowCheck adds two sdkmath.Uints and returns an error if the result overflows.
 // sdkmath.Uint panics once a value needs more than 256 bits, so the bound is checked up front.
 func SafeAddWithOverflowCheck(left sdkmath.Uint, right sdkmath.Uint) (sdkmath.Uint, error) {
-	sum := new(big.Int).Add(left.BigInt(), right.BigInt())
+	lBI := left.BigIntMut()
+	rBI := right.BigIntMut()
+	if lBI.IsUint64() && rBI.IsUint64() {
+		sum, carry := bits.Add64(lBI.Uint64(), rBI.Uint64(), 0)
+		if carry == 0 {
+			return sdkmath.NewUint(sum), nil
+		}
+	}
+	var sum big.Int
+	sum.Add(lBI, rBI)
 	if sum.BitLen() > sdkmath.MaxBitLen {
 		return sdkmath.NewUint(0), ErrOverflow
 	}
-	return sdkmath.NewUintFromBigInt(sum), nil
+	return sdkmath.NewUintFromBigInt(&sum), nil
 }
 
 // Safe subtracts two sdkmath.Uints and returns an error if the result underflows sdkmath.Uint.

@@ -42,6 +42,49 @@ const (
 	MaxTotalSignatureProofBytes = 256 * 1024
 )
 
+var (
+	ethNonceByteTable = [256]bool{
+		'-': true, '_': true,
+		'0': true, '1': true, '2': true, '3': true, '4': true,
+		'5': true, '6': true, '7': true, '8': true, '9': true,
+		'A': true, 'B': true, 'C': true, 'D': true, 'E': true,
+		'F': true, 'G': true, 'H': true, 'I': true, 'J': true,
+		'K': true, 'L': true, 'M': true, 'N': true, 'O': true,
+		'P': true, 'Q': true, 'R': true, 'S': true, 'T': true,
+		'U': true, 'V': true, 'W': true, 'X': true, 'Y': true, 'Z': true,
+		'a': true, 'b': true, 'c': true, 'd': true, 'e': true,
+		'f': true, 'g': true, 'h': true, 'i': true, 'j': true,
+		'k': true, 'l': true, 'm': true, 'n': true, 'o': true,
+		'p': true, 'q': true, 'r': true, 's': true, 't': true,
+		'u': true, 'v': true, 'w': true, 'x': true, 'y': true, 'z': true,
+	}
+
+	hexByteTable = [256]bool{
+		'0': true, '1': true, '2': true, '3': true, '4': true,
+		'5': true, '6': true, '7': true, '8': true, '9': true,
+		'A': true, 'B': true, 'C': true, 'D': true, 'E': true, 'F': true,
+		'a': true, 'b': true, 'c': true, 'd': true, 'e': true, 'f': true,
+	}
+)
+
+func isValidETHNonce(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !ethNonceByteTable[s[i]] {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !hexByteTable[s[i]] {
+			return false
+		}
+	}
+	return true
+}
+
 func ValidateETHSignatureProofs(proofs []*ETHSignatureProof) error {
 	if len(proofs) > MaxETHSignatureProofs {
 		return fmt.Errorf("too many ETH signature proofs: maximum %d", MaxETHSignatureProofs)
@@ -54,10 +97,8 @@ func ValidateETHSignatureProofs(proofs []*ETHSignatureProof) error {
 		if len(proof.Nonce) > 256 {
 			return fmt.Errorf("ETH signature nonce exceeds 256 bytes")
 		}
-		for _, c := range proof.Nonce {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
-				return fmt.Errorf("ETH signature nonce must use ASCII letters, digits, hyphens or underscores")
-			}
+		if !isValidETHNonce(proof.Nonce) {
+			return fmt.Errorf("ETH signature nonce must use ASCII letters, digits, hyphens or underscores")
 		}
 		if len(proof.Signature) > MaxETHSignatureLength {
 			return fmt.Errorf("signature exceeds maximum length of %d hex characters", MaxETHSignatureLength)
@@ -95,10 +136,8 @@ func ValidateMerkleProofs(proofs []*MerkleProof) error {
 			if len(aunt.Aunt) != MerkleAuntHexLength {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] must be %d hex characters (32 bytes), got %d", i, j, MerkleAuntHexLength, len(aunt.Aunt))
 			}
-			for _, c := range aunt.Aunt {
-				if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-					return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] contains non-hex character", i, j)
-				}
+			if !isValidHexString(aunt.Aunt) {
+				return sdkerrors.Wrapf(ErrInvalidRequest, "merkle proof[%d].aunts[%d] contains non-hex character", i, j)
 			}
 		}
 		if len(proof.LeafSignature) > MaxMerkleLeafSignatureLength {

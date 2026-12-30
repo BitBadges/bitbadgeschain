@@ -6,8 +6,8 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
-	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	customhookstypes "github.com/bitbadges/bitbadgeschain/x/custom-hooks/types"
+	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -36,24 +36,40 @@ func GetPartsFromDenom(denom string) ([]string, error) {
 	return parts, nil
 }
 
+// splitDenomPartsZeroAlloc locates the first two ':' delimiters in a wrapped/alias denom
+// without allocating a []string slice.
+func splitDenomPartsZeroAlloc(denom string) (collectionIDPart string, pathPart string, err error) {
+	if !CheckStartsWithWrappedOrAliasDenom(denom) {
+		return "", "", errorsmod.Wrapf(ErrInvalidDenomFormat, "denom: %s", denom)
+	}
+	first := strings.IndexByte(denom, ':')
+	if first < 0 {
+		return "", "", errorsmod.Wrapf(ErrInvalidDenomFormat, "denom: %s", denom)
+	}
+	rest := denom[first+1:]
+	second := strings.IndexByte(rest, ':')
+	if second < 0 {
+		return "", "", errorsmod.Wrapf(ErrInvalidDenomFormat, "denom: %s", denom)
+	}
+	return rest[:second], rest[second+1:], nil
+}
+
 // ParseDenomCollectionId extracts the collection ID from a tokenization denom
 func ParseDenomCollectionId(denom string) (uint64, error) {
-	parts, err := GetPartsFromDenom(denom)
+	colIDPart, _, err := splitDenomPartsZeroAlloc(denom)
 	if err != nil {
 		return 0, err
 	}
-
-	// this is equivalent to split(':')[1]
-	return strconv.ParseUint(parts[1], 10, 64)
+	return strconv.ParseUint(colIDPart, 10, 64)
 }
 
 // ParseDenomPath extracts the path from a tokenization denom
 func ParseDenomPath(denom string) (string, error) {
-	parts, err := GetPartsFromDenom(denom)
+	_, pathPart, err := splitDenomPartsZeroAlloc(denom)
 	if err != nil {
 		return "", err
 	}
-	return strings.Join(parts[2:], ":"), nil
+	return pathPart, nil
 }
 
 // GetCorrespondingAliasPath finds the AliasPath for a given denom

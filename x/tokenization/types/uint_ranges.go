@@ -16,9 +16,17 @@ func CreateUintRange(start sdkmath.Uint, end sdkmath.Uint) *UintRange {
 }
 
 func DeepCopyRanges(ranges []*UintRange) []*UintRange {
-	newRanges := []*UintRange{}
-	for _, rangeObject := range ranges {
-		newRanges = append(newRanges, CreateUintRange(rangeObject.Start, rangeObject.End))
+	if len(ranges) == 0 {
+		return []*UintRange{}
+	}
+	slab := make([]UintRange, len(ranges))
+	newRanges := make([]*UintRange, len(ranges))
+	for i, rangeObject := range ranges {
+		slab[i] = UintRange{
+			Start: rangeObject.Start,
+			End:   rangeObject.End,
+		}
+		newRanges[i] = &slab[i]
 	}
 	return newRanges
 }
