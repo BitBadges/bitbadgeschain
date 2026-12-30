@@ -425,20 +425,34 @@ func (k Keeper) DeleteUserBalanceFromStore(ctx sdk.Context, balanceKey string) {
 // Gets the next collection ID.
 func (k Keeper) GetNextCollectionId(ctx sdk.Context) sdkmath.Uint {
 	nextCollectionId := k.kvGet(ctx, nextCollectionIdKey())
-	nextCollectionIdStr := string((nextCollectionId))
-	nextID := types.NewUintFromString(nextCollectionIdStr)
-	return nextID
+	if len(nextCollectionId) > 0 && len(nextCollectionId) <= 20 {
+		if u64, err := strconv.ParseUint(string(nextCollectionId), 10, 64); err == nil {
+			return types.NewUintFromU64(u64)
+		}
+	}
+	return types.NewUintFromString(string(nextCollectionId))
 }
 
 // Sets the next asset ID. Should only be used in InitGenesis. Everything else should call IncrementNextAssetID()
 func (k Keeper) SetNextCollectionId(ctx sdk.Context, nextID sdkmath.Uint) {
-	k.kvSet(ctx, nextCollectionIdKey(), []byte(nextID.String()))
+	var buf [32]byte
+	k.kvSet(ctx, nextCollectionIdKey(), appendUintDecimal(buf[:0], nextID))
 }
 
 // allocateNextCollectionId reads the current next collection ID once, advances
 // the counter in store, and returns the allocated ID.
 func (k Keeper) allocateNextCollectionId(ctx sdk.Context) (sdkmath.Uint, error) {
 	nextID := k.GetNextCollectionId(ctx)
+
+	if !nextID.IsNil() && nextID.BigIntMut().IsUint64() {
+		u64 := nextID.BigIntMut().Uint64()
+		if u64 == math.MaxUint64 {
+			return sdkmath.Uint{}, sdkerrors.Wrapf(types.ErrOverflow, "collection ID overflow: maximum number of collections reached")
+		}
+		var buf [24]byte
+		k.kvSet(ctx, nextCollectionIdKey(), strconv.AppendUint(buf[:0], u64+1, 10))
+		return nextID, nil
+	}
 
 	// Check for overflow before incrementing
 	if nextID.Equal(sdkmath.NewUint(math.MaxUint64)) {

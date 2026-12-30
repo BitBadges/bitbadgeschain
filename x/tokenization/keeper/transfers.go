@@ -97,12 +97,16 @@ func (p *poolWithdrawalAuth) consume(
 type transferExecutionOptions struct {
 	poolAuth                   *poolWithdrawalAuth
 	ensureCleanSystemRecipient bool
+	// transfersValidated is set when the caller (MsgTransferTokens / CheckAndCleanMsg)
+	// has already run ValidateTransfer(ctx, transfer, true) on every transfer in the slice,
+	// avoiding a redundant second ValidateTransfer pass in handleTransfersInternalWithOpts.
+	transfersValidated bool
 	// Optional post-transfer balance capture for a single-transfer, single-recipient
 	// GAMM pool swap leg so CheckPoolLiquidityInvariant can verify the exact balance
 	// just written without a redundant KVStore Get + protobuf Unmarshal.
-	captureAddress      string
-	capturedBalance     *types.UserBalanceStore
-	capturedClean       bool
+	captureAddress  string
+	capturedBalance *types.UserBalanceStore
+	capturedClean   bool
 }
 
 func coinTransfersHaveAliasDenom(coinTransfers []*types.CoinTransfer) bool {
@@ -230,8 +234,26 @@ const MaxTransferRecursionDepth = 4
 type transferCallStackKey struct{}
 
 type transferCallStack struct {
-	activeCollections map[string]bool
-	depth             int
+	ids   [MaxTransferRecursionDepth]sdkmath.Uint
+	depth int
+}
+
+func (s transferCallStack) contains(collectionId sdkmath.Uint) bool {
+	for i := 0; i < s.depth; i++ {
+		if s.ids[i].Equal(collectionId) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s transferCallStack) containsUint64(collectionId uint64) bool {
+	for i := 0; i < s.depth; i++ {
+		if !s.ids[i].IsNil() && s.ids[i].BigIntMut().IsUint64() && s.ids[i].BigIntMut().Uint64() == collectionId {
+			return true
+		}
+	}
+	return false
 }
 
 func getTransferCallStack(ctx sdk.Context) transferCallStack {
@@ -245,32 +267,76 @@ func getTransferCallStack(ctx sdk.Context) transferCallStack {
 
 func pushTransferCallStack(ctx sdk.Context, collectionId sdkmath.Uint) (sdk.Context, error) {
 	prev := getTransferCallStack(ctx)
-	colKey := collectionId.String()
-	if prev.activeCollections[colKey] {
-		return ctx, sdkerrors.Wrapf(types.ErrInvalidRequest, "re-entrant transfer into collection %s is not allowed", colKey)
+	if prev.contains(collectionId) {
+		return ctx, sdkerrors.Wrapf(types.ErrInvalidRequest, "re-entrant transfer into collection %s is not allowed", collectionId.String())
 	}
 	nextDepth := prev.depth + 1
 	if nextDepth > MaxTransferRecursionDepth {
 		return ctx, sdkerrors.Wrapf(types.ErrInvalidRequest, "transfer recursion depth %d exceeds maximum allowed depth %d", nextDepth, MaxTransferRecursionDepth)
 	}
-	nextActive := make(map[string]bool, len(prev.activeCollections)+1)
-	for k, v := range prev.activeCollections {
-		nextActive[k] = v
-	}
-	nextActive[colKey] = true
-	nextCtx := ctx.WithValue(transferCallStackKey{}, transferCallStack{
-		activeCollections: nextActive,
-		depth:             nextDepth,
-	})
-	return nextCtx, nil
+	prev.ids[prev.depth] = collectionId
+	prev.depth = nextDepth
+	return ctx.WithValue(transferCallStackKey{}, prev), nil
 }
 
 func isCollectionActiveInTransferStack(ctx sdk.Context, collectionId sdkmath.Uint) bool {
-	return getTransferCallStack(ctx).activeCollections[collectionId.String()]
+	return getTransferCallStack(ctx).contains(collectionId)
 }
 
 func getTransferRecursionDepth(ctx sdk.Context) int {
 	return getTransferCallStack(ctx).depth
+}
+
+func (k Keeper) flushPendingHolderDelta(ctx sdk.Context, collectionId sdkmath.Uint, pendingHolderDelta *int64) error {
+	if *pendingHolderDelta == 0 {
+		return nil
+	}
+	if err := k.applyHolderCountDelta(ctx, collectionId, *pendingHolderDelta); err != nil {
+		return err
+	}
+	*pendingHolderDelta = 0
+	return nil
+}
+
+func (k Keeper) flushDeferredFromBalance(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	from string,
+	fromUserBalance *types.UserBalanceStore,
+	fromOldHadBalance *bool,
+	fromDirty *bool,
+	canDeferFromWrite bool,
+	pendingHolderDelta *int64,
+) error {
+	if !*fromDirty || types.IsMintAddress(from) {
+		return nil
+	}
+	if canDeferFromWrite && !k.isExcludedFromHolderCount(ctx, collection, from) {
+		fromHasBalance := hasNonZeroBalance(fromUserBalance)
+		if !*fromOldHadBalance && fromHasBalance {
+			*pendingHolderDelta++
+		} else if *fromOldHadBalance && !fromHasBalance {
+			*pendingHolderDelta--
+		}
+		if err := k.flushPendingHolderDelta(ctx, collection.CollectionId, pendingHolderDelta); err != nil {
+			return err
+		}
+		if err := k.setUserBalanceInStoreWithCollection(ctx, ConstructBalanceKey(from, collection.CollectionId), fromUserBalance, false, collection); err != nil {
+			return err
+		}
+		*fromOldHadBalance = fromHasBalance
+		*fromDirty = false
+		return nil
+	}
+	if err := k.flushPendingHolderDelta(ctx, collection.CollectionId, pendingHolderDelta); err != nil {
+		return err
+	}
+	if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, from, fromUserBalance, *fromOldHadBalance); err != nil {
+		return err
+	}
+	*fromOldHadBalance = hasNonZeroBalance(fromUserBalance)
+	*fromDirty = false
+	return nil
 }
 
 func (k Keeper) handleTransfersInternal(ctx sdk.Context, collection *types.TokenCollection, transfers []*types.Transfer, initiatedBy string, tracking *TransferTrackingResult) error {
@@ -288,12 +354,20 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 		return customhookstypes.WrapErr(&ctx, ErrCollectionIsArchived, "collection is currently archived (read-only)")
 	}
 
-	// Validate transfers with invariants
+	// Validate transfers with invariants. When the caller already ran CheckAndCleanMsg(ctx, true),
+	// ValidateTransfer has already succeeded on every transfer so only collection invariants remain.
+	alreadyValidated := opts != nil && opts.transfersValidated
 	for _, transfer := range transfers {
-		if err := types.ValidateTransferWithInvariants(ctx, transfer, true, collection); err != nil {
+		var valErr error
+		if alreadyValidated {
+			valErr = types.ValidateTransferInvariantsOnly(transfer, collection)
+		} else {
+			valErr = types.ValidateTransferWithInvariants(ctx, transfer, true, collection)
+		}
+		if valErr != nil {
 			// Create deterministic error message without using err.Error()
 			detErrMsg := fmt.Sprintf("invariants validation failed for collection %s", collection.CollectionId.String())
-			return customhookstypes.WrapErrSimple(&ctx, err, detErrMsg)
+			return customhookstypes.WrapErrSimple(&ctx, valErr, detErrMsg)
 		}
 	}
 
@@ -361,17 +435,7 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			!fromOutgoingMayReadOrAlias
 
 		fromDirty := false
-		flushFromBalance := func() error {
-			if !fromDirty || types.IsMintAddress(transfer.From) {
-				return nil
-			}
-			if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, transfer.From, fromUserBalance, fromOldHadBalance); err != nil {
-				return err
-			}
-			fromOldHadBalance = hasNonZeroBalance(fromUserBalance)
-			fromDirty = false
-			return nil
-		}
+		var pendingHolderDelta int64
 
 		for _, to := range transfer.ToAddresses {
 			recipientTransferVal := *transfer
@@ -534,7 +598,7 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			if fromDirty && (toIsSpecial ||
 				incomingApprovalsMayReadBalanceOrAliasTransfer(toUserBalance.IncomingApprovals) ||
 				k.hasCustomCheckerForIncomingApprovals(toUserBalance.IncomingApprovals, to)) {
-				if err := flushFromBalance(); err != nil {
+				if err := k.flushDeferredFromBalance(ctx, collection, transfer.From, fromUserBalance, &fromOldHadBalance, &fromDirty, canDeferFromWrite, &pendingHolderDelta); err != nil {
 					return err
 				}
 			}
@@ -548,7 +612,7 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				if len(checkers) > 0 {
 					ranGlobalChecker = true
 					if fromDirty {
-						if err := flushFromBalance(); err != nil {
+						if err := k.flushDeferredFromBalance(ctx, collection, transfer.From, fromUserBalance, &fromOldHadBalance, &fromDirty, canDeferFromWrite, &pendingHolderDelta); err != nil {
 							return err
 						}
 					}
@@ -600,7 +664,7 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			if !types.IsMintAddress(recipientTransfer.From) {
 				fromDirty = true
 				if !canDeferFromWrite || hasAliasCoinTransfer || toIsSpecial || ranGlobalChecker || eventTracking.RanCustomApprovalChecker {
-					if err := flushFromBalance(); err != nil {
+					if err := k.flushDeferredFromBalance(ctx, collection, transfer.From, fromUserBalance, &fromOldHadBalance, &fromDirty, canDeferFromWrite, &pendingHolderDelta); err != nil {
 						return err
 					}
 				}
@@ -618,7 +682,22 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				if err := k.setUserBalanceInStoreWithCollection(ctx, ConstructBalanceKey(to, collection.CollectionId), toUserBalance, false, collection); err != nil {
 					return err
 				}
+			} else if canDeferFromWrite && !hasAliasCoinTransfer && !toIsSpecial && !ranGlobalChecker && !eventTracking.RanCustomApprovalChecker {
+				if !k.isExcludedFromHolderCount(ctx, collection, to) {
+					toHasBalance := hasNonZeroBalance(toUserBalance)
+					if !toOldHadBalance && toHasBalance {
+						pendingHolderDelta++
+					} else if toOldHadBalance && !toHasBalance {
+						pendingHolderDelta--
+					}
+				}
+				if err := k.setUserBalanceInStoreWithCollection(ctx, ConstructBalanceKey(to, collection.CollectionId), toUserBalance, false, collection); err != nil {
+					return err
+				}
 			} else {
+				if err := k.flushPendingHolderDelta(ctx, collection.CollectionId, &pendingHolderDelta); err != nil {
+					return err
+				}
 				if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, to, toUserBalance, toOldHadBalance); err != nil {
 					return err
 				}
@@ -661,9 +740,12 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			}
 		}
 
-		// Flush any coalesced fromUserBalance deductions before moving to the next transfer
-		// or running post-transfer invariants.
-		if err := flushFromBalance(); err != nil {
+		// Flush any coalesced fromUserBalance deductions and holder-count deltas before
+		// moving to the next transfer or running post-transfer invariants.
+		if err := k.flushDeferredFromBalance(ctx, collection, transfer.From, fromUserBalance, &fromOldHadBalance, &fromDirty, canDeferFromWrite, &pendingHolderDelta); err != nil {
+			return err
+		}
+		if err := k.flushPendingHolderDelta(ctx, collection.CollectionId, &pendingHolderDelta); err != nil {
 			return err
 		}
 

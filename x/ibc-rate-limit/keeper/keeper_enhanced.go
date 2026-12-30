@@ -17,7 +17,10 @@ import (
 // remains bounded even after windows with tens of thousands of senders.
 const DefaultMaxStaleUniqueSenderPrunesPerBlock = 256
 
-var uniqueSenderMarkerValue = []byte{1}
+var (
+	uniqueSenderMarkerValue = []byte{1}
+	zeroInt                 = sdkmath.ZeroInt()
+)
 
 // windowClock returns the current position and the window length for a
 // timeframe: block height and blocks for BLOCK, unix seconds for HOUR and DAY.
@@ -38,11 +41,10 @@ func isWindowExpired(now, windowStart, windowDuration int64) bool {
 	return uint64(now)-uint64(windowStart) >= uint64(windowDuration)
 }
 
-func (k Keeper) getChannelFlowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.ChannelFlow, bool) {
-	key := types.ChannelFlowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) getChannelFlowByKey(store storetypes.KVStore, key []byte) (types.ChannelFlow, bool) {
 	bz := store.Get(key)
 	if bz == nil {
-		return types.ChannelFlow{NetFlow: sdkmath.ZeroInt()}, false
+		return types.ChannelFlow{NetFlow: zeroInt}, false
 	}
 
 	var flow types.ChannelFlow
@@ -50,14 +52,12 @@ func (k Keeper) getChannelFlowWithTimeframe(store storetypes.KVStore, channelID,
 	return flow, true
 }
 
-func (k Keeper) setChannelFlowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, flow types.ChannelFlow) {
-	key := types.ChannelFlowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) setChannelFlowByKey(store storetypes.KVStore, key []byte, flow types.ChannelFlow) {
 	bz := k.cdc.MustMarshal(&flow)
 	store.Set(key, bz)
 }
 
-func (k Keeper) getChannelFlowWindowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.ChannelFlowWindow, bool) {
-	key := types.ChannelFlowWindowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) getChannelFlowWindowByKey(store storetypes.KVStore, key []byte) (types.ChannelFlowWindow, bool) {
 	bz := store.Get(key)
 	if bz == nil {
 		return types.ChannelFlowWindow{}, false
@@ -68,10 +68,29 @@ func (k Keeper) getChannelFlowWindowWithTimeframe(store storetypes.KVStore, chan
 	return window, true
 }
 
-func (k Keeper) setChannelFlowWindowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, window types.ChannelFlowWindow) {
-	key := types.ChannelFlowWindowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) setChannelFlowWindowByKey(store storetypes.KVStore, key []byte, window types.ChannelFlowWindow) {
 	bz := k.cdc.MustMarshal(&window)
 	store.Set(key, bz)
+}
+
+func (k Keeper) getChannelFlowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.ChannelFlow, bool) {
+	key := types.ChannelFlowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+	return k.getChannelFlowByKey(store, key)
+}
+
+func (k Keeper) setChannelFlowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, flow types.ChannelFlow) {
+	key := types.ChannelFlowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+	k.setChannelFlowByKey(store, key, flow)
+}
+
+func (k Keeper) getChannelFlowWindowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.ChannelFlowWindow, bool) {
+	key := types.ChannelFlowWindowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+	return k.getChannelFlowWindowByKey(store, key)
+}
+
+func (k Keeper) setChannelFlowWindowWithTimeframe(store storetypes.KVStore, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, window types.ChannelFlowWindow) {
+	key := types.ChannelFlowWindowKey(channelID, denom, int32(timeframeType), timeframeDuration)
+	k.setChannelFlowWindowByKey(store, key, window)
 }
 
 // GetChannelFlowWithTimeframe gets the current flow state for a channel, denom, and timeframe
@@ -320,6 +339,7 @@ func (k Keeper) checkUniqueSenderLimit(
 	}
 
 	countKey := types.UniqueSenderCountKey(flowChannel, denom, int32(limit.TimeframeType), limit.TimeframeDuration)
+	snap.CountKey = countKey
 	if metaBz := store.Get(countKey); metaBz != nil {
 		if winStart, winDur, count, ok := types.DecodeUniqueSenderMeta(metaBz); ok {
 			snap.WindowStart = winStart
@@ -337,6 +357,7 @@ func (k Keeper) checkUniqueSenderLimit(
 					exists := store.Has(memberKey)
 					snap.SenderChecked = true
 					snap.SenderExists = exists
+					snap.MemberKey = memberKey
 					if !exists {
 						return snap, false
 					}
@@ -389,6 +410,11 @@ func (k Keeper) applyUniqueSenderSnapshot(
 	tfType := u.Limit.TimeframeType
 	tfDur := u.Limit.TimeframeDuration
 
+	countKey := u.CountKey
+	if countKey == nil {
+		countKey = types.UniqueSenderCountKey(flowChannel, denom, int32(tfType), tfDur)
+	}
+
 	if !u.Active {
 		if !u.FromLegacy && u.Count > 0 && u.WindowStart != u.Now {
 			store.Set(types.StaleUniqueSendersWindowKey(flowChannel, denom, int32(tfType), tfDur, u.WindowStart), uniqueSenderMarkerValue)
@@ -401,7 +427,7 @@ func (k Keeper) applyUniqueSenderSnapshot(
 			WindowDuration: u.Duration,
 		})
 		store.Set(types.UniqueSenderMemberKey(flowChannel, denom, int32(tfType), tfDur, u.Now, senderAddr), uniqueSenderMarkerValue)
-		store.Set(types.UniqueSenderCountKey(flowChannel, denom, int32(tfType), tfDur), types.EncodeUniqueSenderMeta(u.Now, u.Duration, 1))
+		store.Set(countKey, types.EncodeUniqueSenderMeta(u.Now, u.Duration, 1))
 		return
 	}
 
@@ -417,13 +443,16 @@ func (k Keeper) applyUniqueSenderSnapshot(
 		return
 	}
 
-	memberKey := types.UniqueSenderMemberKey(flowChannel, denom, int32(tfType), tfDur, u.WindowStart, senderAddr)
+	memberKey := u.MemberKey
+	if memberKey == nil {
+		memberKey = types.UniqueSenderMemberKey(flowChannel, denom, int32(tfType), tfDur, u.WindowStart, senderAddr)
+	}
 	if !u.SenderChecked && store.Has(memberKey) {
 		return
 	}
 
 	store.Set(memberKey, uniqueSenderMarkerValue)
-	store.Set(types.UniqueSenderCountKey(flowChannel, denom, int32(tfType), tfDur), types.EncodeUniqueSenderMeta(u.WindowStart, u.WindowDuration, u.Count+1))
+	store.Set(countKey, types.EncodeUniqueSenderMeta(u.WindowStart, u.WindowDuration, u.Count+1))
 }
 
 // promoteLegacyUniqueSendersWithNew migrates an active pre-v37 0x03 protobuf
@@ -689,13 +718,12 @@ func (k Keeper) PruneStaleUniqueSenderWindows(ctx sdk.Context, maxDeletes int) i
 	return deletedMembers
 }
 
-func (k Keeper) getAddressTransferData(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.AddressTransferData, bool) {
-	key := types.AddressTransferDataKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) getAddressTransferDataByKey(store storetypes.KVStore, key []byte) (types.AddressTransferData, bool) {
 	bz := store.Get(key)
 	if bz == nil {
 		return types.AddressTransferData{
 			TransferCount: 0,
-			TotalAmount:   sdkmath.ZeroInt(),
+			TotalAmount:   zeroInt,
 		}, false
 	}
 
@@ -704,14 +732,12 @@ func (k Keeper) getAddressTransferData(store storetypes.KVStore, address, channe
 	return data, true
 }
 
-func (k Keeper) setAddressTransferData(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, data types.AddressTransferData) {
-	key := types.AddressTransferDataKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) setAddressTransferDataByKey(store storetypes.KVStore, key []byte, data types.AddressTransferData) {
 	bz := k.cdc.MustMarshal(&data)
 	store.Set(key, bz)
 }
 
-func (k Keeper) getAddressTransferWindow(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.ChannelFlowWindow, bool) {
-	key := types.AddressTransferWindowKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) getAddressTransferWindowByKey(store storetypes.KVStore, key []byte) (types.ChannelFlowWindow, bool) {
 	bz := store.Get(key)
 	if bz == nil {
 		return types.ChannelFlowWindow{}, false
@@ -722,10 +748,29 @@ func (k Keeper) getAddressTransferWindow(store storetypes.KVStore, address, chan
 	return window, true
 }
 
-func (k Keeper) setAddressTransferWindow(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, window types.ChannelFlowWindow) {
-	key := types.AddressTransferWindowKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+func (k Keeper) setAddressTransferWindowByKey(store storetypes.KVStore, key []byte, window types.ChannelFlowWindow) {
 	bz := k.cdc.MustMarshal(&window)
 	store.Set(key, bz)
+}
+
+func (k Keeper) getAddressTransferData(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.AddressTransferData, bool) {
+	key := types.AddressTransferDataKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+	return k.getAddressTransferDataByKey(store, key)
+}
+
+func (k Keeper) setAddressTransferData(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, data types.AddressTransferData) {
+	key := types.AddressTransferDataKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+	k.setAddressTransferDataByKey(store, key, data)
+}
+
+func (k Keeper) getAddressTransferWindow(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64) (types.ChannelFlowWindow, bool) {
+	key := types.AddressTransferWindowKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+	return k.getAddressTransferWindowByKey(store, key)
+}
+
+func (k Keeper) setAddressTransferWindow(store storetypes.KVStore, address, channelID, denom string, timeframeType types.TimeframeType, timeframeDuration int64, window types.ChannelFlowWindow) {
+	key := types.AddressTransferWindowKey(address, channelID, denom, int32(timeframeType), timeframeDuration)
+	k.setAddressTransferWindowByKey(store, key, window)
 }
 
 // GetAddressTransferData gets the transfer data for an address, channel, denom, and timeframe

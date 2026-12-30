@@ -314,6 +314,19 @@ func HandleDuplicateTokenIds(ctx sdk.Context, balances []*Balance, canChangeValu
 	if !canChangeValues {
 		return balances, nil
 	}
+	if len(balances) == 0 {
+		return []*Balance{}, nil
+	}
+	// Fast path: a single non-zero balance with one valid uint64 tokenId range and one
+	// valid uint64 ownershipTime range cannot contain any duplicate/overlapping entries.
+	if len(balances) == 1 {
+		b := balances[0]
+		if b != nil && !b.Amount.IsNil() && !isUintZero(b.Amount) &&
+			len(b.TokenIds) == 1 && len(b.OwnershipTimes) == 1 &&
+			isValidU64Range(b.TokenIds[0]) && isValidU64Range(b.OwnershipTimes[0]) {
+			return balances, nil
+		}
+	}
 
 	newBalances := []*Balance{}
 	var err error

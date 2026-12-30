@@ -3,6 +3,7 @@ package keeper
 import (
 	"math/big"
 	"sort"
+	"strconv"
 
 	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -84,48 +85,88 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 		return nil, nil
 	}
 
-	// Calculate protocol fees for all denoms (0.1% of each denom transferred, rounded up)
-	denomAmounts := make(map[string]*big.Int, len(coinTransfers))
-
-	for _, coinTransfer := range coinTransfers {
-		amount, ok := new(big.Int).SetString(coinTransfer.Amount, 10)
-		if !ok || amount.Sign() < 0 {
-			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin transfer amount %q for denom %s", coinTransfer.Amount, coinTransfer.Denom)
-		}
-		if amount.Sign() == 0 {
-			continue
-		}
-
-		total, exists := denomAmounts[coinTransfer.Denom]
-		if !exists {
-			denomAmounts[coinTransfer.Denom] = amount
+	// Fast path for the common single coin transfer: avoids map, sort, and big.Int allocations.
+	var protocolFees sdk.Coins
+	if len(coinTransfers) == 1 {
+		ct := coinTransfers[0]
+		if u, err := strconv.ParseUint(ct.Amount, 10, 64); err == nil {
+			if u > 0 {
+				if err := sdk.ValidateDenom(ct.Denom); err != nil {
+					return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom %q: %s", ct.Denom, err)
+				}
+				q := u / ProtocolFeeDenominator
+				if u%ProtocolFeeDenominator != 0 {
+					q++
+				}
+				if q > u {
+					q = u
+				}
+				if q > 0 {
+					protocolFees = sdk.Coins{sdk.NewCoin(ct.Denom, sdkmath.NewIntFromUint64(q))}
+				}
+			}
 		} else {
-			total.Add(total, amount)
+			amount, ok := new(big.Int).SetString(ct.Amount, 10)
+			if !ok || amount.Sign() < 0 {
+				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin transfer amount %q for denom %s", ct.Amount, ct.Denom)
+			}
+			if amount.Sign() > 0 {
+				if err := sdk.ValidateDenom(ct.Denom); err != nil {
+					return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom %q: %s", ct.Denom, err)
+				}
+				protocolFee, err := CalculateProtocolFeeAmount(amount)
+				if err != nil {
+					return nil, err
+				}
+				if protocolFee.IsPositive() {
+					protocolFees = sdk.Coins{sdk.NewCoin(ct.Denom, protocolFee)}
+				}
+			}
 		}
-	}
+	} else {
+		// Calculate protocol fees for all denoms (0.1% of each denom transferred, rounded up)
+		denomAmounts := make(map[string]*big.Int, len(coinTransfers))
 
-	// Sort map keys for deterministic iteration order
-	denoms := make([]string, 0, len(denomAmounts))
-	for denom := range denomAmounts {
-		denoms = append(denoms, denom)
-	}
-	sort.Strings(denoms)
+		for _, coinTransfer := range coinTransfers {
+			amount, ok := new(big.Int).SetString(coinTransfer.Amount, 10)
+			if !ok || amount.Sign() < 0 {
+				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin transfer amount %q for denom %s", coinTransfer.Amount, coinTransfer.Denom)
+			}
+			if amount.Sign() == 0 {
+				continue
+			}
 
-	// denoms is strictly ascending and deduplicated and only positive amounts are appended,
-	// so direct append produces the exact canonical sdk.Coins in O(D) instead of O(D^2).
-	protocolFees := make(sdk.Coins, 0, len(denoms))
-	for _, denom := range denoms {
-		if err := sdk.ValidateDenom(denom); err != nil {
-			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom %q: %s", denom, err)
+			total, exists := denomAmounts[coinTransfer.Denom]
+			if !exists {
+				denomAmounts[coinTransfer.Denom] = amount
+			} else {
+				total.Add(total, amount)
+			}
 		}
 
-		protocolFee, err := CalculateProtocolFeeAmount(denomAmounts[denom])
-		if err != nil {
-			return nil, err
+		// Sort map keys for deterministic iteration order
+		denoms := make([]string, 0, len(denomAmounts))
+		for denom := range denomAmounts {
+			denoms = append(denoms, denom)
 		}
+		sort.Strings(denoms)
 
-		if protocolFee.IsPositive() {
-			protocolFees = append(protocolFees, sdk.NewCoin(denom, protocolFee))
+		// denoms is strictly ascending and deduplicated and only positive amounts are appended,
+		// so direct append produces the exact canonical sdk.Coins in O(D) instead of O(D^2).
+		protocolFees = make(sdk.Coins, 0, len(denoms))
+		for _, denom := range denoms {
+			if err := sdk.ValidateDenom(denom); err != nil {
+				return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom %q: %s", denom, err)
+			}
+
+			protocolFee, err := CalculateProtocolFeeAmount(denomAmounts[denom])
+			if err != nil {
+				return nil, err
+			}
+
+			if protocolFee.IsPositive() {
+				protocolFees = append(protocolFees, sdk.NewCoin(denom, protocolFee))
+			}
 		}
 	}
 

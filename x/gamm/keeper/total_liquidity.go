@@ -74,17 +74,39 @@ func (k Keeper) IterateDenomLiquidity(ctx sdk.Context, cb func(sdk.Coin) bool) {
 }
 
 func (k Keeper) RecordTotalLiquidityIncrease(ctx sdk.Context, coins sdk.Coins) {
+	store := ctx.KVStore(k.storeKey)
 	for _, coin := range coins {
-		amount := k.GetDenomLiquidity(ctx, coin.Denom)
+		key := types.GetDenomPrefix(coin.Denom)
+		amount := osmomath.NewInt(0)
+		if bz := store.Get(key); bz != nil {
+			if err := amount.Unmarshal(bz); err != nil {
+				panic(err)
+			}
+		}
 		amount = amount.Add(coin.Amount)
-		k.setDenomLiquidity(ctx, coin.Denom, amount)
+		bz, err := amount.Marshal()
+		if err != nil {
+			panic(err)
+		}
+		store.Set(key, bz)
 	}
 }
 
 func (k Keeper) RecordTotalLiquidityDecrease(ctx sdk.Context, coins sdk.Coins) {
+	store := ctx.KVStore(k.storeKey)
 	for _, coin := range coins {
-		amount := k.GetDenomLiquidity(ctx, coin.Denom)
+		key := types.GetDenomPrefix(coin.Denom)
+		amount := osmomath.NewInt(0)
+		if bz := store.Get(key); bz != nil {
+			if err := amount.Unmarshal(bz); err != nil {
+				panic(err)
+			}
+		}
 		amount = amount.Sub(coin.Amount)
-		k.setDenomLiquidity(ctx, coin.Denom, amount)
+		bz, err := amount.Marshal()
+		if err != nil {
+			panic(err)
+		}
+		store.Set(key, bz)
 	}
 }

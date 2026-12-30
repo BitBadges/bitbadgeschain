@@ -177,18 +177,38 @@ func onlyCheckPrioritizedApprovals(transfer *types.Transfer, approvalLevel strin
 	return onlyCheckPrioritized
 }
 
-// buildPrioritizedApprovalsMap indexes transfer.PrioritizedApprovals entries matching
+// prioritizedApprovalLookup indexes transfer.PrioritizedApprovals entries matching
 // (approvalLevel, approverAddress) by ApprovalId, preserving exact first-match
 // precedence when duplicate ApprovalIds are present.
-func buildPrioritizedApprovalsMap(
+// Uses an inline single-entry fast path so the common 0- or 1-entry case performs
+// zero heap allocations.
+type prioritizedApprovalLookup struct {
+	count    int
+	singleID string
+	single   *types.ApprovalIdentifierDetails
+	byID     map[string]*types.ApprovalIdentifierDetails
+}
+
+func (p *prioritizedApprovalLookup) get(approvalID string) (*types.ApprovalIdentifierDetails, bool) {
+	if p.count == 0 {
+		return nil, false
+	}
+	if p.byID == nil {
+		if approvalID == p.singleID {
+			return p.single, true
+		}
+		return nil, false
+	}
+	v, ok := p.byID[approvalID]
+	return v, ok
+}
+
+func buildPrioritizedApprovalsLookup(
 	prioritizedApprovals []*types.ApprovalIdentifierDetails,
 	approvalLevel string,
 	approverAddress string,
-) map[string]*types.ApprovalIdentifierDetails {
-	if len(prioritizedApprovals) == 0 {
-		return nil
-	}
-	var m map[string]*types.ApprovalIdentifierDetails
+) prioritizedApprovalLookup {
+	var lookup prioritizedApprovalLookup
 	for _, pa := range prioritizedApprovals {
 		if pa == nil {
 			continue
@@ -196,14 +216,25 @@ func buildPrioritizedApprovalsMap(
 		if pa.ApprovalLevel != approvalLevel || pa.ApproverAddress != approverAddress {
 			continue
 		}
-		if m == nil {
-			m = make(map[string]*types.ApprovalIdentifierDetails, len(prioritizedApprovals))
+		if lookup.count == 0 {
+			lookup.singleID = pa.ApprovalId
+			lookup.single = pa
+			lookup.count = 1
+			continue
 		}
-		if _, exists := m[pa.ApprovalId]; !exists {
-			m[pa.ApprovalId] = pa
+		if lookup.byID == nil {
+			if pa.ApprovalId == lookup.singleID {
+				continue
+			}
+			lookup.byID = make(map[string]*types.ApprovalIdentifierDetails, len(prioritizedApprovals))
+			lookup.byID[lookup.singleID] = lookup.single
+		}
+		if _, exists := lookup.byID[pa.ApprovalId]; !exists {
+			lookup.byID[pa.ApprovalId] = pa
+			lookup.count++
 		}
 	}
-	return m
+	return lookup
 }
 
 func FilterApprovalsWithPrioritizedHandling(
@@ -212,21 +243,21 @@ func FilterApprovalsWithPrioritizedHandling(
 	approvalLevel string,
 	approverAddress string,
 ) ([]*types.CollectionApproval, error) {
-	prioritizedByID := buildPrioritizedApprovalsMap(transfer.PrioritizedApprovals, approvalLevel, approverAddress)
-	return filterApprovalsWithPrioritizedMap(_approvals, transfer, approvalLevel, approverAddress, prioritizedByID)
+	prioritized := buildPrioritizedApprovalsLookup(transfer.PrioritizedApprovals, approvalLevel, approverAddress)
+	return filterApprovalsWithPrioritizedLookup(_approvals, transfer, approvalLevel, approverAddress, &prioritized)
 }
 
-func filterApprovalsWithPrioritizedMap(
+func filterApprovalsWithPrioritizedLookup(
 	_approvals []*types.CollectionApproval,
 	transfer *types.Transfer,
 	approvalLevel string,
 	approverAddress string,
-	prioritizedByID map[string]*types.ApprovalIdentifierDetails,
+	prioritized *prioritizedApprovalLookup,
 ) ([]*types.CollectionApproval, error) {
 	onlyCheckPrioritized := onlyCheckPrioritizedApprovals(transfer, approvalLevel)
 
 	// Fast path: no prioritized approvals for this (level, approver) pair.
-	if len(prioritizedByID) == 0 {
+	if prioritized.count == 0 {
 		if onlyCheckPrioritized || len(_approvals) == 0 {
 			return []*types.CollectionApproval{}, nil
 		}
@@ -254,16 +285,34 @@ func filterApprovalsWithPrioritizedMap(
 		return filteredApprovals, nil
 	}
 
+	// Fast path: single approval in _approvals matching a prioritized entry needs no slice copy.
+	if len(_approvals) == 1 {
+		approval := _approvals[0]
+		if prioritizedApproval, ok := prioritized.get(approval.ApprovalId); ok {
+			if prioritizedApproval.Version.IsNil() {
+				return nil, sdkerrors.Wrapf(types.ErrUintUnititialized, "version is uninitialized")
+			}
+			if !prioritizedApproval.Version.Equal(approval.Version) {
+				return nil, sdkerrors.Wrapf(types.ErrMismatchedVersions, "versions are mismatched for a prioritized approval %s %s %s", prioritizedApproval.ApprovalId, prioritizedApproval.ApproverAddress, prioritizedApproval.ApprovalLevel)
+			}
+			return _approvals, nil
+		}
+		if onlyCheckPrioritized || !types.CollectionApprovalIsAutoScannable(approval.ApprovalCriteria) {
+			return []*types.CollectionApproval{}, nil
+		}
+		return _approvals, nil
+	}
+
 	// Prioritized path: emit prioritized approvals first (validating versions in original
 	// relative order), followed by auto-scannable non-prioritized approvals unless
 	// onlyCheckPrioritized is set. Single allocation, identical ordering and errors.
-	capHint := len(prioritizedByID)
+	capHint := prioritized.count
 	if !onlyCheckPrioritized && len(_approvals) > capHint {
 		capHint = len(_approvals)
 	}
 	filteredApprovals := make([]*types.CollectionApproval, 0, capHint)
 	for _, approval := range _approvals {
-		prioritizedApproval, ok := prioritizedByID[approval.ApprovalId]
+		prioritizedApproval, ok := prioritized.get(approval.ApprovalId)
 		if !ok {
 			continue
 		}
@@ -278,7 +327,7 @@ func filterApprovalsWithPrioritizedMap(
 
 	if !onlyCheckPrioritized {
 		for _, approval := range _approvals {
-			if _, ok := prioritizedByID[approval.ApprovalId]; ok {
+			if _, ok := prioritized.get(approval.ApprovalId); ok {
 				continue
 			}
 			if types.CollectionApprovalIsAutoScannable(approval.ApprovalCriteria) {

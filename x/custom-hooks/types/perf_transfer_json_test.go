@@ -130,3 +130,38 @@ func BenchmarkUnmarshalTransfersFromJSON(b *testing.B) {
 		}
 	})
 }
+
+func TestParseHookDataFromMemo_RawMessageParity(t *testing.T) {
+	// Empty & plaintext memos pass through cleanly as nil, nil.
+	for _, memo := range []string{"", "123456", "plain exchange memo", "[]", "null", `{"other":"value"}`, `{"transfer_tokens":null,"swap_and_action":null}`} {
+		hd, err := ParseHookDataFromMemo(memo)
+		require.NoError(t, err, "memo=%q", memo)
+		require.Nil(t, hd, "memo=%q", memo)
+	}
+
+	// Mutual exclusivity must error.
+	_, err := ParseHookDataFromMemo(`{"swap_and_action":{},"transfer_tokens":{"collection_id":"1","transfers":[]}}`)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrMutuallyExclusiveHooks)
+
+	// Valid transfer_tokens hook parses directly without interface{} roundtrip.
+	hd, err := ParseHookDataFromMemo(`{"transfer_tokens":{"collection_id":"42","transfers":[{"from":"Mint"}],"fail_on_error":true}}`)
+	require.NoError(t, err)
+	require.NotNil(t, hd)
+	require.NotNil(t, hd.TransferTokens)
+	require.Nil(t, hd.SwapAndAction)
+	require.Equal(t, "42", hd.TransferTokens.CollectionId)
+	require.True(t, hd.TransferTokens.FailOnError)
+
+	// Valid swap_and_action hook with null transfer_tokens sibling succeeds.
+	hd2, err := ParseHookDataFromMemo(`{"transfer_tokens":null,"swap_and_action":{"destination_recover_address":"bb1recover"}}`)
+	require.NoError(t, err)
+	require.NotNil(t, hd2)
+	require.NotNil(t, hd2.SwapAndAction)
+	require.Nil(t, hd2.TransferTokens)
+	require.Equal(t, "bb1recover", hd2.SwapAndAction.DestinationRecoverAddress)
+
+	// Malformed hook value must return an unmarshal error.
+	_, err = ParseHookDataFromMemo(`{"transfer_tokens":"not-an-object"}`)
+	require.Error(t, err)
+}

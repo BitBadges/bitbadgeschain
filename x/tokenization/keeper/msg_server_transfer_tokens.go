@@ -54,6 +54,11 @@ func (k Keeper) executeCleanedTransferTokensWithCollection(
 	msg *types.MsgTransferTokens,
 	opts *transferExecutionOptions,
 ) (*types.MsgTransferTokensResponse, error) {
+	if opts == nil {
+		opts = &transferExecutionOptions{transfersValidated: true}
+	} else {
+		opts.transfersValidated = true
+	}
 	trackingResult := &TransferTrackingResult{}
 	if err := k.handleTransfersInternalWithOpts(ctx, collection, msg.Transfers, msg.Creator, trackingResult, opts); err != nil {
 		return nil, err

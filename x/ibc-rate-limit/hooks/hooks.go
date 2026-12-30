@@ -147,8 +147,10 @@ func (h *RateLimitOverrideHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware,
 	}
 
 	// Track any re-entrant rate-limit KVStore mutations performed during
-	// im.App.OnRecvPacket (e.g. PFM forward or custom-hooks outbound sends).
+	// im.App.OnRecvPacket (e.g. PFM forward or custom-hooks outbound sends),
+	// and pass the already-parsed ICS-20 packet data to downstream hooks.
 	execCtx, tracker := keeper.WithMutationTracker(ctx)
+	execCtx = ibchooks.WithParsedICS20Packet(execCtx, packet.GetData(), data)
 
 	// Rate limit check passed, process packet
 	ack := im.App.OnRecvPacket(execCtx, channelVersion, packet, relayer)

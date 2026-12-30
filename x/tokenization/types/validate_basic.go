@@ -1597,13 +1597,9 @@ func ValidateMaxSupplyWithBacking(maxSupply Uint, hasBacking bool) error {
 	return nil
 }
 
-// ValidateTransferWithInvariants validates a transfer and checks invariants
-func ValidateTransferWithInvariants(ctx sdk.Context, transfer *Transfer, canChangeValues bool, collection *TokenCollection) error {
-	// First validate the basic transfer
-	if err := ValidateTransfer(ctx, transfer, canChangeValues); err != nil {
-		return err
-	}
-
+// ValidateTransferInvariantsOnly checks collection-level transfer invariants assuming
+// ValidateTransfer has already succeeded on transfer.
+func ValidateTransferInvariantsOnly(transfer *Transfer, collection *TokenCollection) error {
 	// Check invariants if collection is provided
 	if collection != nil && collection.Invariants != nil {
 		if collection.Invariants.NoCustomOwnershipTimes {
@@ -1635,6 +1631,16 @@ func ValidateTransferWithInvariants(ctx sdk.Context, transfer *Transfer, canChan
 	}
 
 	return nil
+}
+
+// ValidateTransferWithInvariants validates a transfer and checks invariants
+func ValidateTransferWithInvariants(ctx sdk.Context, transfer *Transfer, canChangeValues bool, collection *TokenCollection) error {
+	// First validate the basic transfer
+	if err := ValidateTransfer(ctx, transfer, canChangeValues); err != nil {
+		return err
+	}
+
+	return ValidateTransferInvariantsOnly(transfer, collection)
 }
 
 func ValidateTransfer(ctx sdk.Context, transfer *Transfer, canChangeValues bool) error {

@@ -115,6 +115,19 @@ func (k Keeper) IncrementCirculatingSupplyOnMint(
 	return k.applyMintCollectionStats(ctx, collectionId, mintedBalances, 0)
 }
 
+// applyHolderCountDelta applies a coalesced non-zero holder count delta in a
+// single CollectionStats KVStore read+write.
+func (k Keeper) applyHolderCountDelta(
+	ctx sdk.Context,
+	collectionId sdkmath.Uint,
+	holderDelta int64,
+) error {
+	if holderDelta == 0 {
+		return nil
+	}
+	return k.applyMintCollectionStats(ctx, collectionId, nil, holderDelta)
+}
+
 // applyMintCollectionStats updates circulating supply and holder count delta in a
 // single CollectionStats KVStore read+write for mint transfers.
 func (k Keeper) applyMintCollectionStats(

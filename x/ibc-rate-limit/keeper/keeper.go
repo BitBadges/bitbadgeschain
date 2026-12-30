@@ -50,8 +50,10 @@ func markMutated(ctx sdk.Context) {
 // pending-window recording for the same packet can reuse it without re-reading
 // the exact same keys 2-3x.
 type RateLimitSnapshot struct {
-	Params  types.Params
-	Configs []ConfigSnapshot
+	Params       types.Params
+	Configs      []ConfigSnapshot
+	CheckedDelta sdkmath.Int
+	CheckedAbs   sdkmath.Int
 }
 
 type ConfigSnapshot struct {
@@ -69,6 +71,9 @@ type SupplyShiftSnapshot struct {
 	WindowStart int64
 	Active      bool
 	NetFlow     sdkmath.Int
+	NextNetFlow sdkmath.Int
+	FlowKey     []byte // populated when Active; WindowKey when !Active
+	WindowKey   []byte
 }
 
 type UniqueSenderSnapshot struct {
@@ -82,16 +87,21 @@ type UniqueSenderSnapshot struct {
 	SenderChecked  bool
 	SenderExists   bool
 	FromLegacy     bool
+	CountKey       []byte
+	MemberKey      []byte
 }
 
 type AddressLimitSnapshot struct {
-	Limit         types.AddressLimit
-	Now           int64
-	Duration      int64
-	WindowStart   int64
-	Active        bool
-	TransferCount int64
-	TotalAmount   sdkmath.Int
+	Limit           types.AddressLimit
+	Now             int64
+	Duration        int64
+	WindowStart     int64
+	Active          bool
+	TransferCount   int64
+	TotalAmount     sdkmath.Int
+	NextTotalAmount sdkmath.Int
+	DataKey         []byte // populated when Active; WindowKey when !Active
+	WindowKey       []byte
 }
 
 type Keeper struct {
@@ -269,9 +279,15 @@ func (k Keeper) CheckRateLimitWithSnapshot(
 		return types.NewSuccessAcknowledgement(), &RateLimitSnapshot{Params: params}
 	}
 
+	checkedDelta := amount
+	if !isInflow {
+		checkedDelta = amount.Neg()
+	}
 	snap := &RateLimitSnapshot{
-		Params:  params,
-		Configs: make([]ConfigSnapshot, 0, len(configs)),
+		Params:       params,
+		Configs:      make([]ConfigSnapshot, 0, len(configs)),
+		CheckedDelta: checkedDelta,
+		CheckedAbs:   amount.Abs(),
 	}
 
 	for _, config := range configs {
@@ -290,12 +306,15 @@ func (k Keeper) CheckRateLimitWithSnapshot(
 				}
 
 				now, windowDuration := windowClock(ctx, limit.TimeframeType, limit.TimeframeDuration)
-				window, found := k.getChannelFlowWindowWithTimeframe(store, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				windowKey := types.ChannelFlowWindowKey(flowChannel, denom, int32(limit.TimeframeType), limit.TimeframeDuration)
+				window, found := k.getChannelFlowWindowByKey(store, windowKey)
 
 				active := found && !isWindowExpired(now, window.WindowStart, windowDuration)
-				currentNetFlow := sdkmath.ZeroInt()
+				currentNetFlow := zeroInt
+				var flowKey []byte
 				if active {
-					flow, _ := k.getChannelFlowWithTimeframe(store, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+					flowKey = types.ChannelFlowKey(flowChannel, denom, int32(limit.TimeframeType), limit.TimeframeDuration)
+					flow, _ := k.getChannelFlowByKey(store, flowKey)
 					currentNetFlow = flow.NetFlow
 				}
 
@@ -322,6 +341,9 @@ func (k Keeper) CheckRateLimitWithSnapshot(
 					WindowStart: window.WindowStart,
 					Active:      active,
 					NetFlow:     currentNetFlow,
+					NextNetFlow: newFlow,
+					FlowKey:     flowKey,
+					WindowKey:   windowKey,
 				})
 			}
 		}
@@ -351,13 +373,16 @@ func (k Keeper) CheckRateLimitWithSnapshot(
 			cfgSnap.Addresses = make([]AddressLimitSnapshot, 0, len(config.AddressLimits))
 			for _, limit := range config.AddressLimits {
 				now, windowDuration := windowClock(ctx, limit.TimeframeType, limit.TimeframeDuration)
-				window, found := k.getAddressTransferWindow(store, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+				windowKey := types.AddressTransferWindowKey(senderAddr, flowChannel, denom, int32(limit.TimeframeType), limit.TimeframeDuration)
+				window, found := k.getAddressTransferWindowByKey(store, windowKey)
 
 				active := found && !isWindowExpired(now, window.WindowStart, windowDuration)
 				currentCount := int64(0)
-				currentAmount := sdkmath.ZeroInt()
+				currentAmount := zeroInt
+				var dataKey []byte
 				if active {
-					data, _ := k.getAddressTransferData(store, senderAddr, flowChannel, denom, limit.TimeframeType, limit.TimeframeDuration)
+					dataKey = types.AddressTransferDataKey(senderAddr, flowChannel, denom, int32(limit.TimeframeType), limit.TimeframeDuration)
+					data, _ := k.getAddressTransferDataByKey(store, dataKey)
 					currentCount = data.TransferCount
 					currentAmount = data.TotalAmount
 				}
@@ -373,23 +398,27 @@ func (k Keeper) CheckRateLimitWithSnapshot(
 				}
 
 				// Check amount limit
+				var nextTotalAmount sdkmath.Int
 				if !limit.MaxAmount.IsZero() {
-					newAmount := currentAmount.Add(amount)
-					if newAmount.GT(limit.MaxAmount) {
+					nextTotalAmount = currentAmount.Add(amount)
+					if nextTotalAmount.GT(limit.MaxAmount) {
 						return types.NewCustomErrorAcknowledgement(
-							fmt.Sprintf("rate limit exceeded: address amount limit exceeded: channel=%s, denom=%s, sender=%s, current_amount=%s, new_amount=%s, max_amount=%s", flowChannel, denom, senderAddr, currentAmount.String(), newAmount.String(), limit.MaxAmount.String()),
+							fmt.Sprintf("rate limit exceeded: address amount limit exceeded: channel=%s, denom=%s, sender=%s, current_amount=%s, new_amount=%s, max_amount=%s", flowChannel, denom, senderAddr, currentAmount.String(), nextTotalAmount.String(), limit.MaxAmount.String()),
 						), nil
 					}
 				}
 
 				cfgSnap.Addresses = append(cfgSnap.Addresses, AddressLimitSnapshot{
-					Limit:         limit,
-					Now:           now,
-					Duration:      windowDuration,
-					WindowStart:   window.WindowStart,
-					Active:        active,
-					TransferCount: currentCount,
-					TotalAmount:   currentAmount,
+					Limit:           limit,
+					Now:             now,
+					Duration:        windowDuration,
+					WindowStart:     window.WindowStart,
+					Active:          active,
+					TransferCount:   currentCount,
+					TotalAmount:     currentAmount,
+					NextTotalAmount: nextTotalAmount,
+					DataKey:         dataKey,
+					WindowKey:       windowKey,
 				})
 			}
 		}
@@ -457,6 +486,8 @@ func (k Keeper) ApplyTransferTracking(
 			return
 		}
 		markMutated(ctx)
+		deltaMatches := !snap.CheckedDelta.IsNil() && snap.CheckedDelta.Equal(amount)
+		absMatches := !snap.CheckedAbs.IsNil() && snap.CheckedAbs.Equal(absAmount)
 
 		for i := range snap.Configs {
 			cfgSnap := &snap.Configs[i]
@@ -467,18 +498,34 @@ func (k Keeper) ApplyTransferTracking(
 			for _, s := range cfgSnap.SupplyShifts {
 				var windowStart int64
 				var newNetFlow sdkmath.Int
+				var flowKey []byte
 				if !s.Active {
 					windowStart = s.Now
-					k.setChannelFlowWindowWithTimeframe(store, flowChannel, denom, s.Limit.TimeframeType, s.Limit.TimeframeDuration, types.ChannelFlowWindow{
+					winKey := s.WindowKey
+					if winKey == nil {
+						winKey = types.ChannelFlowWindowKey(flowChannel, denom, int32(s.Limit.TimeframeType), s.Limit.TimeframeDuration)
+					}
+					k.setChannelFlowWindowByKey(store, winKey, types.ChannelFlowWindow{
 						WindowStart:    s.Now,
 						WindowDuration: s.Duration,
 					})
+					flowKey = make([]byte, len(winKey))
+					copy(flowKey, winKey)
+					flowKey[0] = types.KeyPrefixChannelFlow[0]
 					newNetFlow = amount
 				} else {
 					windowStart = s.WindowStart
-					newNetFlow = s.NetFlow.Add(amount)
+					flowKey = s.FlowKey
+					if flowKey == nil {
+						flowKey = types.ChannelFlowKey(flowChannel, denom, int32(s.Limit.TimeframeType), s.Limit.TimeframeDuration)
+					}
+					if deltaMatches && !s.NextNetFlow.IsNil() {
+						newNetFlow = s.NextNetFlow
+					} else {
+						newNetFlow = s.NetFlow.Add(amount)
+					}
 				}
-				k.setChannelFlowWithTimeframe(store, flowChannel, denom, s.Limit.TimeframeType, s.Limit.TimeframeDuration, types.ChannelFlow{
+				k.setChannelFlowByKey(store, flowKey, types.ChannelFlow{
 					NetFlow: newNetFlow,
 				})
 				if recordPending {
@@ -496,24 +543,42 @@ func (k Keeper) ApplyTransferTracking(
 				for _, a := range cfgSnap.Addresses {
 					var windowStart int64
 					var newData types.AddressTransferData
+					var dataKey []byte
 					if !a.Active {
 						windowStart = a.Now
-						k.setAddressTransferWindow(store, senderAddr, flowChannel, denom, a.Limit.TimeframeType, a.Limit.TimeframeDuration, types.ChannelFlowWindow{
+						winKey := a.WindowKey
+						if winKey == nil {
+							winKey = types.AddressTransferWindowKey(senderAddr, flowChannel, denom, int32(a.Limit.TimeframeType), a.Limit.TimeframeDuration)
+						}
+						k.setAddressTransferWindowByKey(store, winKey, types.ChannelFlowWindow{
 							WindowStart:    a.Now,
 							WindowDuration: a.Duration,
 						})
+						dataKey = make([]byte, len(winKey))
+						copy(dataKey, winKey)
+						dataKey[0] = types.KeyPrefixAddressTransferData[0]
 						newData = types.AddressTransferData{
 							TransferCount: 1,
 							TotalAmount:   absAmount,
 						}
 					} else {
 						windowStart = a.WindowStart
+						dataKey = a.DataKey
+						if dataKey == nil {
+							dataKey = types.AddressTransferDataKey(senderAddr, flowChannel, denom, int32(a.Limit.TimeframeType), a.Limit.TimeframeDuration)
+						}
+						var nextTotal sdkmath.Int
+						if absMatches && !a.NextTotalAmount.IsNil() {
+							nextTotal = a.NextTotalAmount
+						} else {
+							nextTotal = a.TotalAmount.Add(absAmount)
+						}
 						newData = types.AddressTransferData{
 							TransferCount: a.TransferCount + 1,
-							TotalAmount:   a.TotalAmount.Add(absAmount),
+							TotalAmount:   nextTotal,
 						}
 					}
-					k.setAddressTransferData(store, senderAddr, flowChannel, denom, a.Limit.TimeframeType, a.Limit.TimeframeDuration, newData)
+					k.setAddressTransferDataByKey(store, dataKey, newData)
 					if recordPending {
 						setPending(addrScope, a.Limit.TimeframeType, a.Limit.TimeframeDuration, windowStart)
 					}

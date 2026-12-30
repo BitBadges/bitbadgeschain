@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -10,6 +11,11 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	channeltypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/04-channel/types"
 	ibcexported "github.com/lfdt-ibc/ibc-go/v11/modules/core/exported"
+)
+
+var (
+	rePackagePath = regexp.MustCompile(`(github\.com|golang\.org|go\.pkg\.dev|gopkg\.in)/[^\s]*`)
+	reFileLine    = regexp.MustCompile(`\w+\.\[redacted\]:\d+`)
 )
 
 // SetDeterministicError sets a deterministic error message in the transient store.
@@ -46,11 +52,9 @@ func SetDeterministicError(ctx sdk.Context, errorMsg string) {
 	errorMsg = strings.ReplaceAll(errorMsg, "panic:", "[redacted]:")
 
 	// Sanitize full package paths (github.com/... or similar)
-	rePackagePath := regexp.MustCompile(`(github\.com|golang\.org|go\.pkg\.dev|gopkg\.in)/[^\s]*`)
 	errorMsg = rePackagePath.ReplaceAllString(errorMsg, "[redacted-path]")
 
 	// Sanitize file paths with line numbers (e.g., "file.go:123")
-	reFileLine := regexp.MustCompile(`\w+\.\[redacted\]:\d+`)
 	errorMsg = reFileLine.ReplaceAllString(errorMsg, "[redacted-location]")
 
 	// Store in transient store - this persists across function calls even when context is passed by value
@@ -251,7 +255,7 @@ func ParseHookDataFromMemo(memo string) (*HookData, error) {
 		return nil, errorsmod.Wrapf(ErrMemoSizeExceedsMaximum, "size: %d bytes, max: %d bytes", len(memo), MaxMemoSize)
 	}
 
-	var memoObj map[string]interface{}
+	var memoObj map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(memo), &memoObj); err != nil {
 		// Standard ICS-20 memos may be arbitrary plaintext (e.g. exchange deposit tags like "123456")
 		// or non-object JSON. Pass through cleanly as having no custom hook data.
@@ -261,12 +265,17 @@ func ParseHookDataFromMemo(memo string) (*HookData, error) {
 		return nil, nil
 	}
 
-	swapAndActionVal, hasSwapAndAction := memoObj["swap_and_action"]
-	if swapAndActionVal == nil {
+	isNonNullJSON := func(raw json.RawMessage) bool {
+		trimmed := bytes.TrimSpace(raw)
+		return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+	}
+
+	swapAndActionRaw, hasSwapAndAction := memoObj["swap_and_action"]
+	if hasSwapAndAction && !isNonNullJSON(swapAndActionRaw) {
 		hasSwapAndAction = false
 	}
-	transferTokensVal, hasTransferTokens := memoObj["transfer_tokens"]
-	if transferTokensVal == nil {
+	transferTokensRaw, hasTransferTokens := memoObj["transfer_tokens"]
+	if hasTransferTokens && !isNonNullJSON(transferTokensRaw) {
 		hasTransferTokens = false
 	}
 
@@ -277,13 +286,8 @@ func ParseHookDataFromMemo(memo string) (*HookData, error) {
 
 	// Check for swap_and_action key
 	if hasSwapAndAction {
-		swapAndActionBytes, err := json.Marshal(swapAndActionVal)
-		if err != nil {
-			return nil, err
-		}
-
 		var swapAndAction SwapAndAction
-		if err := json.Unmarshal(swapAndActionBytes, &swapAndAction); err != nil {
+		if err := json.Unmarshal(swapAndActionRaw, &swapAndAction); err != nil {
 			return nil, err
 		}
 
@@ -294,13 +298,8 @@ func ParseHookDataFromMemo(memo string) (*HookData, error) {
 
 	// Check for transfer_tokens key
 	if hasTransferTokens {
-		transferTokensBytes, err := json.Marshal(transferTokensVal)
-		if err != nil {
-			return nil, err
-		}
-
 		var transferTokens TransferTokensAction
-		if err := json.Unmarshal(transferTokensBytes, &transferTokens); err != nil {
+		if err := json.Unmarshal(transferTokensRaw, &transferTokens); err != nil {
 			return nil, err
 		}
 
