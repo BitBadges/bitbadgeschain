@@ -17,15 +17,9 @@ func (k msgServer) SetIncomingApproval(goCtx context.Context, msg *types.MsgSetI
 		return nil, err
 	}
 
-	collectionId, err := k.resolveCollectionIdWithAutoPrev(ctx, msg.CollectionId)
+	collection, collectionId, err := k.resolveCollectionWithAutoPrev(ctx, msg.CollectionId)
 	if err != nil {
 		return nil, err
-	}
-
-	// Get current user balance to build the new approval list
-	collection, found := k.GetCollectionFromStore(ctx, collectionId)
-	if !found {
-		return nil, ErrCollectionNotExists
 	}
 
 	userBalance, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, msg.Creator)

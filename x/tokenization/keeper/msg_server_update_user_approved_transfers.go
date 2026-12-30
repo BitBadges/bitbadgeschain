@@ -57,14 +57,9 @@ func (k msgServer) UpdateUserApprovals(goCtx context.Context, msg *types.MsgUpda
 		return nil, err
 	}
 
-	collectionId, err := k.resolveCollectionIdWithAutoPrev(ctx, msg.CollectionId)
+	collection, collectionId, err := k.resolveCollectionWithAutoPrev(ctx, msg.CollectionId)
 	if err != nil {
 		return nil, err
-	}
-
-	collection, found := k.GetCollectionFromStore(ctx, collectionId)
-	if !found {
-		return nil, ErrCollectionNotExists
 	}
 
 	isArchived := types.GetIsArchived(ctx, collection)
@@ -72,7 +67,7 @@ func (k msgServer) UpdateUserApprovals(goCtx context.Context, msg *types.MsgUpda
 		return nil, ErrCollectionIsArchived
 	}
 
-	userBalance, _, err := k.GetBalanceOrApplyDefault(ctx, collection, msg.Creator)
+	userBalance, _, oldHadBalance, err := k.getBalanceOrApplyDefaultWithHolderState(ctx, collection, msg.Creator, true)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +193,7 @@ func (k msgServer) UpdateUserApprovals(goCtx context.Context, msg *types.MsgUpda
 		userBalance.UserPermissions = msg.UserPermissions
 	}
 
-	err = k.SetBalanceForAddress(ctx, collection, msg.Creator, userBalance)
+	err = k.setBalanceForAddressWithKnownHolderState(ctx, collection, msg.Creator, userBalance, oldHadBalance)
 	if err != nil {
 		return nil, err
 	}

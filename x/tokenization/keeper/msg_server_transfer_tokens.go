@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -17,18 +18,37 @@ func (k msgServer) TransferTokens(goCtx context.Context, msg *types.MsgTransferT
 		return nil, err
 	}
 
-	collectionId, err := k.resolveCollectionIdWithAutoPrev(ctx, msg.CollectionId)
+	collection, collectionId, err := k.resolveCollectionWithAutoPrev(ctx, msg.CollectionId)
 	if err != nil {
 		return nil, err
 	}
 
-	collection, found := k.GetCollectionFromStore(ctx, collectionId)
-	if !found {
-		return nil, ErrCollectionNotExists
-	}
+	return k.executeCleanedTransferTokensWithCollection(ctx, collection, collectionId, msg, nil)
+}
 
-	trackingResult, err := k.HandleTransfersEnriched(ctx, collection, msg.Transfers, msg.Creator)
-	if err != nil {
+// executeTransferTokensForCollection validates/cleans msg and executes a token transfer
+// using an already-loaded collection, avoiding redundant Collection Has/Get KVStore ops.
+func (k Keeper) executeTransferTokensForCollection(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	msg *types.MsgTransferTokens,
+	opts *transferExecutionOptions,
+) (*types.MsgTransferTokensResponse, error) {
+	if err := msg.CheckAndCleanMsg(ctx, true); err != nil {
+		return nil, err
+	}
+	return k.executeCleanedTransferTokensWithCollection(ctx, collection, collection.CollectionId, msg, opts)
+}
+
+func (k Keeper) executeCleanedTransferTokensWithCollection(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	collectionId sdkmath.Uint,
+	msg *types.MsgTransferTokens,
+	opts *transferExecutionOptions,
+) (*types.MsgTransferTokensResponse, error) {
+	trackingResult := &TransferTrackingResult{}
+	if err := k.handleTransfersInternalWithOpts(ctx, collection, msg.Transfers, msg.Creator, trackingResult, opts); err != nil {
 		return nil, err
 	}
 

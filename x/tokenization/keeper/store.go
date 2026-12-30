@@ -252,9 +252,15 @@ func (k Keeper) validateUserBalanceBeforeStore(ctx sdk.Context, balanceKey strin
 
 // Sets a user balance in the store using UserBalanceKey ([]byte{0x02}) as the prefix. No check if store has key already.
 func (k Keeper) SetUserBalanceInStore(ctx sdk.Context, balanceKey string, userBalance *types.UserBalanceStore, skipInvariants bool) error {
+	return k.setUserBalanceInStoreWithCollection(ctx, balanceKey, userBalance, skipInvariants, nil)
+}
+
+// setUserBalanceInStoreWithCollection stores a user balance, reusing an already-loaded
+// collection for invariant validation to avoid a redundant KVStore collection read.
+func (k Keeper) setUserBalanceInStoreWithCollection(ctx sdk.Context, balanceKey string, userBalance *types.UserBalanceStore, skipInvariants bool, collection *types.TokenCollection) error {
 	// Validate user balance before storing
 	if !skipInvariants {
-		if err := k.validateUserBalanceBeforeStore(ctx, balanceKey, userBalance, nil); err != nil {
+		if err := k.validateUserBalanceBeforeStore(ctx, balanceKey, userBalance, collection); err != nil {
 			return err
 		}
 	}
@@ -385,18 +391,24 @@ func (k Keeper) SetNextCollectionId(ctx sdk.Context, nextID sdkmath.Uint) {
 	store.Set(nextCollectionIdKey(), []byte(nextID.String()))
 }
 
-// Increments the next collection ID by 1.
-func (k Keeper) IncrementNextCollectionId(ctx sdk.Context) error {
+// allocateNextCollectionId reads the current next collection ID once, advances
+// the counter in store, and returns the allocated ID.
+func (k Keeper) allocateNextCollectionId(ctx sdk.Context) (sdkmath.Uint, error) {
 	nextID := k.GetNextCollectionId(ctx)
 
 	// Check for overflow before incrementing
 	if nextID.Equal(sdkmath.NewUint(math.MaxUint64)) {
-		return sdkerrors.Wrapf(types.ErrOverflow, "collection ID overflow: maximum number of collections reached")
+		return sdkmath.Uint{}, sdkerrors.Wrapf(types.ErrOverflow, "collection ID overflow: maximum number of collections reached")
 	}
 
-	newID := nextID.AddUint64(1)
-	k.SetNextCollectionId(ctx, newID)
-	return nil
+	k.SetNextCollectionId(ctx, nextID.AddUint64(1))
+	return nextID, nil
+}
+
+// Increments the next collection ID by 1.
+func (k Keeper) IncrementNextCollectionId(ctx sdk.Context) error {
+	_, err := k.allocateNextCollectionId(ctx)
+	return err
 }
 
 /****************************************NEXT LIST ID****************************************/

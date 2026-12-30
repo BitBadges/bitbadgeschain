@@ -257,7 +257,11 @@ func (k Keeper) DeductAndGetUserApprovals(
 			// Run all applicable checkers dynamically (includes basic validation and approval criteria).
 			// VotingChallenges are evaluated separately after predetermined-balance / allowAmountScaling
 			// validation so payload-bound challenges receive the validated post-scaling digest.
-			if checkerName, detErrMsg, checkErr := k.runApprovalCriteriaCheckers(cachedCtx, approval, collection, toAddress, fromAddress, initiatedBy, approvalLevel, approverAddress, transfer.MerkleProofs, transfer.EthSignatureProofs, transfer.Memo, isExplicitlyPrioritized); checkErr != nil {
+			var ranCustomCheckerPtr *bool
+			if eventTracking != nil {
+				ranCustomCheckerPtr = &eventTracking.RanCustomApprovalChecker
+			}
+			if checkerName, detErrMsg, checkErr := k.runApprovalCriteriaCheckers(cachedCtx, approval, collection, toAddress, fromAddress, initiatedBy, approvalLevel, approverAddress, transfer.MerkleProofs, transfer.EthSignatureProofs, transfer.Memo, isExplicitlyPrioritized, ranCustomCheckerPtr); checkErr != nil {
 				if detErrMsg != "" {
 					addPotentialError(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: %s", checkerName, detErrMsg))
 				} else {

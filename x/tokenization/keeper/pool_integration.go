@@ -1,8 +1,6 @@
 package keeper
 
 import (
-	"fmt"
-	"math"
 	"math/big"
 
 	sdkerrors "cosmossdk.io/errors"
@@ -81,6 +79,7 @@ func (k *Keeper) initCleanSystemBalanceStore(ctx sdk.Context, collection *tokeni
 
 	balanceKey := ConstructBalanceKey(address, collection.CollectionId)
 	currBalances, found := k.GetUserBalanceFromStore(ctx, balanceKey)
+	oldHadBalance := found && hasNonZeroBalance(currBalances)
 	changed := false
 	if !found {
 		currBalances = &tokenizationtypes.UserBalanceStore{
@@ -107,7 +106,7 @@ func (k *Keeper) initCleanSystemBalanceStore(ctx sdk.Context, collection *tokeni
 	}
 
 	if changed {
-		return k.SetBalanceForAddress(ctx, collection, address, currBalances)
+		return k.setBalanceForAddressWithKnownHolderState(ctx, collection, address, currBalances, oldHadBalance)
 	}
 	return nil
 }
@@ -148,19 +147,14 @@ func (k *Keeper) sendNativeTokensToAddressWithPoolApprovals(ctx sdk.Context, fro
 	if err != nil {
 		return err
 	}
+	return k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, fromAddress, poolAddress, denom, amount)
+}
 
+func (k *Keeper) sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, fromAddress string, poolAddress string, denom string, amount sdkmath.Uint) error {
 	balancesToTransfer, err := GetBalancesToTransferWithAlias(collection, denom, amount)
 	if err != nil {
 		return err
 	}
-
-	err = k.SetAllAutoApprovalFlagsForPoolAddress(ctx, collection, poolAddress)
-	if err != nil {
-		return err
-	}
-
-	// Create and execute MsgTransferTokens to ensure proper event handling and validation
-	tokenizationMsgServer := NewMsgServerImpl(k)
 
 	// Important: We should only allow auto-scanned approvals here
 	//            Anything prioritized is potentially unsafe if we are using an IBC hook (where we cannot trust the sender)
@@ -176,139 +170,86 @@ func (k *Keeper) sendNativeTokensToAddressWithPoolApprovals(ctx sdk.Context, fro
 		},
 	}
 
-	_, err = tokenizationMsgServer.TransferTokens(ctx, msg)
+	_, err = k.executeTransferTokensForCollection(ctx, collection, msg, &transferExecutionOptions{
+		ensureCleanSystemRecipient: true,
+	})
 	return err
 }
 
-// SendNativeTokensFromAddressWithPoolApprovals sends native tokenization tokens from an address
-// Security: Uses unique approval IDs and ensures cleanup even on failure to prevent approval reuse.
+// SendNativeTokensFromAddressWithPoolApprovals sends native tokenization tokens from a pool address
+// using a strictly scoped, in-memory pool withdrawal authorization.
+// Security:
+//   - Never writes ephemeral outgoing approvals or ApprovalVersion keys to KVStore.
+//   - Authorization is scoped to exact (collectionId, fromAddress, recipientAddress, balances)
+//     for this single call and cannot be reused or leak into nested transfers.
+//   - Never bypasses collection-level approvals, archived/frozen checks, recipient incoming
+//     approvals, or post-transfer invariants.
+//
 // This function is exported for testing purposes to verify security properties.
 func (k *Keeper) SendNativeTokensFromAddressWithPoolApprovals(ctx sdk.Context, fromAddress string, recipientAddress string, denom string, amount sdkmath.Uint) error {
 	collection, err := k.ParseCollectionFromDenom(ctx, denom)
 	if err != nil {
 		return err
 	}
+	return k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, fromAddress, recipientAddress, denom, amount)
+}
 
+func (k *Keeper) sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, fromAddress string, recipientAddress string, denom string, amount sdkmath.Uint) error {
 	balancesToTransfer, err := GetBalancesToTransferWithAlias(collection, denom, amount)
 	if err != nil {
 		return err
 	}
 
-	// Generate unique approval ID per pool withdrawal operation.
-	// Format: "one-time-outgoing-{blockHeight}-{collectionId}-{recipient}"
-	blockHeight := ctx.BlockHeight()
-	approvalId := fmt.Sprintf("one-time-outgoing-%d-%s-%s", blockHeight, collection.CollectionId.String(), recipientAddress)
-
-	// Create and execute MsgTransferTokens to ensure proper event handling and validation
-	tokenizationMsgServer := NewMsgServerImpl(k)
-
-	// Configure pool auto-approval flags and the scoped one-time outgoing approval
-	// directly via SetBalanceForAddress (matching SetAllAutoApprovalFlagsForPoolAddress)
-	// so pools can always withdraw tokens even when collection DefaultBalances.UserPermissions
-	// restricts outgoing approval updates for regular users.
-	poolBalances, appliedDefault, err := k.GetBalanceOrApplyDefault(ctx, collection, fromAddress)
-	if err != nil {
-		return sdkerrors.Wrapf(err, "failed to load pool balance store: %s", fromAddress)
-	}
-	if appliedDefault {
-		poolBalances.IncomingApprovals = nil
-		poolBalances.UserPermissions = &tokenizationtypes.UserPermissions{}
-	}
-	setAutoApprovalFlagsIfNeeded(poolBalances)
-
-	approvalVersion, err := k.IncrementApprovalVersion(ctx, collection.CollectionId, "outgoing", fromAddress, approvalId)
-	if err != nil {
-		return sdkerrors.Wrapf(err, "failed to allocate version for one-time approval: %s", approvalId)
+	poolAuth := &poolWithdrawalAuth{
+		collectionId:      collection.CollectionId,
+		from:              fromAddress,
+		to:                recipientAddress,
+		initiatedBy:       recipientAddress,
+		remainingBalances: tokenizationtypes.DeepCopyBalances(balancesToTransfer),
 	}
 
-	oneTimeApproval := &tokenizationtypes.UserOutgoingApproval{
-		ToListId:          recipientAddress,
-		InitiatedByListId: recipientAddress,
-		TransferTimes:     []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}},
-		OwnershipTimes:    []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}},
-		TokenIds:          []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}},
-		ApprovalId:        approvalId,
-		Version:           approvalVersion,
-	}
-
-	poolBalances.OutgoingApprovals = []*tokenizationtypes.UserOutgoingApproval{oneTimeApproval}
-	if err := k.SetBalanceForAddress(ctx, collection, fromAddress, poolBalances); err != nil {
-		return sdkerrors.Wrapf(err, "failed to create one-time approval: %s", approvalId)
-	}
-
-	// Helper function to remove the one-time approval directly from the pool balance store.
-	deleteOneTimeApproval := func() error {
-		updatedPoolBalances, _, err := k.GetBalanceOrApplyDefault(ctx, collection, fromAddress)
-		if err != nil {
-			return err
-		}
-		updatedPoolBalances.OutgoingApprovals = []*tokenizationtypes.UserOutgoingApproval{}
-		return k.SetBalanceForAddress(ctx, collection, fromAddress, updatedPoolBalances)
-	}
-
-	// Restrict the outgoing (pool) side to only the one-time prioritized approval we just set
-	// up — the pool cannot be drained via any other outgoing approval it happens to have.
-	// The incoming (recipient) side is intentionally left unrestricted so normal auto-scannable
-	// approvals (including the synthetic "all-incoming" for intermediate swap addresses with
-	// AutoApproveAllIncomingTransfers=true) can satisfy the transfer.
+	// Restrict the outgoing (pool) side to only the scoped in-memory pool withdrawal
+	// authorization — the pool cannot be drained via any other outgoing approval it happens
+	// to have. The incoming (recipient) side is intentionally left unrestricted so normal
+	// auto-scannable approvals (including the synthetic "all-incoming" for intermediate swap
+	// addresses with AutoApproveAllIncomingTransfers=true) can satisfy the transfer.
 	msg := &tokenizationtypes.MsgTransferTokens{
 		Creator:      recipientAddress,
 		CollectionId: collection.CollectionId,
 		Transfers: []*tokenizationtypes.Transfer{
 			{
-				From:        fromAddress,
-				ToAddresses: []string{recipientAddress},
-				Balances:    balancesToTransfer,
-				PrioritizedApprovals: []*tokenizationtypes.ApprovalIdentifierDetails{
-					{
-						ApprovalId:      approvalId,
-						ApprovalLevel:   "outgoing",
-						ApproverAddress: fromAddress,
-						Version:         approvalVersion,
-					},
-				},
+				From:                                  fromAddress,
+				ToAddresses:                           []string{recipientAddress},
+				Balances:                              balancesToTransfer,
 				OnlyCheckPrioritizedOutgoingApprovals: true,
 			},
 		},
 	}
 
-	_, err = tokenizationMsgServer.TransferTokens(ctx, msg)
+	_, err = k.executeTransferTokensForCollection(ctx, collection, msg, &transferExecutionOptions{
+		poolAuth: poolAuth,
+	})
 	if err != nil {
-		// Transfer failed - clean up the approval before returning
-		cleanupErr := deleteOneTimeApproval()
-		if cleanupErr != nil {
-			// Log cleanup error but return the original transfer error
-			return sdkerrors.Wrapf(err, "transfer failed for one-time approval: %s (cleanup also failed: %v)", approvalId, cleanupErr)
-		}
-		return sdkerrors.Wrapf(err, "transfer failed for one-time approval: %s", approvalId)
-	}
-
-	// Transfer succeeded - delete the approval. This MUST succeed: the
-	// approval is permissive (no amount/use limits), so leaving it in place
-	// would let the recipient drain the pool. If cleanup fails, revert the
-	// entire transaction so the approval creation is also rolled back.
-	err = deleteOneTimeApproval()
-	if err != nil {
-		return sdkerrors.Wrapf(err, "transfer succeeded but failed to delete one-time approval: %s", approvalId)
+		return sdkerrors.Wrapf(err, "transfer failed for pool withdrawal on collection %s", collection.CollectionId.String())
 	}
 
 	return nil
 }
 
-// sendNativeTokensToAddressWithPoolApprovals sends native tokens to an address
+// SendNativeTokensViaAliasDenom sends native tokens via alias denom routing
 func (k *Keeper) SendNativeTokensViaAliasDenom(ctx sdk.Context, recipientAddress string, toAddress string, denom string, amount sdkmath.Uint) error {
 	collection, err := k.ParseCollectionFromDenom(ctx, denom)
 	if err != nil {
 		return err
 	}
+	return k.sendNativeTokensViaAliasDenomForCollection(ctx, collection, recipientAddress, toAddress, denom, amount, nil)
+}
 
+func (k *Keeper) sendNativeTokensViaAliasDenomForCollection(ctx sdk.Context, collection *tokenizationtypes.TokenCollection, recipientAddress string, toAddress string, denom string, amount sdkmath.Uint, opts *transferExecutionOptions) error {
 	balancesToTransfer, err := GetBalancesToTransferWithAlias(collection, denom, amount)
 	if err != nil {
 		return err
 	}
-
-	// Create and execute MsgTransferTokens to ensure proper event handling and validation
-	tokenizationMsgServer := NewMsgServerImpl(k)
 
 	// Important: We should only allow auto-scanned approvals here
 	//            Anything prioritized is potentially unsafe if we are using an IBC hook (where we cannot trust the sender)
@@ -324,7 +265,7 @@ func (k *Keeper) SendNativeTokensViaAliasDenom(ctx sdk.Context, recipientAddress
 		},
 	}
 
-	_, err = tokenizationMsgServer.TransferTokens(ctx, msg)
+	_, err = k.executeTransferTokensForCollection(ctx, collection, msg, opts)
 	return err
 }
 
@@ -336,14 +277,10 @@ func (k *Keeper) FundCommunityPoolViaAliasDenom(ctx sdk.Context, fromAddress str
 		return err
 	}
 
-	// To accept incoming transfers (if disallowed by default)
-	err = k.SetAllAutoApprovalFlagsForPoolAddress(ctx, collection, toAddress)
-	if err != nil {
-		return err
-	}
-
-	// No approvals to be set here
-	return k.SendNativeTokensViaAliasDenom(ctx, fromAddress, toAddress, denom, amount)
+	// To accept incoming transfers (if disallowed by default), ensure clean system recipient flags in-place.
+	return k.sendNativeTokensViaAliasDenomForCollection(ctx, collection, fromAddress, toAddress, denom, amount, &transferExecutionOptions{
+		ensureCleanSystemRecipient: true,
+	})
 }
 
 // SpendFromCommunityPoolViaAliasDenom spends from the community pool using alias denom routing
@@ -361,7 +298,7 @@ func (k *Keeper) SpendFromCommunityPoolViaAliasDenom(ctx sdk.Context, fromAddres
 	}
 
 	// Standard send from community pool to recipient
-	return k.SendNativeTokensViaAliasDenom(ctx, fromAddress, toAddress, denom, amount)
+	return k.sendNativeTokensViaAliasDenomForCollection(ctx, collection, fromAddress, toAddress, denom, amount, nil)
 }
 
 // SendCoinsToPoolWithAliasRouting sends coins to a pool, wrapping tokenization denoms if needed.
@@ -374,10 +311,11 @@ func (k *Keeper) SendCoinsToPoolWithAliasRouting(ctx sdk.Context, from sdk.AccAd
 			return sdkerrors.Wrapf(tokenizationtypes.ErrInvalidRequest, "invalid coin amount for %s", coin.Denom)
 		}
 		if CheckStartsWithAliasDenom(coin.Denom) {
-			if !k.CheckIsAliasDenom(ctx, coin.Denom) {
+			collection, _, ok := k.ResolveAliasCollection(ctx, coin.Denom)
+			if !ok {
 				return sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed to pool", coin.Denom)
 			}
-			err := k.sendNativeTokensToAddressWithPoolApprovals(ctx, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
+			err := k.sendNativeTokensToAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
 			if err != nil {
 				return err
 			}
@@ -409,10 +347,11 @@ func (k *Keeper) SendCoinsFromPoolWithAliasRouting(ctx sdk.Context, from sdk.Acc
 			return err
 		}
 		if CheckStartsWithAliasDenom(coin.Denom) {
-			if !k.CheckIsAliasDenom(ctx, coin.Denom) {
+			collection, _, ok := k.ResolveAliasCollection(ctx, coin.Denom)
+			if !ok {
 				return sdkerrors.Wrapf(ErrAliasPathNotFound, "unregistered alias denom %s cannot be routed from pool", coin.Denom)
 			}
-			err := k.SendNativeTokensFromAddressWithPoolApprovals(ctx, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
+			err := k.sendNativeTokensFromAddressWithPoolApprovalsForCollection(ctx, collection, from.String(), to.String(), coin.Denom, sdkmath.NewUintFromBigInt(coin.Amount.BigInt()))
 			if err != nil {
 				return err
 			}

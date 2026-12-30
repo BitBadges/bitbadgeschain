@@ -18,15 +18,9 @@ func (k msgServer) DeleteIncomingApproval(goCtx context.Context, msg *types.MsgD
 		return nil, err
 	}
 
-	collectionId, err := k.resolveCollectionIdWithAutoPrev(ctx, msg.CollectionId)
+	collection, collectionId, err := k.resolveCollectionWithAutoPrev(ctx, msg.CollectionId)
 	if err != nil {
 		return nil, err
-	}
-
-	// Get current user balance to filter out the approval to delete
-	collection, found := k.GetCollectionFromStore(ctx, collectionId)
-	if !found {
-		return nil, errorsmod.Wrapf(ErrCollectionNotExists, "collection ID %s not found", collectionId.String())
 	}
 
 	userBalance, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, msg.Creator)

@@ -14,12 +14,12 @@ func TestBalanceExpansionGasArithmetic(t *testing.T) {
 	chargeBalanceExpansion(ctx, 100, 0)
 	require.Zero(t, ctx.GasMeter().GasConsumed())
 	chargeBalanceExpansion(ctx, 2, 3)
-	require.Equal(t, uint64(6000), ctx.GasMeter().GasConsumed())
+	require.Equal(t, uint64(600), ctx.GasMeter().GasConsumed())
 	maxInt := int(^uint(0) >> 1)
 	for _, dimensions := range [][2]int{{maxInt, maxInt}, {maxInt, 1}} {
 		require.PanicsWithValue(t, storetypes.ErrorGasOverflow{Descriptor: "balance range expansion"}, func() {
 			chargeBalanceExpansion(ctx, dimensions[0], dimensions[1])
 		})
 	}
-	require.Equal(t, uint64(6000), ctx.GasMeter().GasConsumed())
+	require.Equal(t, uint64(600), ctx.GasMeter().GasConsumed())
 }
