@@ -3,7 +3,7 @@ package types
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -84,6 +84,24 @@ var (
 
 type verifyStandardsCache struct {
 	mayIncludeMint map[string]bool
+
+	approvalActiveInit bool
+	approvalActive     []bool
+
+	collectionApprovalsFrozenInit bool
+	collectionApprovalsFrozen     bool
+
+	archivePermFrozenInit bool
+	archivePermFrozen     bool
+
+	postMintApprovalsFrozenInit bool
+	postMintApprovalsFrozen     bool
+
+	validBackedPathInit bool
+	validBackedPath     bool
+
+	validAliasPathCountInit bool
+	validAliasPathCount     int
 }
 
 func (c *verifyStandardsCache) listIdMayIncludeMint(id string) bool {
@@ -99,6 +117,97 @@ func (c *verifyStandardsCache) listIdMayIncludeMint(id string) bool {
 	}
 	c.mayIncludeMint[id] = v
 	return v
+}
+
+func (c *verifyStandardsCache) isApprovalActiveAt(col *TokenCollection, idx int, a *CollectionApproval) bool {
+	if c == nil {
+		return isApprovalActive(a)
+	}
+	if !c.approvalActiveInit {
+		c.approvalActiveInit = true
+		n := len(col.CollectionApprovals)
+		if n > 0 {
+			c.approvalActive = make([]bool, n)
+			for i, ap := range col.CollectionApprovals {
+				c.approvalActive[i] = isApprovalActive(ap)
+			}
+		}
+	}
+	if idx >= 0 && idx < len(c.approvalActive) {
+		return c.approvalActive[idx]
+	}
+	return isApprovalActive(a)
+}
+
+func (c *verifyStandardsCache) isCollectionApprovalsFullyFrozen(col *TokenCollection) bool {
+	if c == nil {
+		return isCollectionApprovalsFullyFrozen(col)
+	}
+	if !c.collectionApprovalsFrozenInit {
+		c.collectionApprovalsFrozenInit = true
+		c.collectionApprovalsFrozen = isCollectionApprovalsFullyFrozen(col)
+	}
+	return c.collectionApprovalsFrozen
+}
+
+func (c *verifyStandardsCache) isArchivePermissionFrozen(col *TokenCollection) bool {
+	if c == nil {
+		return isArchivePermissionFrozen(col)
+	}
+	if !c.archivePermFrozenInit {
+		c.archivePermFrozenInit = true
+		c.archivePermFrozen = isArchivePermissionFrozen(col)
+	}
+	return c.archivePermFrozen
+}
+
+func (c *verifyStandardsCache) isPostMintApprovalsFrozen(col *TokenCollection) bool {
+	if c == nil {
+		return isPostMintApprovalsFrozen(col)
+	}
+	if !c.postMintApprovalsFrozenInit {
+		c.postMintApprovalsFrozenInit = true
+		c.postMintApprovalsFrozen = isPostMintApprovalsFrozen(col)
+	}
+	return c.postMintApprovalsFrozen
+}
+
+func (c *verifyStandardsCache) hasValidBackedPath(col *TokenCollection) bool {
+	if c == nil {
+		return hasValidBackedPath(col)
+	}
+	if !c.validBackedPathInit {
+		c.validBackedPathInit = true
+		c.validBackedPath = hasValidBackedPath(col)
+	}
+	return c.validBackedPath
+}
+
+func (c *verifyStandardsCache) countValidAliasPaths(col *TokenCollection) int {
+	if c == nil {
+		return countValidAliasPaths(col)
+	}
+	if !c.validAliasPathCountInit {
+		c.validAliasPathCountInit = true
+		c.validAliasPathCount = countValidAliasPaths(col)
+	}
+	return c.validAliasPathCount
+}
+
+func (c *verifyStandardsCache) hasValidAliasPath(col *TokenCollection) bool {
+	return c.countValidAliasPaths(col) > 0
+}
+
+func (c *verifyStandardsCache) hasActiveMintMissingOutgoingOverride(col *TokenCollection) bool {
+	for i, a := range col.CollectionApprovals {
+		if !c.isApprovalActiveAt(col, i, a) || !listIdIsExactMint(a.FromListId) {
+			continue
+		}
+		if a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals {
+			return true
+		}
+	}
+	return false
 }
 
 // VerifyAllStandards evaluates all 20 CanonicalVerifiableStandards deterministically
@@ -139,33 +248,33 @@ func verifyStandardWithCache(collection *TokenCollection, standard string, cache
 
 	switch standard {
 	case StandardAddressList:
-		return verifyAddressList(collection)
+		return verifyAddressList(collection, cache)
 	case StandardAgentWallet:
-		return verifyAgentWallet(collection)
+		return verifyAgentWallet(collection, cache)
 	case StandardAuction:
 		return verifyAuction(collection, cache)
 	case StandardBounty:
 		return verifyBounty(collection, cache)
 	case StandardCreditToken:
-		return verifyCreditToken(collection)
+		return verifyCreditToken(collection, cache)
 	case StandardCrowdfund:
 		return verifyCrowdfund(collection, cache)
 	case StandardCustom2FA:
-		return verifyCustom2FA(collection)
+		return verifyCustom2FA(collection, cache)
 	case StandardFungibleTokens:
-		return verifyFungibleTokens(collection)
+		return verifyFungibleTokens(collection, cache)
 	case StandardLiquidityPools:
-		return verifyLiquidityPools(collection)
+		return verifyLiquidityPools(collection, cache)
 	case StandardNFTs:
-		return verifyNFTs(collection)
+		return verifyNFTs(collection, cache)
 	case StandardNonTransferable:
-		return verifyNonTransferable(collection)
+		return verifyNonTransferable(collection, cache)
 	case StandardPaymentLinkV1:
-		return verifyPaymentLinkV1(collection)
+		return verifyPaymentLinkV1(collection, cache)
 	case StandardPaymentRequest:
-		return verifyPaymentRequest(collection)
+		return verifyPaymentRequest(collection, cache)
 	case StandardPaymentRequestV2:
-		return verifyPaymentRequestV2(collection)
+		return verifyPaymentRequestV2(collection, cache)
 	case StandardPredictionMarket:
 		return verifyPredictionMarket(collection, cache)
 	case StandardProducts:
@@ -173,7 +282,7 @@ func verifyStandardWithCache(collection *TokenCollection, standard string, cache
 	case StandardSmartToken:
 		return verifySmartToken(collection, cache)
 	case StandardSpendableCredit:
-		return verifySpendableCredit(collection)
+		return verifySpendableCredit(collection, cache)
 	case StandardSubscriptions:
 		return verifySubscriptions(collection, cache)
 	case StandardVault:
@@ -195,7 +304,7 @@ func verifyStandardWithCache(collection *TokenCollection, standard string, cache
 // active manager-remove approval (FromListId != "Mint", ToListId is unspendable burn address,
 // concrete non-wildcard InitiatedByListId or FromListId); every active Mint approval sets
 // OverridesFromOutgoingApprovals == true.
-func verifyAddressList(c *TokenCollection) []StandardViolation {
+func verifyAddressList(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !isSingleTokenOne(c.ValidTokenIds) {
@@ -209,8 +318,8 @@ func verifyAddressList(c *TokenCollection) []StandardViolation {
 	hasManagerRemove := false
 	hasMintMissingOverride := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if listIdIsExactMint(a.FromListId) {
@@ -257,10 +366,10 @@ func verifyAddressList(c *TokenCollection) []StandardViolation {
 // has a bounded cap (MaxNumTransfers, ApprovalAmounts, AfterOneUse, or finite
 // TransferTimes); frozen canUpdateCollectionApprovals and frozen
 // canArchiveCollection.
-func verifyAgentWallet(c *TokenCollection) []StandardViolation {
+func verifyAgentWallet(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
-	backedPathValid := hasValidBackedPath(c)
+	backedPathValid := cache.hasValidBackedPath(c)
 	backingAddr := ""
 	if backedPathValid {
 		backingAddr = c.Invariants.CosmosCoinBackedPath.Address
@@ -270,8 +379,8 @@ func verifyAgentWallet(c *TokenCollection) []StandardViolation {
 	hasSpendingOrBackedApproval := false
 	hasUnboundedSpending := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 
@@ -310,7 +419,7 @@ func verifyAgentWallet(c *TokenCollection) []StandardViolation {
 		})
 	}
 
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "AGENT_WALLET_UNPROTECTED_TERMS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -322,7 +431,7 @@ func verifyAgentWallet(c *TokenCollection) []StandardViolation {
 			Message: "agent wallet collections cannot be archived",
 		})
 	}
-	if !isArchivePermissionFrozen(c) {
+	if !cache.isArchivePermissionFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "AGENT_WALLET_UNFROZEN_ARCHIVE_PERMISSION",
 			Message: "canArchiveCollection must permanently forbid archiving across [1, MaxUint64]",
@@ -366,8 +475,8 @@ func verifyAuction(c *TokenCollection, cache *verifyStandardsCache) []StandardVi
 	hasBurnTarget := false
 	hasVotingChallenges := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || !cache.listIdMayIncludeMint(a.FromListId) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) || !cache.listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
 		mintApprovalCount++
@@ -461,7 +570,7 @@ func verifyAuction(c *TokenCollection, cache *verifyStandardsCache) []StandardVi
 			Message: "auction mint-to-winner approval must not use votingChallenges",
 		})
 	}
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "AUCTION_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -473,7 +582,7 @@ func verifyAuction(c *TokenCollection, cache *verifyStandardsCache) []StandardVi
 			Message: "auction collections cannot be archived",
 		})
 	}
-	if !isArchivePermissionFrozen(c) {
+	if !cache.isArchivePermissionFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "AUCTION_UNFROZEN_ARCHIVE_PERMISSION",
 			Message: "canArchiveCollection must permanently forbid archiving across [1, MaxUint64]",
@@ -519,8 +628,8 @@ func verifyBounty(c *TokenCollection, cache *verifyStandardsCache) []StandardVio
 	mintSingleUseCount := 0
 	mintSingleUseHasEscrow := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		mayIncludeMint := cache.listIdMayIncludeMint(a.FromListId)
@@ -603,7 +712,7 @@ func verifyBounty(c *TokenCollection, cache *verifyStandardsCache) []StandardVio
 			Message: "all Mint approvals must set overridesFromOutgoingApprovals == true",
 		})
 	}
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "BOUNTY_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -621,7 +730,7 @@ func verifyBounty(c *TokenCollection, cache *verifyStandardsCache) []StandardVio
 			Message: "bounty collections cannot be archived",
 		})
 	}
-	if !isArchivePermissionFrozen(c) {
+	if !cache.isArchivePermissionFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "BOUNTY_UNFROZEN_ARCHIVE_PERMISSION",
 			Message: "canArchiveCollection must permanently forbid archiving across [1, MaxUint64]",
@@ -642,7 +751,7 @@ func verifyBounty(c *TokenCollection, cache *verifyStandardsCache) []StandardVio
 // peer-to-peer post-mint transfer approvals (only prioritized approvals strictly
 // scoped to an actual configured wrapper or backed path address are permitted);
 // post-mint approvals permanently frozen.
-func verifyCreditToken(c *TokenCollection) []StandardViolation {
+func verifyCreditToken(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !isSingleTokenOne(c.ValidTokenIds) {
@@ -664,8 +773,8 @@ func verifyCreditToken(c *TokenCollection) []StandardViolation {
 	hasMintMissingOverride := false
 
 	var specialPaths specialPathAddressCache
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if a.FromListId == MintAddress {
@@ -705,7 +814,7 @@ func verifyCreditToken(c *TokenCollection) []StandardViolation {
 			Message: "credit tokens must be non-transferable (no peer-to-peer post-mint transfer approvals)",
 		})
 	}
-	if !isPostMintApprovalsFrozen(c) {
+	if !cache.isPostMintApprovalsFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "CREDIT_TOKEN_UNFROZEN_POST_MINT_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating post-mint approvals across [1, MaxUint64]",
@@ -744,8 +853,8 @@ func verifyCrowdfund(c *TokenCollection, cache *verifyStandardsCache) []Standard
 	hasMintMissingOverride := false
 	var maxContributionEnd Uint
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		activeCount++
@@ -772,23 +881,25 @@ func verifyCrowdfund(c *TokenCollection, cache *verifyStandardsCache) []Standard
 		}
 	}
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || !hasEscrowFundedCoinTransfer(a.ApprovalCriteria) {
-			continue
-		}
-		if !isUnspendableBurnAddress(a.ToListId) {
-			hasNonConformingEscrowApproval = true
-			continue
-		}
-		if cache.listIdMayIncludeMint(a.FromListId) && (a.FromListId != MintAddress || !isConcreteAddressListId(a.InitiatedByListId)) {
-			hasNonConformingEscrowApproval = true
-			continue
-		}
-		if hasFiniteContribution && !maxContributionEnd.IsNil() {
-			for _, r := range a.TransferTimes {
-				if rangeIsValid(r) && r.Start.LTE(maxContributionEnd) {
-					hasNonConformingEscrowApproval = true
-					break
+	if hasEscrowReleaseOrRefund {
+		for i, a := range c.CollectionApprovals {
+			if !cache.isApprovalActiveAt(c, i, a) || !hasEscrowFundedCoinTransfer(a.ApprovalCriteria) {
+				continue
+			}
+			if !isUnspendableBurnAddress(a.ToListId) {
+				hasNonConformingEscrowApproval = true
+				continue
+			}
+			if cache.listIdMayIncludeMint(a.FromListId) && (a.FromListId != MintAddress || !isConcreteAddressListId(a.InitiatedByListId)) {
+				hasNonConformingEscrowApproval = true
+				continue
+			}
+			if hasFiniteContribution && !maxContributionEnd.IsNil() {
+				for _, r := range a.TransferTimes {
+					if rangeIsValid(r) && r.Start.LTE(maxContributionEnd) {
+						hasNonConformingEscrowApproval = true
+						break
+					}
 				}
 			}
 		}
@@ -834,7 +945,7 @@ func verifyCrowdfund(c *TokenCollection, cache *verifyStandardsCache) []Standard
 		})
 	}
 
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "CROWDFUND_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -846,7 +957,7 @@ func verifyCrowdfund(c *TokenCollection, cache *verifyStandardsCache) []Standard
 			Message: "crowdfund collections cannot be archived",
 		})
 	}
-	if !isArchivePermissionFrozen(c) {
+	if !cache.isArchivePermissionFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "CROWDFUND_UNFROZEN_ARCHIVE_PERMISSION",
 			Message: "canArchiveCollection must permanently forbid archiving across [1, MaxUint64]",
@@ -864,7 +975,7 @@ func verifyCrowdfund(c *TokenCollection, cache *verifyStandardsCache) []Standard
 // invariants.noCustomOwnershipTimes == false (2FA tokens expire via custom ownership
 // times); at least one active approval with autoDeletionOptions.allowPurgeIfExpired == true;
 // all active Mint approvals have overridesFromOutgoingApprovals == true.
-func verifyCustom2FA(c *TokenCollection) []StandardViolation {
+func verifyCustom2FA(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !hasNonEmptyValidRanges(c.ValidTokenIds) {
@@ -891,8 +1002,8 @@ func verifyCustom2FA(c *TokenCollection) []StandardViolation {
 	hasPurgeIfExpired := false
 	hasMintMissingOverride := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
@@ -928,7 +1039,7 @@ func verifyCustom2FA(c *TokenCollection) []StandardViolation {
 // Required: validTokenIds == [{1, 1}]; invariants.noCustomOwnershipTimes == true;
 // maxSupplyPerId == 0 || maxSupplyPerId > 1; all active Mint approvals have
 // overridesFromOutgoingApprovals == true.
-func verifyFungibleTokens(c *TokenCollection) []StandardViolation {
+func verifyFungibleTokens(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !isSingleTokenOne(c.ValidTokenIds) {
@@ -952,7 +1063,7 @@ func verifyFungibleTokens(c *TokenCollection) []StandardViolation {
 		})
 	}
 
-	if hasActiveMintMissingOutgoingOverride(c.CollectionApprovals) {
+	if cache.hasActiveMintMissingOutgoingOverride(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "FUNGIBLE_MINT_MISSING_OVERRIDE",
 			Message: "all Mint approvals must set overridesFromOutgoingApprovals == true",
@@ -968,7 +1079,7 @@ func verifyFungibleTokens(c *TokenCollection) []StandardViolation {
 // Parity with bitbadgesjs verifyLiquidityPools:
 // Required: validTokenIds non-empty; invariants.disablePoolCreation == false (or nil);
 // at least one valid alias path configured for DEX trading.
-func verifyLiquidityPools(c *TokenCollection) []StandardViolation {
+func verifyLiquidityPools(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !hasNonEmptyValidRanges(c.ValidTokenIds) {
@@ -985,7 +1096,7 @@ func verifyLiquidityPools(c *TokenCollection) []StandardViolation {
 		})
 	}
 
-	if !hasValidAliasPath(c) {
+	if !cache.hasValidAliasPath(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "LIQUIDITY_POOLS_MISSING_ALIAS_PATH",
 			Message: "must have at least one valid alias path configured for DEX trading",
@@ -1002,7 +1113,7 @@ func verifyLiquidityPools(c *TokenCollection) []StandardViolation {
 // Required: validTokenIds non-empty; invariants.maxSupplyPerId == 1;
 // invariants.noCustomOwnershipTimes == true; all active Mint approvals set
 // overridesFromOutgoingApprovals == true.
-func verifyNFTs(c *TokenCollection) []StandardViolation {
+func verifyNFTs(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if !hasNonEmptyValidRanges(c.ValidTokenIds) {
@@ -1026,7 +1137,7 @@ func verifyNFTs(c *TokenCollection) []StandardViolation {
 		})
 	}
 
-	if hasActiveMintMissingOutgoingOverride(c.CollectionApprovals) {
+	if cache.hasActiveMintMissingOutgoingOverride(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "NFTS_MINT_MISSING_OVERRIDE",
 			Message: "all Mint approvals must set overridesFromOutgoingApprovals == true",
@@ -1044,11 +1155,11 @@ func verifyNFTs(c *TokenCollection) []StandardViolation {
 // transfers exclusively to a designated unspendable burn address without overriding
 // outgoing user approvals); canUpdateCollectionApprovals permanently forbids
 // updating post-mint approvals across [1, MaxUint64].
-func verifyNonTransferable(c *TokenCollection) []StandardViolation {
+func verifyNonTransferable(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if a.FromListId == MintAddress {
@@ -1064,7 +1175,7 @@ func verifyNonTransferable(c *TokenCollection) []StandardViolation {
 		break
 	}
 
-	if !isPostMintApprovalsFrozen(c) {
+	if !cache.isPostMintApprovalsFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "NON_TRANSFERABLE_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating post-mint approvals across [1, MaxUint64]",
@@ -1087,7 +1198,7 @@ func verifyNonTransferable(c *TokenCollection) []StandardViolation {
 // fixed-payment link (overridesFrom/To, mustPrioritize, positive inbound non-escrow
 // coinTransfers, no overall/per-initiator transfer caps, no approvalAmounts cap,
 // no afterOneUse, no allowAmountScaling, no votingChallenges).
-func verifyPaymentLinkV1(c *TokenCollection) []StandardViolation {
+func verifyPaymentLinkV1(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if c.IsArchived {
@@ -1133,8 +1244,8 @@ func verifyPaymentLinkV1(c *TokenCollection) []StandardViolation {
 	hasReusableApproval := false
 	hasInvalidApproval := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		crit := a.ApprovalCriteria
@@ -1174,7 +1285,7 @@ func verifyPaymentLinkV1(c *TokenCollection) []StandardViolation {
 		})
 	}
 
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "PAYMENT_LINK_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -1198,7 +1309,7 @@ func verifyPaymentLinkV1(c *TokenCollection) []StandardViolation {
 // votingChallenges; exactly 1 approval has exactly 1 inbound non-escrow CoinTransfer
 // (overrideFromWithApproverAddress == false, overrideToWithInitiator == false, valid
 // payout target To != initiatedByListId, positive coins).
-func verifyPaymentRequest(c *TokenCollection) []StandardViolation {
+func verifyPaymentRequest(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if c.IsArchived {
@@ -1215,7 +1326,7 @@ func verifyPaymentRequest(c *TokenCollection) []StandardViolation {
 		})
 	}
 
-	if !areAllCollectionPermissionsFrozen(c) {
+	if !areAllCollectionPermissionsFrozenWithCache(c, cache) {
 		violations = append(violations, StandardViolation{
 			Code:    "PAYMENT_REQUEST_V1_UNFROZEN_PERMISSIONS",
 			Message: "all collection permissions must be permanently frozen across [1, MaxUint64]",
@@ -1370,7 +1481,7 @@ func verifyPaymentRequest(c *TokenCollection) []StandardViolation {
 // or AutoDeletionOptions.AfterOneUse) OR a non-resetting bounded cumulative partial-payment
 // cap (ApprovalAmounts.OverallApprovalAmount > 0); every active Mint approval sets
 // OverridesFromOutgoingApprovals == true; frozen canUpdateCollectionApprovals.
-func verifyPaymentRequestV2(c *TokenCollection) []StandardViolation {
+func verifyPaymentRequestV2(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if c.IsArchived {
@@ -1393,8 +1504,8 @@ func verifyPaymentRequestV2(c *TokenCollection) []StandardViolation {
 	hasUnboundedCoinTransfer := false
 	hasMintMissingOverride := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if listIdIsExactMint(a.FromListId) && (a.ApprovalCriteria == nil || !a.ApprovalCriteria.OverridesFromOutgoingApprovals) {
@@ -1465,7 +1576,7 @@ func verifyPaymentRequestV2(c *TokenCollection) []StandardViolation {
 			Message: "all Mint approvals must set overridesFromOutgoingApprovals == true",
 		})
 	}
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "PAYMENT_REQUEST_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -1504,8 +1615,8 @@ func verifyPredictionMarket(c *TokenCollection, cache *verifyStandardsCache) []S
 	hasSettlement := false
 	hasMintMissingOverride := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		crit := a.ApprovalCriteria
@@ -1550,13 +1661,13 @@ func verifyPredictionMarket(c *TokenCollection, cache *verifyStandardsCache) []S
 			Message: "all Mint approvals must set overridesFromOutgoingApprovals == true",
 		})
 	}
-	if countValidAliasPaths(c) < 2 {
+	if cache.countValidAliasPaths(c) < 2 {
 		violations = append(violations, StandardViolation{
 			Code:    "PREDICTION_MARKET_INSUFFICIENT_ALIAS_PATHS",
 			Message: "must have at least 2 valid alias paths (YES + NO tokens)",
 		})
 	}
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "PREDICTION_MARKET_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -1568,7 +1679,7 @@ func verifyPredictionMarket(c *TokenCollection, cache *verifyStandardsCache) []S
 			Message: "prediction market collections cannot be archived",
 		})
 	}
-	if !isArchivePermissionFrozen(c) {
+	if !cache.isArchivePermissionFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "PREDICTION_MARKET_UNFROZEN_ARCHIVE_PERMISSION",
 			Message: "canArchiveCollection must permanently forbid archiving across [1, MaxUint64]",
@@ -1615,8 +1726,8 @@ func verifyProducts(c *TokenCollection, cache *verifyStandardsCache) []StandardV
 	hasMissingCoinTransfers := false
 	hasVotingChallenges := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || !cache.listIdMayIncludeMint(a.FromListId) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) || !cache.listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
 		if a.FromListId == MintAddress {
@@ -1673,7 +1784,7 @@ func verifyProducts(c *TokenCollection, cache *verifyStandardsCache) []StandardV
 func verifySmartToken(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
-	if !hasValidBackedPath(c) {
+	if !cache.hasValidBackedPath(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "SMART_TOKEN_MISSING_BACKED_PATH",
 			Message: "invariants.cosmosCoinBackedPath must specify a non-empty address and valid conversion",
@@ -1686,8 +1797,8 @@ func verifySmartToken(c *TokenCollection, cache *verifyStandardsCache) []Standar
 	hasUnprioritizedBackedApproval := false
 	hasUnbackedMint := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if cache.listIdMayIncludeMint(a.FromListId) {
@@ -1720,7 +1831,7 @@ func verifySmartToken(c *TokenCollection, cache *verifyStandardsCache) []Standar
 			Message: "must not have any active unbacked Mint approval",
 		})
 	}
-	if !hasValidAliasPath(c) {
+	if !cache.hasValidAliasPath(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "SMART_TOKEN_MISSING_ALIAS_PATH",
 			Message: "must have at least one valid alias path configured for the backing denom conversion",
@@ -1740,7 +1851,7 @@ func verifySmartToken(c *TokenCollection, cache *verifyStandardsCache) []Standar
 // OverridesFromOutgoingApprovals == true, with inbound non-escrow CoinTransfers,
 // AllowAmountScaling, or bounded ApprovalAmounts) and active redemption/consume
 // approval (FromListId != "Mint" or backed path); frozen canUpdateCollectionApprovals.
-func verifySpendableCredit(c *TokenCollection) []StandardViolation {
+func verifySpendableCredit(c *TokenCollection, cache *verifyStandardsCache) []StandardViolation {
 	var violations []StandardViolation
 
 	if c.IsArchived {
@@ -1786,11 +1897,11 @@ func verifySpendableCredit(c *TokenCollection) []StandardViolation {
 	}
 
 	hasIssueApproval := false
-	hasRedemptionApproval := hasValidBackedPath(c)
+	hasRedemptionApproval := cache.hasValidBackedPath(c)
 	hasMintMissingOverride := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if listIdIsExactMint(a.FromListId) {
@@ -1831,7 +1942,7 @@ func verifySpendableCredit(c *TokenCollection) []StandardViolation {
 			Message: "must have an active redemption/spend approval (fromListId != \"Mint\") or valid cosmosCoinBackedPath",
 		})
 	}
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "SPENDABLE_CREDIT_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
@@ -1890,8 +2001,8 @@ func verifySubscriptions(c *TokenCollection, cache *verifyStandardsCache) []Stan
 	hasAmountScaling := false
 	hasInvalidCoinTransfers := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) || !cache.listIdMayIncludeMint(a.FromListId) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) || !cache.listIdMayIncludeMint(a.FromListId) {
 			continue
 		}
 		if a.FromListId == MintAddress {
@@ -1912,9 +2023,11 @@ func verifySubscriptions(c *TokenCollection, cache *verifyStandardsCache) []Stan
 			hasInvalidOverridesOrChallenges = true
 		}
 
-		// Validate coinTransfers when present (single denom, no escrow/initiator overrides).
+		// Validate coinTransfers when present (single denom, no escrow/initiator overrides)
+		// without allocating a map.
 		if len(crit.CoinTransfers) > 0 {
-			denoms := make(map[string]struct{})
+			firstDenom := ""
+			denomCount := 0
 			for _, ct := range crit.CoinTransfers {
 				if ct == nil || ct.OverrideFromWithApproverAddress || ct.OverrideToWithInitiator || !hasPositiveCoins(ct.Coins) {
 					hasInvalidCoinTransfers = true
@@ -1922,11 +2035,16 @@ func verifySubscriptions(c *TokenCollection, cache *verifyStandardsCache) []Stan
 				}
 				for _, coin := range ct.Coins {
 					if coin != nil && coin.Denom != "" {
-						denoms[coin.Denom] = struct{}{}
+						if denomCount == 0 {
+							firstDenom = coin.Denom
+							denomCount = 1
+						} else if coin.Denom != firstDenom {
+							denomCount = 2
+						}
 					}
 				}
 			}
-			if len(denoms) != 1 {
+			if denomCount != 1 {
 				hasInvalidCoinTransfers = true
 			}
 		}
@@ -2063,7 +2181,7 @@ func verifyVault(c *TokenCollection, cache *verifyStandardsCache) []StandardViol
 	var violations []StandardViolation
 
 	backingAddr := ""
-	if !hasValidBackedPath(c) {
+	if !cache.hasValidBackedPath(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "VAULT_MISSING_BACKED_PATH",
 			Message: "invariants.cosmosCoinBackedPath must specify a non-empty address and valid conversion",
@@ -2077,8 +2195,8 @@ func verifyVault(c *TokenCollection, cache *verifyStandardsCache) []StandardViol
 	hasUnprioritizedBackedApproval := false
 	hasUnbackedMint := false
 
-	for _, a := range c.CollectionApprovals {
-		if !isApprovalActive(a) {
+	for i, a := range c.CollectionApprovals {
+		if !cache.isApprovalActiveAt(c, i, a) {
 			continue
 		}
 		if cache.listIdMayIncludeMint(a.FromListId) {
@@ -2134,13 +2252,13 @@ func verifyVault(c *TokenCollection, cache *verifyStandardsCache) []StandardViol
 			Message: "vault collections cannot be archived",
 		})
 	}
-	if !isCollectionApprovalsFullyFrozen(c) {
+	if !cache.isCollectionApprovalsFullyFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "VAULT_UNFROZEN_APPROVALS",
 			Message: "canUpdateCollectionApprovals must permanently forbid updating collection approvals across [1, MaxUint64]",
 		})
 	}
-	if !isArchivePermissionFrozen(c) {
+	if !cache.isArchivePermissionFrozen(c) {
 		violations = append(violations, StandardViolation{
 			Code:    "VAULT_UNFROZEN_ARCHIVE_PERMISSION",
 			Message: "canArchiveCollection must permanently forbid archiving across [1, MaxUint64]",
@@ -2159,7 +2277,11 @@ func uintIsPositive(u Uint) bool {
 }
 
 func uintEquals(u Uint, v uint64) bool {
-	return !u.IsNil() && u.Equal(sdkmath.NewUint(v))
+	if u.IsNil() {
+		return false
+	}
+	bi := u.BigIntMut()
+	return bi.IsUint64() && bi.Uint64() == v
 }
 
 func rangeIsValid(r *UintRange) bool {
@@ -2236,11 +2358,20 @@ func rangesCoverFullTime(ranges []*UintRange) bool {
 		return false
 	}
 
-	sort.Slice(valid, func(i, j int) bool {
-		if valid[i].start.Equal(valid[j].start) {
-			return valid[i].end.LT(valid[j].end)
+	slices.SortFunc(valid, func(a, b interval) int {
+		if a.start.LT(b.start) {
+			return -1
 		}
-		return valid[i].start.LT(valid[j].start)
+		if a.start.GT(b.start) {
+			return 1
+		}
+		if a.end.LT(b.end) {
+			return -1
+		}
+		if a.end.GT(b.end) {
+			return 1
+		}
+		return 0
 	})
 
 	if valid[0].start.GT(uintOne) {
@@ -2252,8 +2383,7 @@ func rangesCoverFullTime(ranges []*UintRange) bool {
 	}
 
 	for i := 1; i < len(valid); i++ {
-		// Safe adjacency check: covered < MaxUint64 here, so covered+1 cannot overflow uint64.
-		if valid[i].start.GT(covered.AddUint64(1)) {
+		if hasGapBetweenRanges(covered, valid[i].start) {
 			return false
 		}
 		if valid[i].end.GT(covered) {
@@ -2715,9 +2845,23 @@ func hasPositiveIncrementedStartBalances(c *ApprovalCriteria) bool {
 }
 
 func rangesCoverTokenId(ranges []*UintRange, tokenId uint64) bool {
-	target := sdkmath.NewUint(tokenId)
+	var target Uint
 	for _, r := range ranges {
-		if rangeIsValid(r) && r.Start.LTE(target) && r.End.GTE(target) {
+		if !rangeIsValid(r) {
+			continue
+		}
+		sBI := r.Start.BigIntMut()
+		eBI := r.End.BigIntMut()
+		if sBI.IsUint64() && eBI.IsUint64() {
+			if sBI.Uint64() <= tokenId && eBI.Uint64() >= tokenId {
+				return true
+			}
+			continue
+		}
+		if target.IsNil() {
+			target = sdkmath.NewUint(tokenId)
+		}
+		if r.Start.LTE(target) && r.End.GTE(target) {
 			return true
 		}
 	}
@@ -2728,31 +2872,55 @@ func canonicalizeValidRanges(ranges []*UintRange) ([][2]Uint, bool) {
 	if len(ranges) == 0 {
 		return nil, false
 	}
+	if len(ranges) == 1 {
+		r := ranges[0]
+		if !rangeIsValid(r) || !uintIsPositive(r.End) {
+			return nil, false
+		}
+		return [][2]Uint{{r.Start, r.End}}, true
+	}
 	valid := make([][2]Uint, 0, len(ranges))
 	hasPositiveEnd := false
-	for _, r := range ranges {
+	sorted := true
+	for i, r := range ranges {
 		if !rangeIsValid(r) {
 			return nil, false
 		}
 		if uintIsPositive(r.End) {
 			hasPositiveEnd = true
 		}
+		if i > 0 && sorted {
+			prev := valid[i-1]
+			if r.Start.LT(prev[0]) || (r.Start.Equal(prev[0]) && r.End.LT(prev[1])) {
+				sorted = false
+			}
+		}
 		valid = append(valid, [2]Uint{r.Start, r.End})
 	}
 	if !hasPositiveEnd {
 		return nil, false
 	}
-	sort.Slice(valid, func(i, j int) bool {
-		if valid[i][0].Equal(valid[j][0]) {
-			return valid[i][1].LT(valid[j][1])
-		}
-		return valid[i][0].LT(valid[j][0])
-	})
-	merged := make([][2]Uint, 0, len(valid))
-	merged = append(merged, valid[0])
+	if !sorted {
+		slices.SortFunc(valid, func(a, b [2]Uint) int {
+			if a[0].LT(b[0]) {
+				return -1
+			}
+			if a[0].GT(b[0]) {
+				return 1
+			}
+			if a[1].LT(b[1]) {
+				return -1
+			}
+			if a[1].GT(b[1]) {
+				return 1
+			}
+			return 0
+		})
+	}
+	merged := valid[:1]
 	for i := 1; i < len(valid); i++ {
 		last := &merged[len(merged)-1]
-		if valid[i][0].LTE(last[1]) || (last[1].LT(uintMaxUint64) && valid[i][0].Equal(last[1].AddUint64(1))) {
+		if valid[i][0].LTE(last[1]) || (last[1].LT(uintMaxUint64) && !hasGapBetweenRanges(last[1], valid[i][0])) {
 			if valid[i][1].GT(last[1]) {
 				last[1] = valid[i][1]
 			}
@@ -3095,7 +3263,7 @@ func isUnspendableBurnAddress(toListId string) bool {
 	if toListId == "" {
 		return false
 	}
-	expectedPrefix := sdk.GetConfig().GetBech32AccountAddrPrefix()
+	expectedPrefix := getSDKConfigFast().GetBech32AccountAddrPrefix()
 	zeroAddr, deadAddr, ok := getUnspendableBurnAddresses(expectedPrefix)
 	if !ok {
 		return false
@@ -3160,12 +3328,16 @@ func isTokenIdsPermFrozen(perms []*TokenIdsActionPermission) bool {
 // areAllCollectionPermissionsFrozen mirrors bitbadgesjs areCollectionPermissionsFrozen
 // (checking all 8 action permissions, both tokenIds permissions, and canUpdateCollectionApprovals).
 func areAllCollectionPermissionsFrozen(c *TokenCollection) bool {
+	return areAllCollectionPermissionsFrozenWithCache(c, nil)
+}
+
+func areAllCollectionPermissionsFrozenWithCache(c *TokenCollection, cache *verifyStandardsCache) bool {
 	if c == nil || c.CollectionPermissions == nil {
 		return false
 	}
 	p := c.CollectionPermissions
 	return isActionPermFrozen(p.CanDeleteCollection) &&
-		isActionPermFrozen(p.CanArchiveCollection) &&
+		cache.isArchivePermissionFrozen(c) &&
 		isActionPermFrozen(p.CanUpdateStandards) &&
 		isActionPermFrozen(p.CanUpdateCustomData) &&
 		isActionPermFrozen(p.CanUpdateManager) &&
@@ -3174,7 +3346,7 @@ func areAllCollectionPermissionsFrozen(c *TokenCollection) bool {
 		isActionPermFrozen(p.CanAddMoreCosmosCoinWrapperPaths) &&
 		isTokenIdsPermFrozen(p.CanUpdateValidTokenIds) &&
 		isTokenIdsPermFrozen(p.CanUpdateTokenMetadata) &&
-		isCollectionApprovalsFullyFrozen(c)
+		cache.isCollectionApprovalsFullyFrozen(c)
 }
 
 func isPermissionFullBlanketRanges(p *CollectionApprovalPermission) bool {

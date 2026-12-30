@@ -448,7 +448,6 @@ func (k Keeper) HandleTransfer(
 
 	if len(userApprovals) > 0 {
 		for _, userApproval := range userApprovals {
-			transferBalancesCopy := types.DeepCopyBalances(transferBalances)
 			newTransfer := &types.Transfer{
 				From:                                    from,
 				ToAddresses:                             []string{to},
@@ -467,7 +466,7 @@ func (k Keeper) HandleTransfer(
 				transferMetadata.ApproverAddress = from
 				transferMetadata.ApprovalLevel = "outgoing"
 
-				err = k.DeductUserOutgoingApprovals(ctx, collection, transferBalancesCopy, newTransfer, transferMetadata, fromUserBalance, eventTracking, userApproval.UserApprovalSettings)
+				err = k.DeductUserOutgoingApprovals(ctx, collection, transferBalances, newTransfer, transferMetadata, fromUserBalance, eventTracking, userApproval.UserApprovalSettings)
 				if err != nil {
 					return &types.UserBalanceStore{}, &types.UserBalanceStore{}, sdkerrors.Wrapf(err, "outgoing approvals for %s", from)
 				}
@@ -475,7 +474,7 @@ func (k Keeper) HandleTransfer(
 				transferMetadata.ApproverAddress = to
 				transferMetadata.ApprovalLevel = "incoming"
 
-				err = k.DeductUserIncomingApprovals(ctx, collection, transferBalancesCopy, newTransfer, transferMetadata, toUserBalance, eventTracking, userApproval.UserApprovalSettings)
+				err = k.DeductUserIncomingApprovals(ctx, collection, transferBalances, newTransfer, transferMetadata, toUserBalance, eventTracking, userApproval.UserApprovalSettings)
 				if err != nil {
 					return &types.UserBalanceStore{}, &types.UserBalanceStore{}, sdkerrors.Wrapf(err, "incoming approvals for %s", to)
 				}

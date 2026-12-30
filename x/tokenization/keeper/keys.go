@@ -56,13 +56,22 @@ type BalanceKeyDetails struct {
 
 // Helper functions to manipulate the balance keys. These aren't prefixed. They will be after they are passed into the functions further down in this file.
 
+func appendUintDecimal(dst []byte, id sdkmath.Uint) []byte {
+	if !id.IsNil() {
+		if bi := id.BigIntMut(); bi.IsUint64() {
+			return strconv.AppendUint(dst, bi.Uint64(), 10)
+		}
+	}
+	return append(dst, id.String()...)
+}
+
 // Creates the balance key from an address and collectionId. Note this is not prefixed yet. It is just performing a delimited string concatenation.
 func ConstructBalanceKey(address string, id sdkmath.Uint) string {
-	keyParts := []string{
-		id.String(),
-		address,
-	}
-	return strings.Join(keyParts, BalanceKeyDelimiter)
+	var stackBuf [96]byte
+	buf := appendUintDecimal(stackBuf[:0], id)
+	buf = append(buf, '-')
+	buf = append(buf, address...)
+	return string(buf)
 }
 
 func ConstructApprovalTrackerKey(collectionID sdkmath.Uint, addressForApproval, approvalID, amountTrackerID, level, trackerType, address string) string {
@@ -88,13 +97,18 @@ func constructLegacyApprovalTrackerKey(collectionID sdkmath.Uint, addressForAppr
 }
 
 func ConstructApprovalVersionKey(collectionId sdkmath.Uint, approvalLevel string, approverAddress string, approvalId string) string {
-	keyParts := []string{
-		collectionId.String(),
-		approvalLevel,
-		approverAddress,
-		approvalId,
-	}
-	return strings.Join(keyParts, BalanceKeyDelimiter)
+	var idBuf [24]byte
+	idBytes := appendUintDecimal(idBuf[:0], collectionId)
+	var b strings.Builder
+	b.Grow(len(idBytes) + 1 + len(approvalLevel) + 1 + len(approverAddress) + 1 + len(approvalId))
+	b.Write(idBytes)
+	b.WriteByte('-')
+	b.WriteString(approvalLevel)
+	b.WriteByte('-')
+	b.WriteString(approverAddress)
+	b.WriteByte('-')
+	b.WriteString(approvalId)
+	return b.String()
 }
 
 func ConstructUsedClaimChallengeKey(collectionId sdkmath.Uint, addressForChallenge string, approvalLevel string, approvalId string, challengeId string, codeLeafIndex sdkmath.Uint) string {
@@ -138,17 +152,59 @@ func ConstructVotingChallengeTrackerKeyWithDigest(collectionId sdkmath.Uint, app
 	return constructV2TrackerKey(collectionId, approverAddress, approvalLevel, approvalId, proposalId, transferDigest)
 }
 
+func uvarintLen(x uint64) int {
+	n := 1
+	for x >= 0x80 {
+		x >>= 7
+		n++
+	}
+	return n
+}
+
 func constructV2TrackerKey(collectionID sdkmath.Uint, fields ...string) string {
-	encoded := make([]byte, 0)
+	encodedLen := 0
+	for _, field := range fields {
+		encodedLen += uvarintLen(uint64(len(field))) + len(field)
+	}
+
+	var idStack [24]byte
+	idBytes := appendUintDecimal(idStack[:0], collectionID)
+
+	var encStack [256]byte
+	var encoded []byte
+	if encodedLen <= len(encStack) {
+		encoded = encStack[:0]
+	} else {
+		encoded = make([]byte, 0, encodedLen)
+	}
 	for _, field := range fields {
 		encoded = binary.AppendUvarint(encoded, uint64(len(field)))
 		encoded = append(encoded, field...)
 	}
-	return collectionID.String() + trackerKeyV2Marker + hex.EncodeToString(encoded)
+
+	totalLen := len(idBytes) + len(trackerKeyV2Marker) + hex.EncodedLen(len(encoded))
+	out := make([]byte, totalLen)
+	pos := copy(out, idBytes)
+	pos += copy(out[pos:], trackerKeyV2Marker)
+	hex.Encode(out[pos:], encoded)
+	return string(out)
 }
 
 func constructLegacyTrackerKey(collectionID sdkmath.Uint, fields ...string) string {
-	return strings.Join(append([]string{collectionID.String()}, fields...), BalanceKeyDelimiter)
+	var idStack [24]byte
+	idBytes := appendUintDecimal(idStack[:0], collectionID)
+	totalLen := len(idBytes)
+	for _, field := range fields {
+		totalLen += 1 + len(field)
+	}
+	var b strings.Builder
+	b.Grow(totalLen)
+	b.Write(idBytes)
+	for _, field := range fields {
+		b.WriteByte('-')
+		b.WriteString(field)
+	}
+	return b.String()
 }
 
 func decodeV2TrackerKey(key string, expectedFields int) (sdkmath.Uint, []string, bool) {
@@ -200,21 +256,24 @@ func legacyVotingChallengeTrackerKey(key string) (string, bool) {
 
 // Helper function to unparse a balance key and get the information from it.
 func GetDetailsFromBalanceKey(id string) (BalanceKeyDetails, error) {
-	result := strings.Split(id, BalanceKeyDelimiter)
-
-	// Validate that we have the expected number of parts
-	if len(result) != 2 {
-		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "expected 2 parts, got %d", len(result))
+	dashIdx := strings.IndexByte(id, '-')
+	if dashIdx < 0 {
+		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "expected 2 parts, got 1")
+	}
+	part0 := id[:dashIdx]
+	part1 := id[dashIdx+1:]
+	if strings.IndexByte(part1, '-') >= 0 {
+		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "expected 2 parts, got %d", strings.Count(id, BalanceKeyDelimiter)+1)
 	}
 
 	// Validate that the collection ID can be parsed
-	if result[0] == "" {
+	if part0 == "" {
 		return BalanceKeyDetails{}, errorsmod.Wrap(ErrEmptyCollectionIDInBalanceKey, "")
 	}
 
-	collection_id, err := strconv.ParseUint(result[0], 10, 64)
+	collection_id, err := strconv.ParseUint(part0, 10, 64)
 	if err != nil {
-		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "invalid collection ID '%s' in balance key: %v", result[0], err)
+		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "invalid collection ID '%s' in balance key: %v", part0, err)
 	}
 
 	// Validate collection ID is not zero (collection IDs start from 1)
@@ -223,17 +282,12 @@ func GetDetailsFromBalanceKey(id string) (BalanceKeyDetails, error) {
 	}
 
 	// Validate that the address is not empty
-	if result[1] == "" {
+	if part1 == "" {
 		return BalanceKeyDetails{}, errorsmod.Wrap(ErrEmptyAddressInBalanceKey, "")
 	}
 
-	// Additional validation: check for potential delimiter conflicts
-	if strings.Contains(result[0], BalanceKeyDelimiter) || strings.Contains(result[1], BalanceKeyDelimiter) {
-		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrBalanceKeyDelimiterConflict, "delimiter '%s'", BalanceKeyDelimiter)
-	}
-
 	return BalanceKeyDetails{
-		address:      result[1],
+		address:      part1,
 		collectionId: sdkmath.NewUint(collection_id),
 	}, nil
 }

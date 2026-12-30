@@ -23,7 +23,7 @@ func FilterZeroBalances(balances []*Balance) []*Balance {
 	}
 	newBalances := make([]*Balance, 0, len(balances))
 	for _, balance := range balances {
-		if balance.Amount.GT(zeroBalanceUint) {
+		if !balance.Amount.IsZero() {
 			newBalances = append(newBalances, balance)
 		}
 	}
@@ -650,6 +650,24 @@ func getBalancesForIdsSlow(ctx sdk.Context, idRanges []*UintRange, times []*Uint
 }
 
 func GetOverlappingBalances(ctx sdk.Context, transferBalancesToCheck []*Balance, maxPossible []*Balance) ([]*Balance, error) {
+	if len(transferBalancesToCheck) == 0 {
+		return []*Balance{}, nil
+	}
+	if len(transferBalancesToCheck) == 1 {
+		balance := transferBalancesToCheck[0]
+		prevAmount := balance.Amount
+		fetchedBalances, err := GetBalancesForIds(ctx, balance.TokenIds, balance.OwnershipTimes, maxPossible)
+		if err != nil {
+			return nil, err
+		}
+		for _, fetchedBalance := range fetchedBalances {
+			if fetchedBalance.Amount.GT(prevAmount) {
+				fetchedBalance.Amount = prevAmount
+			}
+		}
+		return fetchedBalances, nil
+	}
+
 	newBalances := []*Balance{}
 	for _, balance := range transferBalancesToCheck {
 		prevAmount := balance.Amount
@@ -660,19 +678,12 @@ func GetOverlappingBalances(ctx sdk.Context, transferBalancesToCheck []*Balance,
 		}
 
 		for _, fetchedBalance := range fetchedBalances {
-			balanceToAdd := &Balance{
-				Amount:         fetchedBalance.Amount,
-				TokenIds:       fetchedBalance.TokenIds,
-				OwnershipTimes: fetchedBalance.OwnershipTimes,
+			// Take min amount in place on the freshly allocated Balance from GetBalancesForIds.
+			if fetchedBalance.Amount.GT(prevAmount) {
+				fetchedBalance.Amount = prevAmount
 			}
-
-			// Take min amount
-			if balanceToAdd.Amount.GT(prevAmount) {
-				balanceToAdd.Amount = prevAmount
-			}
-
-			newBalances = append(newBalances, balanceToAdd)
 		}
+		newBalances = append(newBalances, fetchedBalances...)
 	}
 	return newBalances, nil
 }

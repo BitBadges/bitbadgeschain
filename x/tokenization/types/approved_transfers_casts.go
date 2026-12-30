@@ -1,18 +1,150 @@
 package types
 
 func CastOutgoingTransfersToCollectionTransfers(transfers []*UserOutgoingApproval, fromAddress string) []*CollectionApproval {
-	collectionTransfers := make([]*CollectionApproval, 0, len(transfers))
+	n := len(transfers)
+	if n == 0 {
+		return []*CollectionApproval{}
+	}
+	nonNil := 0
+	nonNilCriteria := 0
 	for _, transfer := range transfers {
-		collectionTransfers = append(collectionTransfers, CastOutgoingTransferToCollectionTransfer(transfer, fromAddress))
+		if transfer != nil {
+			nonNil++
+			if transfer.ApprovalCriteria != nil {
+				nonNilCriteria++
+			}
+		}
+	}
+	collectionTransfers := make([]*CollectionApproval, n)
+	var approvalSlab []CollectionApproval
+	if nonNil > 0 {
+		approvalSlab = make([]CollectionApproval, nonNil)
+	}
+	var criteriaSlab []ApprovalCriteria
+	if nonNilCriteria > 0 {
+		criteriaSlab = make([]ApprovalCriteria, nonNilCriteria)
+	}
+	aIdx, cIdx := 0, 0
+	for i, transfer := range transfers {
+		if transfer == nil {
+			continue
+		}
+		var ac *ApprovalCriteria
+		if src := transfer.ApprovalCriteria; src != nil {
+			criteriaSlab[cIdx] = ApprovalCriteria{
+				ApprovalAmounts:                  src.ApprovalAmounts,
+				MaxNumTransfers:                  src.MaxNumTransfers,
+				RequireToEqualsInitiatedBy:       src.RequireToEqualsInitiatedBy,
+				RequireToDoesNotEqualInitiatedBy: src.RequireToDoesNotEqualInitiatedBy,
+				PredeterminedBalances:            src.PredeterminedBalances,
+				MerkleChallenges:                 src.MerkleChallenges,
+				CoinTransfers:                    src.CoinTransfers,
+				AutoDeletionOptions:              src.AutoDeletionOptions,
+				MustOwnTokens:                    src.MustOwnTokens,
+				DynamicStoreChallenges:           src.DynamicStoreChallenges,
+				EthSignatureChallenges:           src.EthSignatureChallenges,
+				VotingChallenges:                 src.VotingChallenges,
+				RecipientChecks:                  src.RecipientChecks,
+				InitiatorChecks:                  src.InitiatorChecks,
+				AltTimeChecks:                    src.AltTimeChecks,
+				MustPrioritize:                   src.MustPrioritize,
+				EvmQueryChallenges:               src.EvmQueryChallenges,
+				AllowBackedMinting:               false,
+				AllowSpecialWrapping:             false,
+			}
+			ac = &criteriaSlab[cIdx]
+			cIdx++
+		}
+		approvalSlab[aIdx] = CollectionApproval{
+			ToListId:          transfer.ToListId,
+			FromListId:        fromAddress,
+			InitiatedByListId: transfer.InitiatedByListId,
+			TransferTimes:     transfer.TransferTimes,
+			TokenIds:          transfer.TokenIds,
+			OwnershipTimes:    transfer.OwnershipTimes,
+			ApprovalCriteria:  ac,
+			ApprovalId:        transfer.ApprovalId,
+			Uri:               transfer.Uri,
+			CustomData:        transfer.CustomData,
+			Version:           transfer.Version,
+		}
+		collectionTransfers[i] = &approvalSlab[aIdx]
+		aIdx++
 	}
 
 	return collectionTransfers
 }
 
 func CastIncomingTransfersToCollectionTransfers(transfers []*UserIncomingApproval, toAddress string) []*CollectionApproval {
-	collectionTransfers := make([]*CollectionApproval, 0, len(transfers))
+	n := len(transfers)
+	if n == 0 {
+		return []*CollectionApproval{}
+	}
+	nonNil := 0
+	nonNilCriteria := 0
 	for _, transfer := range transfers {
-		collectionTransfers = append(collectionTransfers, CastIncomingTransferToCollectionTransfer(transfer, toAddress))
+		if transfer != nil {
+			nonNil++
+			if transfer.ApprovalCriteria != nil {
+				nonNilCriteria++
+			}
+		}
+	}
+	collectionTransfers := make([]*CollectionApproval, n)
+	var approvalSlab []CollectionApproval
+	if nonNil > 0 {
+		approvalSlab = make([]CollectionApproval, nonNil)
+	}
+	var criteriaSlab []ApprovalCriteria
+	if nonNilCriteria > 0 {
+		criteriaSlab = make([]ApprovalCriteria, nonNilCriteria)
+	}
+	aIdx, cIdx := 0, 0
+	for i, transfer := range transfers {
+		if transfer == nil {
+			continue
+		}
+		var ac *ApprovalCriteria
+		if src := transfer.ApprovalCriteria; src != nil {
+			criteriaSlab[cIdx] = ApprovalCriteria{
+				ApprovalAmounts:                    src.ApprovalAmounts,
+				MaxNumTransfers:                    src.MaxNumTransfers,
+				RequireFromEqualsInitiatedBy:       src.RequireFromEqualsInitiatedBy,
+				RequireFromDoesNotEqualInitiatedBy: src.RequireFromDoesNotEqualInitiatedBy,
+				PredeterminedBalances:              src.PredeterminedBalances,
+				MerkleChallenges:                   src.MerkleChallenges,
+				CoinTransfers:                      src.CoinTransfers,
+				AutoDeletionOptions:                src.AutoDeletionOptions,
+				MustOwnTokens:                      src.MustOwnTokens,
+				DynamicStoreChallenges:             src.DynamicStoreChallenges,
+				EthSignatureChallenges:             src.EthSignatureChallenges,
+				VotingChallenges:                   src.VotingChallenges,
+				SenderChecks:                       src.SenderChecks,
+				InitiatorChecks:                    src.InitiatorChecks,
+				AltTimeChecks:                      src.AltTimeChecks,
+				MustPrioritize:                     src.MustPrioritize,
+				EvmQueryChallenges:                 src.EvmQueryChallenges,
+				AllowBackedMinting:                 false,
+				AllowSpecialWrapping:               false,
+			}
+			ac = &criteriaSlab[cIdx]
+			cIdx++
+		}
+		approvalSlab[aIdx] = CollectionApproval{
+			ToListId:          toAddress,
+			FromListId:        transfer.FromListId,
+			InitiatedByListId: transfer.InitiatedByListId,
+			TransferTimes:     transfer.TransferTimes,
+			TokenIds:          transfer.TokenIds,
+			OwnershipTimes:    transfer.OwnershipTimes,
+			ApprovalCriteria:  ac,
+			ApprovalId:        transfer.ApprovalId,
+			Uri:               transfer.Uri,
+			CustomData:        transfer.CustomData,
+			Version:           transfer.Version,
+		}
+		collectionTransfers[i] = &approvalSlab[aIdx]
+		aIdx++
 	}
 
 	return collectionTransfers

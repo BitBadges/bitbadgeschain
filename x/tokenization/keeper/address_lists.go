@@ -202,29 +202,100 @@ func (k Keeper) GetAddressListById(ctx sdk.Context, addressListId string) (*type
 	return addressList, nil
 }
 
+// checkColonAddressList validates every colon-separated address in s with
+// types.ValidateAddress(part, true) without allocating a slice, returning
+// (matched, allValid). If any part is invalid, allValid is false so callers
+// fall back to KVStore lookup with 100% identical behavior and gas metering.
+func checkColonAddressList(s string, addressToCheck string) (matched bool, allValid bool) {
+	rest := s
+	for {
+		idx := strings.IndexByte(rest, ':')
+		var part string
+		if idx < 0 {
+			part = rest
+		} else {
+			part = rest[:idx]
+		}
+		if err := types.ValidateAddress(part, true); err != nil {
+			return false, false
+		}
+		if part == addressToCheck {
+			matched = true
+		}
+		if idx < 0 {
+			return matched, true
+		}
+		rest = rest[idx+1:]
+	}
+}
+
 func (k Keeper) CheckAddresses(ctx sdk.Context, addressListId string, addressToCheck string) (bool, error) {
-	addressList, err := k.GetAddressListById(ctx, addressListId)
-	if err != nil {
-		return false, err
+	inverted, cleanedId, _ := parseInversionPattern(addressListId, true)
+
+	switch {
+	case cleanedId == types.MintAddress:
+		found := addressToCheck == types.MintAddress
+		if inverted {
+			found = !found
+		}
+		return found, nil
+
+	case cleanedId == "All", cleanedId == "AllWithMint":
+		return !inverted, nil
+
+	case cleanedId == "None":
+		return inverted, nil
+
+	case strings.HasPrefix(cleanedId, "AllWithout"):
+		const allWithoutPrefix = "AllWithout"
+		rest := cleanedId[len(allWithoutPrefix):]
+		if rest == types.MintAddress {
+			found := addressToCheck != types.MintAddress
+			if inverted {
+				found = !found
+			}
+			return found, nil
+		}
+		if matched, allValid := checkColonAddressList(rest, addressToCheck); allValid {
+			found := !matched
+			if inverted {
+				found = !found
+			}
+			return found, nil
+		}
+
+	default:
+		if matched, allValid := checkColonAddressList(cleanedId, addressToCheck); allValid {
+			found := matched
+			if inverted {
+				found = !found
+			}
+			return found, nil
+		}
+	}
+
+	addressListFetched, foundInStore := k.GetAddressListFromStore(ctx, cleanedId)
+	if !foundInStore {
+		return false, sdkerrors.Wrapf(ErrAddressListNotFound, "address list with id %s not found", cleanedId)
 	}
 
 	found := false
-	for _, address := range addressList.Addresses {
+	for _, address := range addressListFetched.Addresses {
 		if address == addressToCheck {
 			found = true
 			break
 		}
 	}
 
-	if !addressList.Whitelist {
+	whitelist := addressListFetched.Whitelist
+	if inverted {
+		whitelist = !whitelist
+	}
+	if !whitelist {
 		found = !found
 	}
 
-	if !found {
-		return false, nil
-	}
-
-	return true, nil
+	return found, nil
 }
 
 // Checks if the addresses in the (to, from, initiatedBy) are approved
