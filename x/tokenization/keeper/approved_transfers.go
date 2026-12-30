@@ -12,6 +12,11 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
+// isUintZero checks u == 0 without the big.NewInt(0) allocation performed by sdkmath.Uint.IsZero.
+func isUintZero(u sdkmath.Uint) bool {
+	return u.Equal(zeroUint)
+}
+
 // The UserApprovalsToCheck struct is used to keep track of which incoming / outgoing approvals for which addresses we need to check.
 type UserApprovalsToCheck struct {
 	Address              string
@@ -22,6 +27,7 @@ type UserApprovalsToCheck struct {
 
 var (
 	zeroUint         = sdkmath.NewUint(0)
+	oneUint          = sdkmath.NewUint(1)
 	trackerTypeNames = [4]string{"overall", "to", "from", "initiatedBy"}
 
 	getBalancesForIdsFn = types.GetBalancesForIds
@@ -310,7 +316,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 
 				// Enforce maxScalingMultiplier cap
 				maxMul := approvalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier
-				if maxMul.IsNil() || maxMul.IsZero() {
+				if maxMul.IsNil() || isUintZero(maxMul) {
 					addPotentialError(isExplicitlyPrioritized, idx, "amount scaling: max scaling multiplier is not set")
 					rollbackOnFailure()
 					continue
@@ -322,7 +328,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 					continue
 				}
 
-				if scalingMultiplier.GT(sdkmath.NewUint(1)) && len(approvalCriteria.CoinTransfers) > 0 {
+				if scalingMultiplier.GT(oneUint) && len(approvalCriteria.CoinTransfers) > 0 {
 					var scaleErr error
 					coinTransfersToExecute, scaleErr = scaleCoinTransfers(approvalCriteria.CoinTransfers, scalingMultiplier)
 					if scaleErr != nil {
@@ -435,7 +441,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 			failed := false
 			for i, trackerType := range trackerTypeNames {
 				var maxPossible []*types.Balance
-				if approvedAmounts[i].IsNil() || approvedAmounts[i].IsZero() {
+				if approvedAmounts[i].IsNil() || isUintZero(approvedAmounts[i]) {
 					// Fast path: GetMaxPossible returns DeepCopyBalances(transfer.Balances) with no
 					// store reads or gas metering; GetOverlappingBalances reads it without mutation.
 					maxPossible = transfer.Balances
@@ -681,7 +687,7 @@ func (k Keeper) GetMaxPossible(
 	transferBalances := types.DeepCopyBalances(transfer.Balances)
 
 	// If no amount restrictions, return full transfer balances
-	if approvedAmount.IsNil() || approvedAmount.IsZero() {
+	if approvedAmount.IsNil() || isUintZero(approvedAmount) {
 		return "", transferBalances, nil
 	}
 
@@ -811,7 +817,7 @@ func (k Keeper) handlePredeterminedBalances(
 
 		// Enforce maxScalingMultiplier cap
 		maxMul := predeterminedBalances.IncrementedBalances.MaxScalingMultiplier
-		if maxMul.IsNil() || maxMul.IsZero() {
+		if maxMul.IsNil() || isUintZero(maxMul) {
 			return nil, sdkerrors.Wrapf(ErrDisallowedTransfer, "max scaling multiplier is not set")
 		}
 
@@ -866,8 +872,8 @@ func (k Keeper) IncrementApprovalsAndAssertWithinThreshold(
 		maxNumTransfers = zeroUint
 	}
 
-	amountsActive := !approvedAmount.IsZero()
-	maxNumActive := !maxNumTransfers.IsZero() ||
+	amountsActive := !isUintZero(approvedAmount)
+	maxNumActive := !isUintZero(maxNumTransfers) ||
 		isCustomChallengeOrderCalculation(approvalCriteria.PredeterminedBalances, trackerType)
 	needToFetchApprovalTrackerDetails := amountsActive || maxNumActive
 
@@ -1272,7 +1278,7 @@ func (k Keeper) GetPredeterminedBalancesForPrecalculationId(
 			// Apply scaling multiplier if provided in precalculation options
 			if precalculationOptions != nil &&
 				!precalculationOptions.ScalingMultiplier.IsNil() &&
-				precalculationOptions.ScalingMultiplier.GT(sdkmath.NewUint(0)) {
+				precalculationOptions.ScalingMultiplier.GT(zeroUint) {
 				// Verify scaling is enabled on this approval
 				if approvalCriteria.PredeterminedBalances.IncrementedBalances == nil ||
 					!approvalCriteria.PredeterminedBalances.IncrementedBalances.AllowAmountScaling {
@@ -1282,7 +1288,7 @@ func (k Keeper) GetPredeterminedBalancesForPrecalculationId(
 
 				// Enforce maxScalingMultiplier cap
 				maxMul := approvalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier
-				if maxMul.IsNil() || maxMul.IsZero() {
+				if maxMul.IsNil() || isUintZero(maxMul) {
 					return []*types.Balance{}, sdkerrors.Wrapf(ErrDisallowedTransfer,
 						"maxScalingMultiplier is not set on approval %s", precalculationId)
 				}

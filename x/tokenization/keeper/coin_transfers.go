@@ -52,7 +52,7 @@ func CalculateRoyaltySplit(amount sdkmath.Int, royaltyBasisPoints sdkmath.Uint) 
 		)
 	}
 
-	if amount.IsZero() || royaltyBasisPoints.IsZero() {
+	if amount.IsZero() || isUintZero(royaltyBasisPoints) {
 		return sdkmath.ZeroInt(), amount, nil
 	}
 
@@ -583,7 +583,7 @@ func (k Keeper) sendCoinWithRoyalty(
 // scaleCoinTransfers multiplies all coin amounts by the given integer multiplier.
 // Used by allowAmountScaling to scale payments proportionally with transfer quantity.
 func scaleCoinTransfers(base []*types.CoinTransfer, multiplier sdkmath.Uint) ([]*types.CoinTransfer, error) {
-	if multiplier.IsNil() || multiplier.IsZero() {
+	if multiplier.IsNil() || isUintZero(multiplier) {
 		return []*types.CoinTransfer{}, nil
 	}
 

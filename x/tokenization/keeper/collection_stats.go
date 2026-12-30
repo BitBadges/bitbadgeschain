@@ -27,7 +27,7 @@ func hasNonZeroBalance(balance *types.UserBalanceStore) bool {
 		return false
 	}
 	for _, bal := range balance.Balances {
-		if bal.Amount.GT(sdkmath.ZeroUint()) {
+		if bal.Amount.GT(zeroUint) {
 			return true
 		}
 	}
@@ -56,10 +56,10 @@ func (k Keeper) UpdateHolderCount(
 	stats, _ := k.GetCollectionStatsFromStore(ctx, collection.CollectionId)
 
 	if !hadBalance && hasBalance {
-		stats.HolderCount = stats.HolderCount.Add(sdkmath.OneUint())
+		stats.HolderCount = stats.HolderCount.Add(oneUint)
 	} else if hadBalance && !hasBalance {
-		if stats.HolderCount.GT(sdkmath.ZeroUint()) {
-			stats.HolderCount = stats.HolderCount.Sub(sdkmath.OneUint())
+		if stats.HolderCount.GT(zeroUint) {
+			stats.HolderCount = stats.HolderCount.Sub(oneUint)
 		}
 	}
 

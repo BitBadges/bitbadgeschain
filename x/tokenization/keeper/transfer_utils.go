@@ -185,7 +185,7 @@ func (k Keeper) HandleAutoDeletions(
 		}
 
 		// Check if overall max number of transfers threshold is set
-		if approvalCriteria == nil || approvalCriteria.MaxNumTransfers == nil || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsZero() {
+		if approvalCriteria == nil || approvalCriteria.MaxNumTransfers == nil || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() || isUintZero(approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers) {
 			return false
 		}
 
@@ -222,7 +222,7 @@ func (k Keeper) HandleAutoDeletions(
 		}
 
 		// Check if overall max number of transfers threshold is set
-		if approvalCriteria == nil || approvalCriteria.MaxNumTransfers == nil || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsZero() {
+		if approvalCriteria == nil || approvalCriteria.MaxNumTransfers == nil || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() || isUintZero(approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers) {
 			return false
 		}
 
@@ -259,7 +259,7 @@ func (k Keeper) HandleAutoDeletions(
 		}
 
 		// Check if overall max number of transfers threshold is set
-		if approvalCriteria == nil || approvalCriteria.MaxNumTransfers == nil || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsZero() {
+		if approvalCriteria == nil || approvalCriteria.MaxNumTransfers == nil || approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() || isUintZero(approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers) {
 			return false
 		}
 

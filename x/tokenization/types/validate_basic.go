@@ -445,37 +445,66 @@ func ValidateRangesAreValid(tokenUintRanges []*UintRange, allowAllUints bool, er
 	}
 
 	strictlyDisjoint := true
-	var prevEnd sdkmath.Uint
-	for i, tokenUintRange := range tokenUintRanges {
-		if tokenUintRange == nil {
-			return sdkerrors.Wrapf(ErrRangesIsNil, "range at index %d is nil", i)
-		}
+	if !allowAllUints {
+		var prevEnd uint64
+		for i, tokenUintRange := range tokenUintRanges {
+			if tokenUintRange == nil {
+				return sdkerrors.Wrapf(ErrRangesIsNil, "range at index %d is nil", i)
+			}
 
-		if tokenUintRange.Start.IsNil() || tokenUintRange.End.IsNil() {
-			return sdkerrors.Wrapf(ErrUintUnititialized, "ID range at index %d has nil start and/or end", i)
-		}
+			if tokenUintRange.Start.IsNil() || tokenUintRange.End.IsNil() {
+				return sdkerrors.Wrapf(ErrUintUnititialized, "ID range at index %d has nil start and/or end", i)
+			}
 
-		if tokenUintRange.Start.GT(tokenUintRange.End) {
-			return sdkerrors.Wrapf(ErrStartGreaterThanEnd, "range at index %d has start %s greater than end %s", i, tokenUintRange.Start.String(), tokenUintRange.End.String())
-		}
+			sBI := tokenUintRange.Start.BigIntMut()
+			eBI := tokenUintRange.End.BigIntMut()
+			if sBI.IsUint64() && eBI.IsUint64() {
+				s := sBI.Uint64()
+				e := eBI.Uint64()
+				if s > e {
+					return sdkerrors.Wrapf(ErrStartGreaterThanEnd, "range at index %d has start %s greater than end %s", i, tokenUintRange.Start.String(), tokenUintRange.End.String())
+				}
+				if s == 0 || e == 0 {
+					return sdkerrors.Wrapf(ErrUintUnititialized, "ID range at index %d has zero start and/or end", i)
+				}
+				if i > 0 && strictlyDisjoint && prevEnd >= s {
+					strictlyDisjoint = false
+				}
+				prevEnd = e
+				continue
+			}
 
-		if !allowAllUints {
-			if tokenUintRange.Start.IsZero() || tokenUintRange.End.IsZero() {
+			if tokenUintRange.Start.GT(tokenUintRange.End) {
+				return sdkerrors.Wrapf(ErrStartGreaterThanEnd, "range at index %d has start %s greater than end %s", i, tokenUintRange.Start.String(), tokenUintRange.End.String())
+			}
+			if isUintZero(tokenUintRange.Start) || isUintZero(tokenUintRange.End) {
 				return sdkerrors.Wrapf(ErrUintUnititialized, "ID range at index %d has zero start and/or end", i)
 			}
-
-			if !tokenUintRange.Start.BigIntMut().IsUint64() {
+			if !sBI.IsUint64() {
 				return sdkerrors.Wrapf(ErrUintGreaterThanMax, "range at index %d has start %s greater than max %s", i, tokenUintRange.Start.String(), maxUint64DefaultVal.String())
 			}
-			if !tokenUintRange.End.BigIntMut().IsUint64() {
-				return sdkerrors.Wrapf(ErrUintGreaterThanMax, "range at index %d has end %s greater than max %s", i, tokenUintRange.End.String(), maxUint64DefaultVal.String())
+			return sdkerrors.Wrapf(ErrUintGreaterThanMax, "range at index %d has end %s greater than max %s", i, tokenUintRange.End.String(), maxUint64DefaultVal.String())
+		}
+	} else {
+		var prevEnd sdkmath.Uint
+		for i, tokenUintRange := range tokenUintRanges {
+			if tokenUintRange == nil {
+				return sdkerrors.Wrapf(ErrRangesIsNil, "range at index %d is nil", i)
 			}
-		}
 
-		if i > 0 && strictlyDisjoint && !prevEnd.LT(tokenUintRange.Start) {
-			strictlyDisjoint = false
+			if tokenUintRange.Start.IsNil() || tokenUintRange.End.IsNil() {
+				return sdkerrors.Wrapf(ErrUintUnititialized, "ID range at index %d has nil start and/or end", i)
+			}
+
+			if tokenUintRange.Start.GT(tokenUintRange.End) {
+				return sdkerrors.Wrapf(ErrStartGreaterThanEnd, "range at index %d has start %s greater than end %s", i, tokenUintRange.Start.String(), tokenUintRange.End.String())
+			}
+
+			if i > 0 && strictlyDisjoint && !prevEnd.LT(tokenUintRange.Start) {
+				strictlyDisjoint = false
+			}
+			prevEnd = tokenUintRange.End
 		}
-		prevEnd = tokenUintRange.End
 	}
 
 	if strictlyDisjoint {
@@ -777,23 +806,23 @@ func ValidateUserIncomingApprovals(ctx sdk.Context, userIncomingApprovals []*Use
 }
 
 func MaxNumTransfersIsBasicallyNil(maxNumTransfers *MaxNumTransfers) bool {
-	return maxNumTransfers == nil || ((maxNumTransfers.OverallMaxNumTransfers.IsNil() || maxNumTransfers.OverallMaxNumTransfers.IsZero()) &&
-		(maxNumTransfers.PerToAddressMaxNumTransfers.IsNil() || maxNumTransfers.PerToAddressMaxNumTransfers.IsZero()) &&
-		(maxNumTransfers.PerFromAddressMaxNumTransfers.IsNil() || maxNumTransfers.PerFromAddressMaxNumTransfers.IsZero()) &&
-		(maxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsNil() || maxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsZero()) &&
+	return maxNumTransfers == nil || ((maxNumTransfers.OverallMaxNumTransfers.IsNil() || isUintZero(maxNumTransfers.OverallMaxNumTransfers)) &&
+		(maxNumTransfers.PerToAddressMaxNumTransfers.IsNil() || isUintZero(maxNumTransfers.PerToAddressMaxNumTransfers)) &&
+		(maxNumTransfers.PerFromAddressMaxNumTransfers.IsNil() || isUintZero(maxNumTransfers.PerFromAddressMaxNumTransfers)) &&
+		(maxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsNil() || isUintZero(maxNumTransfers.PerInitiatedByAddressMaxNumTransfers)) &&
 		(maxNumTransfers.ResetTimeIntervals == nil || IsResetTimeIntervalBasicallyNil(maxNumTransfers.ResetTimeIntervals)))
 }
 
 func IsResetTimeIntervalBasicallyNil(resetTimeInterval *ResetTimeIntervals) bool {
-	return resetTimeInterval == nil || (resetTimeInterval.StartTime.IsNil() || resetTimeInterval.StartTime.IsZero()) &&
-		(resetTimeInterval.IntervalLength.IsNil() || resetTimeInterval.IntervalLength.IsZero())
+	return resetTimeInterval == nil || (resetTimeInterval.StartTime.IsNil() || isUintZero(resetTimeInterval.StartTime)) &&
+		(resetTimeInterval.IntervalLength.IsNil() || isUintZero(resetTimeInterval.IntervalLength))
 }
 
 func ApprovalAmountsIsBasicallyNil(approvalAmounts *ApprovalAmounts) bool {
-	return approvalAmounts == nil || ((approvalAmounts.OverallApprovalAmount.IsNil() || approvalAmounts.OverallApprovalAmount.IsZero()) &&
-		(approvalAmounts.PerToAddressApprovalAmount.IsNil() || approvalAmounts.PerToAddressApprovalAmount.IsZero()) &&
-		(approvalAmounts.PerFromAddressApprovalAmount.IsNil() || approvalAmounts.PerFromAddressApprovalAmount.IsZero()) &&
-		(approvalAmounts.PerInitiatedByAddressApprovalAmount.IsNil() || approvalAmounts.PerInitiatedByAddressApprovalAmount.IsZero()) &&
+	return approvalAmounts == nil || ((approvalAmounts.OverallApprovalAmount.IsNil() || isUintZero(approvalAmounts.OverallApprovalAmount)) &&
+		(approvalAmounts.PerToAddressApprovalAmount.IsNil() || isUintZero(approvalAmounts.PerToAddressApprovalAmount)) &&
+		(approvalAmounts.PerFromAddressApprovalAmount.IsNil() || isUintZero(approvalAmounts.PerFromAddressApprovalAmount)) &&
+		(approvalAmounts.PerInitiatedByAddressApprovalAmount.IsNil() || isUintZero(approvalAmounts.PerInitiatedByAddressApprovalAmount)) &&
 		(approvalAmounts.ResetTimeIntervals == nil || IsResetTimeIntervalBasicallyNil(approvalAmounts.ResetTimeIntervals)))
 }
 
@@ -1198,10 +1227,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 
 			// Validate ApprovalAmounts: if amountTrackerId is empty/nil but other fields are set, throw error
 			if approvalCriteria.ApprovalAmounts != nil {
-				hasNonNilFields := (!approvalCriteria.ApprovalAmounts.OverallApprovalAmount.IsNil() && !approvalCriteria.ApprovalAmounts.OverallApprovalAmount.IsZero()) ||
-					(!approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount.IsNil() && !approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount.IsZero()) ||
-					(!approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount.IsNil() && !approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount.IsZero()) ||
-					(!approvalCriteria.ApprovalAmounts.PerInitiatedByAddressApprovalAmount.IsNil() && !approvalCriteria.ApprovalAmounts.PerInitiatedByAddressApprovalAmount.IsZero()) ||
+				hasNonNilFields := (!approvalCriteria.ApprovalAmounts.OverallApprovalAmount.IsNil() && !isUintZero(approvalCriteria.ApprovalAmounts.OverallApprovalAmount)) ||
+					(!approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount.IsNil() && !isUintZero(approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount)) ||
+					(!approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount.IsNil() && !isUintZero(approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount)) ||
+					(!approvalCriteria.ApprovalAmounts.PerInitiatedByAddressApprovalAmount.IsNil() && !isUintZero(approvalCriteria.ApprovalAmounts.PerInitiatedByAddressApprovalAmount)) ||
 					(approvalCriteria.ApprovalAmounts.ResetTimeIntervals != nil && !IsResetTimeIntervalBasicallyNil(approvalCriteria.ApprovalAmounts.ResetTimeIntervals))
 
 				if hasNonNilFields && approvalCriteria.ApprovalAmounts.AmountTrackerId == "" {
@@ -1260,10 +1289,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 
 			// Validate MaxNumTransfers: if amountTrackerId is empty/nil but other fields are set, throw error
 			if approvalCriteria.MaxNumTransfers != nil {
-				hasNonNilFields := (!approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() && !approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsZero()) ||
-					(!approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers.IsNil() && !approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers.IsZero()) ||
-					(!approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers.IsNil() && !approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers.IsZero()) ||
-					(!approvalCriteria.MaxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsNil() && !approvalCriteria.MaxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsZero()) ||
+				hasNonNilFields := (!approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() && !isUintZero(approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers)) ||
+					(!approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers.IsNil() && !isUintZero(approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers)) ||
+					(!approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers.IsNil() && !isUintZero(approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers)) ||
+					(!approvalCriteria.MaxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsNil() && !isUintZero(approvalCriteria.MaxNumTransfers.PerInitiatedByAddressMaxNumTransfers)) ||
 					(approvalCriteria.MaxNumTransfers.ResetTimeIntervals != nil && !IsResetTimeIntervalBasicallyNil(approvalCriteria.MaxNumTransfers.ResetTimeIntervals))
 
 				if hasNonNilFields && approvalCriteria.MaxNumTransfers.AmountTrackerId == "" {
@@ -1352,17 +1381,17 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 								return sdkerrors.Wrapf(ErrUintUnititialized, "grace period length is uninitialized")
 							}
 
-							hasRecurring = !rot.StartTime.IsZero() || !rot.IntervalLength.IsZero() || !rot.ChargePeriodLength.IsZero()
+							hasRecurring = !isUintZero(rot.StartTime) || !isUintZero(rot.IntervalLength) || !isUintZero(rot.ChargePeriodLength)
 							if hasRecurring {
-								if rot.StartTime.IsZero() {
+								if isUintZero(rot.StartTime) {
 									return sdkerrors.Wrapf(ErrInvalidRequest, "start time must be positive when recurring ownership times is set")
 								}
 
-								if rot.IntervalLength.IsZero() {
+								if isUintZero(rot.IntervalLength) {
 									return sdkerrors.Wrapf(ErrInvalidRequest, "interval length cannot be zero when recurring ownership times is set")
 								}
 
-								if rot.ChargePeriodLength.IsZero() {
+								if isUintZero(rot.ChargePeriodLength) {
 									return sdkerrors.Wrapf(ErrInvalidRequest, "grace period length cannot be zero when recurring ownership times is set")
 								}
 							}
@@ -1374,8 +1403,8 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 						}
 
 						// Cant use both increment ownership times by and approval duration from now
-						isApprovalDurationZero := sequentialTransfer.DurationFromTimestamp.IsZero() || sequentialTransfer.DurationFromTimestamp.IsNil()
-						isIncrementOwnershipTimesByZero := sequentialTransfer.IncrementOwnershipTimesBy.IsZero() || sequentialTransfer.IncrementOwnershipTimesBy.IsNil()
+						isApprovalDurationZero := sequentialTransfer.DurationFromTimestamp.IsNil() || isUintZero(sequentialTransfer.DurationFromTimestamp)
+						isIncrementOwnershipTimesByZero := sequentialTransfer.IncrementOwnershipTimesBy.IsNil() || isUintZero(sequentialTransfer.IncrementOwnershipTimesBy)
 
 						count := 0
 						if !isApprovalDurationZero {
@@ -1393,7 +1422,7 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 						}
 
 						tokenIdOverrideCount := 0
-						if !sequentialTransfer.IncrementTokenIdsBy.IsNil() && !sequentialTransfer.IncrementTokenIdsBy.IsZero() {
+						if !sequentialTransfer.IncrementTokenIdsBy.IsNil() && !isUintZero(sequentialTransfer.IncrementTokenIdsBy) {
 							tokenIdOverrideCount++
 						}
 
@@ -1408,13 +1437,13 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 						// When amount scaling is enabled, startBalances is a static 1x base.
 						// All other fields must be zero/false/nil.
 						if sequentialTransfer.AllowAmountScaling {
-							if !sequentialTransfer.IncrementTokenIdsBy.IsZero() {
+							if !isUintZero(sequentialTransfer.IncrementTokenIdsBy) {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires incrementTokenIdsBy == 0")
 							}
-							if !sequentialTransfer.IncrementOwnershipTimesBy.IsZero() {
+							if !isUintZero(sequentialTransfer.IncrementOwnershipTimesBy) {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires incrementOwnershipTimesBy == 0")
 							}
-							if !sequentialTransfer.DurationFromTimestamp.IsZero() {
+							if !isUintZero(sequentialTransfer.DurationFromTimestamp) {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires durationFromTimestamp == 0")
 							}
 							if sequentialTransfer.AllowOverrideTimestamp {
@@ -1430,11 +1459,11 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires non-empty startBalances")
 							}
 							for _, bal := range sequentialTransfer.StartBalances {
-								if bal.Amount.IsZero() {
+								if isUintZero(bal.Amount) {
 									return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires all startBalances amounts > 0")
 								}
 							}
-							if sequentialTransfer.MaxScalingMultiplier.IsNil() || sequentialTransfer.MaxScalingMultiplier.IsZero() {
+							if sequentialTransfer.MaxScalingMultiplier.IsNil() || isUintZero(sequentialTransfer.MaxScalingMultiplier) {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires maxScalingMultiplier > 0")
 							}
 						}
@@ -1514,15 +1543,15 @@ func IsSequentialTransferBasicallyNil(incrementedBalances *IncrementedBalances) 
 		(!incrementedBalances.AllowOverrideTimestamp) &&
 		(!incrementedBalances.AllowAmountScaling) &&
 		(incrementedBalances.IncrementTokenIdsBy.IsNil() ||
-			incrementedBalances.IncrementTokenIdsBy.IsZero()) &&
+			isUintZero(incrementedBalances.IncrementTokenIdsBy)) &&
 		(incrementedBalances.IncrementOwnershipTimesBy.IsNil() ||
-			incrementedBalances.IncrementOwnershipTimesBy.IsZero()) &&
+			isUintZero(incrementedBalances.IncrementOwnershipTimesBy)) &&
 		(incrementedBalances.DurationFromTimestamp.IsNil() ||
-			incrementedBalances.DurationFromTimestamp.IsZero()) && (incrementedBalances.RecurringOwnershipTimes == nil ||
+			isUintZero(incrementedBalances.DurationFromTimestamp)) && (incrementedBalances.RecurringOwnershipTimes == nil ||
 		(incrementedBalances.RecurringOwnershipTimes.StartTime.IsNil() ||
-			incrementedBalances.RecurringOwnershipTimes.StartTime.IsZero()) &&
+			isUintZero(incrementedBalances.RecurringOwnershipTimes.StartTime)) &&
 			(incrementedBalances.RecurringOwnershipTimes.IntervalLength.IsNil() ||
-				incrementedBalances.RecurringOwnershipTimes.IntervalLength.IsZero())))
+				isUintZero(incrementedBalances.RecurringOwnershipTimes.IntervalLength))))
 }
 
 func PredeterminedBalancesIsBasicallyNil(predeterminedBalances *PredeterminedBalances) bool {
@@ -1641,7 +1670,7 @@ func ValidateBalances(ctx sdk.Context, balances []*Balance, canChangeValues bool
 			return balances, sdkerrors.Wrapf(ErrInvalidLengthBalances, "balances is nil")
 		}
 
-		if balance.Amount.IsNil() || balance.Amount.IsZero() {
+		if balance.Amount.IsNil() || isUintZero(balance.Amount) {
 			return balances, sdkerrors.Wrapf(ErrAmountEqualsZero, "amount is uninitialized")
 		}
 
@@ -1665,7 +1694,7 @@ func ValidateBalances(ctx sdk.Context, balances []*Balance, canChangeValues bool
 }
 
 func ValidateMaxSupplyWithBacking(maxSupply Uint, hasBacking bool) error {
-	if hasBacking && !maxSupply.IsNil() && !maxSupply.IsZero() {
+	if hasBacking && !maxSupply.IsNil() && !isUintZero(maxSupply) {
 		return sdkerrors.Wrap(ErrInvalidRequest, "maxSupplyPerId cannot be used with cosmosCoinBackedPath")
 	}
 	return nil

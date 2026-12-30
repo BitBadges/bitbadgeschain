@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"math/bits"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -15,6 +14,8 @@ import (
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
+
+var digestBigOne = big.NewInt(1)
 
 const (
 	// TransferDigestDomainV1 is the domain separation prefix for canonical transfer digests.
@@ -115,36 +116,98 @@ func CanonicalizeBalancesForDigest(balances []*Balance) ([]*Balance, error) {
 //
 // Rejects an empty canonical balance slice or excessive slab range expansion with an error.
 // Does not mutate the caller's input.
+func validateAndNormalizeDigestRanges(ranges []*UintRange, errMsg string) ([]*UintRange, error) {
+	sorted := true
+	for i, r := range ranges {
+		if r == nil || r.Start.IsNil() || r.End.IsNil() || r.Start.GT(r.End) {
+			return nil, sdkerrors.Wrap(ErrInvalidRequest, errMsg)
+		}
+		if i > 0 && sorted {
+			prev := ranges[i-1]
+			cmpS := cmpUint(r.Start, prev.Start)
+			if cmpS < 0 || (cmpS == 0 && cmpUint(r.End, prev.End) < 0) {
+				sorted = false
+			}
+		}
+	}
+	if sorted {
+		return SortUintRangesAndMergeAdjacentAndIntersecting(ranges), nil
+	}
+	cp := make([]*UintRange, len(ranges))
+	copy(cp, ranges)
+	return SortUintRangesAndMergeAdjacentAndIntersecting(cp), nil
+}
+
+func normalizeRangesNonMutating(ranges []*UintRange) []*UintRange {
+	if len(ranges) <= 1 {
+		return SortUintRangesAndMergeAdjacentAndIntersecting(ranges)
+	}
+	sorted := true
+	for i := 1; i < len(ranges); i++ {
+		prev, curr := ranges[i-1], ranges[i]
+		cmpS := cmpUint(curr.Start, prev.Start)
+		if cmpS < 0 || (cmpS == 0 && cmpUint(curr.End, prev.End) < 0) {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		return SortUintRangesAndMergeAdjacentAndIntersecting(ranges)
+	}
+	cp := make([]*UintRange, len(ranges))
+	copy(cp, ranges)
+	return SortUintRangesAndMergeAdjacentAndIntersecting(cp)
+}
+
+func formattedUintRangesKeyLen(ranges []*UintRange) uint64 {
+	if len(ranges) == 0 {
+		return 0
+	}
+	var total uint64
+	var numBuf [24]byte
+	for i, r := range ranges {
+		if i > 0 {
+			total++ // ','
+		}
+		if sBI := r.Start.BigIntMut(); sBI.IsUint64() {
+			total += uint64(len(strconv.AppendUint(numBuf[:0], sBI.Uint64(), 10)))
+		} else {
+			total += uint64(len(r.Start.String()))
+		}
+		total++ // '-'
+		if eBI := r.End.BigIntMut(); eBI.IsUint64() {
+			total += uint64(len(strconv.AppendUint(numBuf[:0], eBI.Uint64(), 10)))
+		} else {
+			total += uint64(len(r.End.String()))
+		}
+	}
+	return total
+}
+
 func CanonicalizeBalancesForDigestWithCtx(ctx sdk.Context, balances []*Balance) ([]*Balance, error) {
 	cleaned := make([]*Balance, 0, len(balances))
 	for _, b := range balances {
-		if b == nil || b.Amount.IsNil() || b.Amount.IsZero() {
+		if b == nil || b.Amount.IsNil() || isUintZero(b.Amount) {
 			continue
 		}
 		if len(b.TokenIds) == 0 || len(b.OwnershipTimes) == 0 {
 			continue
 		}
 
-		tokenIds := make([]*UintRange, 0, len(b.TokenIds))
-		for _, r := range b.TokenIds {
-			if r == nil || r.Start.IsNil() || r.End.IsNil() || r.Start.GT(r.End) {
-				return nil, sdkerrors.Wrap(ErrInvalidRequest, "invalid tokenIds range in transfer balances")
-			}
-			tokenIds = append(tokenIds, CreateUintRange(r.Start, r.End))
+		tokenIds, err := validateAndNormalizeDigestRanges(b.TokenIds, "invalid tokenIds range in transfer balances")
+		if err != nil {
+			return nil, err
 		}
 
-		ownershipTimes := make([]*UintRange, 0, len(b.OwnershipTimes))
-		for _, t := range b.OwnershipTimes {
-			if t == nil || t.Start.IsNil() || t.End.IsNil() || t.Start.GT(t.End) {
-				return nil, sdkerrors.Wrap(ErrInvalidRequest, "invalid ownershipTimes range in transfer balances")
-			}
-			ownershipTimes = append(ownershipTimes, CreateUintRange(t.Start, t.End))
+		ownershipTimes, err := validateAndNormalizeDigestRanges(b.OwnershipTimes, "invalid ownershipTimes range in transfer balances")
+		if err != nil {
+			return nil, err
 		}
 
 		cleaned = append(cleaned, &Balance{
 			Amount:         b.Amount,
-			TokenIds:       SortUintRangesAndMergeAdjacentAndIntersecting(tokenIds),
-			OwnershipTimes: SortUintRangesAndMergeAdjacentAndIntersecting(ownershipTimes),
+			TokenIds:       tokenIds,
+			OwnershipTimes: ownershipTimes,
 		})
 	}
 
@@ -160,32 +223,73 @@ func CanonicalizeBalancesForDigestWithCtx(ctx sdk.Context, balances []*Balance) 
 	return canonicalizeReducedBalancesForDigest(ctx, reduced)
 }
 
+type digestAmountGroup struct {
+	amount  sdkmath.Uint
+	entries []*Balance
+}
+
 func canonicalizeReducedBalancesForDigest(ctx sdk.Context, reduced []*Balance) ([]*Balance, error) {
-	entriesByAmount := make(map[string][]*Balance)
-	distinctAmounts := make([]sdkmath.Uint, 0)
+	groups := make([]digestAmountGroup, 0, min(len(reduced), 8))
+	var u64Idx map[uint64]int
+	var bigIdx map[string]int
+
 	for _, b := range reduced {
-		if b == nil || b.Amount.IsNil() || b.Amount.IsZero() || len(b.TokenIds) == 0 || len(b.OwnershipTimes) == 0 {
+		if b == nil || b.Amount.IsNil() || isUintZero(b.Amount) || len(b.TokenIds) == 0 || len(b.OwnershipTimes) == 0 {
 			continue
 		}
 		norm := &Balance{
 			Amount:         b.Amount,
-			TokenIds:       SortUintRangesAndMergeAdjacentAndIntersecting(DeepCopyRanges(b.TokenIds)),
-			OwnershipTimes: SortUintRangesAndMergeAdjacentAndIntersecting(DeepCopyRanges(b.OwnershipTimes)),
+			TokenIds:       normalizeRangesNonMutating(b.TokenIds),
+			OwnershipTimes: normalizeRangesNonMutating(b.OwnershipTimes),
 		}
-		key := b.Amount.String()
-		if _, exists := entriesByAmount[key]; !exists {
-			distinctAmounts = append(distinctAmounts, b.Amount)
+
+		if aBI := b.Amount.BigIntMut(); aBI.IsUint64() {
+			av := aBI.Uint64()
+			if len(groups) == 0 {
+				groups = append(groups, digestAmountGroup{amount: b.Amount, entries: []*Balance{norm}})
+				continue
+			}
+			if u64Idx == nil {
+				if gBI := groups[0].amount.BigIntMut(); gBI.IsUint64() && gBI.Uint64() == av {
+					groups[0].entries = append(groups[0].entries, norm)
+					continue
+				}
+				u64Idx = make(map[uint64]int, 4)
+				for idx, g := range groups {
+					if gBI := g.amount.BigIntMut(); gBI.IsUint64() {
+						u64Idx[gBI.Uint64()] = idx
+					}
+				}
+			}
+			if idx, exists := u64Idx[av]; exists {
+				groups[idx].entries = append(groups[idx].entries, norm)
+			} else {
+				u64Idx[av] = len(groups)
+				groups = append(groups, digestAmountGroup{amount: b.Amount, entries: []*Balance{norm}})
+			}
+		} else {
+			key := b.Amount.String()
+			if bigIdx == nil {
+				bigIdx = make(map[string]int, 4)
+			}
+			if idx, exists := bigIdx[key]; exists {
+				groups[idx].entries = append(groups[idx].entries, norm)
+			} else {
+				bigIdx[key] = len(groups)
+				groups = append(groups, digestAmountGroup{amount: b.Amount, entries: []*Balance{norm}})
+			}
 		}
-		entriesByAmount[key] = append(entriesByAmount[key], norm)
 	}
 
-	if len(distinctAmounts) == 0 {
+	if len(groups) == 0 {
 		return nil, sdkerrors.Wrap(ErrInvalidRequest, "cannot compute transfer digest for empty balances")
 	}
 
-	sort.Slice(distinctAmounts, func(i, j int) bool {
-		return distinctAmounts[i].LT(distinctAmounts[j])
-	})
+	if len(groups) > 1 {
+		slices.SortFunc(groups, func(a, b digestAmountGroup) int {
+			return cmpUint(a.amount, b.amount)
+		})
+	}
 
 	var totalSlabRangeWork uint64
 	addSlabRangeWork := func(delta uint64) error {
@@ -196,11 +300,61 @@ func canonicalizeReducedBalancesForDigest(ctx sdk.Context, reduced []*Balance) (
 		return nil
 	}
 
-	bigOne := big.NewInt(1)
+	bigOne := digestBigOne
 	canonical := make([]*Balance, 0, len(reduced))
 
-	for _, amount := range distinctAmounts {
-		entries := entriesByAmount[amount.String()]
+	for gIdx := range groups {
+		amount := groups[gIdx].amount
+		entries := groups[gIdx].entries
+
+		// Fast path for single normalized entry per distinct amount:
+		// OwnershipTimes has R disjoint non-adjacent ranges and TokenIds has T normalized ranges,
+		// so the 2D slab partition is already e0 itself. When the exact work & gas budgets fit
+		// without hitting MaxDigestSlabRangeWork or OOG/overflow, charge the exact equivalent gas
+		// directly without allocating event slices, maps, or formatting keys.
+		if len(entries) == 1 {
+			e0 := entries[0]
+			rCount := uint64(len(e0.OwnershipTimes))
+			tCount := uint64(len(e0.TokenIds))
+			hiRT, rtProd := bits.Mul64(rCount, tCount)
+			workA, cA := bits.Add64(rCount, rtProd, 0)
+			workTotal, cB := bits.Add64(workA, rCount, 0)
+
+			if hiRT == 0 && cA == 0 && cB == 0 &&
+				workTotal <= MaxDigestSlabRangeWork &&
+				totalSlabRangeWork <= MaxDigestSlabRangeWork-workTotal {
+				xKeyLen := formattedUintRangesKeyLen(e0.TokenIds)
+				hiCopy, copyGas := bits.Mul64(tCount, TransferDigestRangeCopyGas)
+				hiKey, keyGas := bits.Mul64(xKeyLen, TransferDigestKeyFormatPerByteGas)
+				hi2R, twoR := bits.Mul64(rCount, 2)
+				if hiCopy == 0 && hiKey == 0 && hi2R == 0 && twoR <= uint64(math.MaxInt) {
+					sortEventsGas := rangeSortGas(int(twoR))
+					sortTokGas := rangeSortGas(len(e0.TokenIds))
+					sortTimesGas := rangeSortGas(len(e0.OwnershipTimes))
+
+					perActive, c1 := bits.Add64(TransferDigestSlabStepGas, copyGas, 0)
+					perActive, c2 := bits.Add64(perActive, sortTokGas, 0)
+					perActive, c3 := bits.Add64(perActive, keyGas, 0)
+					hiAct, activeGas := bits.Mul64(rCount, perActive)
+					hiGap, gapGas := bits.Mul64(rCount-1, TransferDigestSlabStepGas)
+
+					if c1 == 0 && c2 == 0 && c3 == 0 && hiAct == 0 && hiGap == 0 {
+						sumG, cg1 := bits.Add64(sortEventsGas, activeGas, 0)
+						sumG, cg2 := bits.Add64(sumG, gapGas, 0)
+						sumG, cg3 := bits.Add64(sumG, sortTimesGas, 0)
+						if cg1 == 0 && cg2 == 0 && cg3 == 0 {
+							gm := ctx.GasMeter()
+							if gm == nil || canBatchGas(gm, sumG) {
+								totalSlabRangeWork += workTotal
+								consumeTransferDigestGas(ctx, sumG, "transfer digest slab scan")
+								canonical = append(canonical, e0)
+								continue
+							}
+						}
+					}
+				}
+			}
+		}
 
 		allUint64 := true
 		totalRanges := 0
@@ -472,11 +626,79 @@ func canonicalizeReducedBalancesForDigest(ctx sdk.Context, reduced []*Balance) (
 		return nil, sdkerrors.Wrap(ErrInvalidRequest, "cannot compute transfer digest for empty balances")
 	}
 
-	sort.Slice(canonical, func(i, j int) bool {
-		return compareCanonicalBalancesForDigest(canonical[i], canonical[j]) < 0
-	})
+	if len(canonical) > 1 {
+		slices.SortFunc(canonical, compareCanonicalBalancesForDigest)
+	}
 
 	return canonical, nil
+}
+
+func appendLPString(buf []byte, s string, numBuf *[24]byte) []byte {
+	buf = strconv.AppendInt(buf, int64(len(s)), 10)
+	buf = append(buf, ':')
+	return append(buf, s...)
+}
+
+func appendLPInt(buf []byte, n int, numBuf *[24]byte) []byte {
+	val := strconv.AppendInt(numBuf[:0], int64(n), 10)
+	buf = strconv.AppendInt(buf, int64(len(val)), 10)
+	buf = append(buf, ':')
+	return append(buf, val...)
+}
+
+func appendLPUint(buf []byte, u sdkmath.Uint, numBuf *[24]byte) []byte {
+	if bi := u.BigIntMut(); bi.IsUint64() {
+		val := strconv.AppendUint(numBuf[:0], bi.Uint64(), 10)
+		buf = strconv.AppendInt(buf, int64(len(val)), 10)
+		buf = append(buf, ':')
+		return append(buf, val...)
+	}
+	s := u.String()
+	buf = strconv.AppendInt(buf, int64(len(s)), 10)
+	buf = append(buf, ':')
+	return append(buf, s...)
+}
+
+func buildTransferDigestPreimageBytes(ctx sdk.Context, from string, to string, balances []*Balance) ([]byte, error) {
+	if from == "" {
+		return nil, sdkerrors.Wrap(ErrInvalidRequest, "from address cannot be empty for transfer digest")
+	}
+	if to == "" {
+		return nil, sdkerrors.Wrap(ErrInvalidRequest, "to address cannot be empty for transfer digest")
+	}
+
+	canonical, err := CanonicalizeBalancesForDigestWithCtx(ctx, balances)
+	if err != nil {
+		return nil, err
+	}
+
+	totalRanges := 0
+	for _, b := range canonical {
+		totalRanges += len(b.TokenIds) + len(b.OwnershipTimes)
+	}
+	estCap := len(TransferDigestDomainV1) + len(from) + len(to) + 32 + len(canonical)*24 + totalRanges*24
+	buf := make([]byte, 0, estCap)
+	var numBuf [24]byte
+
+	buf = append(buf, TransferDigestDomainV1...)
+	buf = appendLPString(buf, from, &numBuf)
+	buf = appendLPString(buf, to, &numBuf)
+	buf = appendLPInt(buf, len(canonical), &numBuf)
+	for _, b := range canonical {
+		buf = appendLPUint(buf, b.Amount, &numBuf)
+		buf = appendLPInt(buf, len(b.TokenIds), &numBuf)
+		for _, r := range b.TokenIds {
+			buf = appendLPUint(buf, r.Start, &numBuf)
+			buf = appendLPUint(buf, r.End, &numBuf)
+		}
+		buf = appendLPInt(buf, len(b.OwnershipTimes), &numBuf)
+		for _, t := range b.OwnershipTimes {
+			buf = appendLPUint(buf, t.Start, &numBuf)
+			buf = appendLPUint(buf, t.End, &numBuf)
+		}
+	}
+
+	return buf, nil
 }
 
 // TransferDigestPreimage returns the exact length-prefixed UTF-8 preimage hashed by ComputeTransferDigest.
@@ -487,44 +709,11 @@ func TransferDigestPreimage(from string, to string, balances []*Balance) (string
 // TransferDigestPreimageWithCtx returns the exact length-prefixed UTF-8 preimage hashed by
 // ComputeTransferDigestWithCtx, metering canonicalization gas against ctx when ctx.GasMeter() != nil.
 func TransferDigestPreimageWithCtx(ctx sdk.Context, from string, to string, balances []*Balance) (string, error) {
-	if from == "" {
-		return "", sdkerrors.Wrap(ErrInvalidRequest, "from address cannot be empty for transfer digest")
-	}
-	if to == "" {
-		return "", sdkerrors.Wrap(ErrInvalidRequest, "to address cannot be empty for transfer digest")
-	}
-
-	canonical, err := CanonicalizeBalancesForDigestWithCtx(ctx, balances)
+	buf, err := buildTransferDigestPreimageBytes(ctx, from, to, balances)
 	if err != nil {
 		return "", err
 	}
-
-	var out strings.Builder
-	out.WriteString(TransferDigestDomainV1)
-	writeLP := func(s string) {
-		out.WriteString(strconv.Itoa(len(s)))
-		out.WriteByte(':')
-		out.WriteString(s)
-	}
-
-	writeLP(from)
-	writeLP(to)
-	writeLP(strconv.Itoa(len(canonical)))
-	for _, b := range canonical {
-		writeLP(b.Amount.String())
-		writeLP(strconv.Itoa(len(b.TokenIds)))
-		for _, r := range b.TokenIds {
-			writeLP(r.Start.String())
-			writeLP(r.End.String())
-		}
-		writeLP(strconv.Itoa(len(b.OwnershipTimes)))
-		for _, t := range b.OwnershipTimes {
-			writeLP(t.Start.String())
-			writeLP(t.End.String())
-		}
-	}
-
-	return out.String(), nil
+	return string(buf), nil
 }
 
 // ComputeTransferDigest computes the canonical SHA-256 hex digest (64 lowercase hex chars)
@@ -537,17 +726,19 @@ func ComputeTransferDigest(from string, to string, balances []*Balance) (string,
 // binding a single transfer leg (from, to, balances), metering canonicalization and hashing gas
 // against ctx when ctx.GasMeter() != nil.
 func ComputeTransferDigestWithCtx(ctx sdk.Context, from string, to string, balances []*Balance) (string, error) {
-	preimage, err := TransferDigestPreimageWithCtx(ctx, from, to, balances)
+	preimageBytes, err := buildTransferDigestPreimageBytes(ctx, from, to, balances)
 	if err != nil {
 		return "", err
 	}
 	consumeTransferDigestGas(
 		ctx,
-		TransferDigestHashBaseGas+mulUint64Saturating(uint64(len(preimage)), TransferDigestHashPerByteGas),
+		TransferDigestHashBaseGas+mulUint64Saturating(uint64(len(preimageBytes)), TransferDigestHashPerByteGas),
 		"transfer digest sha256",
 	)
-	sum := sha256.Sum256([]byte(preimage))
-	return hex.EncodeToString(sum[:]), nil
+	sum := sha256.Sum256(preimageBytes)
+	var hexBuf [TransferDigestHexLength]byte
+	hex.Encode(hexBuf[:], sum[:])
+	return string(hexBuf[:]), nil
 }
 
 type slabBoundU64 struct {
@@ -641,11 +832,8 @@ func formatUintRangesKey(ranges []*UintRange) string {
 }
 
 func compareCanonicalBalancesForDigest(a, b *Balance) int {
-	if a.Amount.LT(b.Amount) {
-		return -1
-	}
-	if a.Amount.GT(b.Amount) {
-		return 1
+	if cmp := cmpUint(a.Amount, b.Amount); cmp != 0 {
+		return cmp
 	}
 	if cmp := compareUintRangesLenFirst(a.TokenIds, b.TokenIds); cmp != 0 {
 		return cmp
@@ -661,17 +849,11 @@ func compareUintRangesLenFirst(a, b []*UintRange) int {
 		return 1
 	}
 	for i := range a {
-		if a[i].Start.LT(b[i].Start) {
-			return -1
+		if cmp := cmpUint(a[i].Start, b[i].Start); cmp != 0 {
+			return cmp
 		}
-		if a[i].Start.GT(b[i].Start) {
-			return 1
-		}
-		if a[i].End.LT(b[i].End) {
-			return -1
-		}
-		if a[i].End.GT(b[i].End) {
-			return 1
+		if cmp := cmpUint(a[i].End, b[i].End); cmp != 0 {
+			return cmp
 		}
 	}
 	return 0

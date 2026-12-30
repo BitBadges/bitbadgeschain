@@ -12,10 +12,10 @@ func ValidateUintId(id sdkmath.Uint, allowZero bool) error {
 	if id.IsNil() {
 		return sdkerrors.Wrapf(ErrUintUnititialized, "id cannot be nil")
 	}
-	if !allowZero && id.IsZero() {
+	if !allowZero && isUintZero(id) {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "id cannot be zero")
 	}
-	if !id.BigInt().IsUint64() {
+	if !id.BigIntMut().IsUint64() {
 		return sdkerrors.Wrapf(ErrUintGreaterThanMax, "id %s exceeds the maximum uint64 value", id.String())
 	}
 	return nil

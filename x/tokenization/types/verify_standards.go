@@ -2273,7 +2273,7 @@ func verifyVault(c *TokenCollection, cache *verifyStandardsCache) []StandardViol
 // ---------------------------------------------------------------------------
 
 func uintIsPositive(u Uint) bool {
-	return !u.IsNil() && !u.IsZero()
+	return !u.IsNil() && !isUintZero(u)
 }
 
 func uintEquals(u Uint, v uint64) bool {

@@ -66,7 +66,7 @@ func AddDefaultsIfNil(permission *UniversalPermissionDetails) *UniversalPermissi
 
 func GetUintRangesWithOptions(ranges []*UintRange, uses bool) []*UintRange {
 	if !uses {
-		ranges = []*UintRange{{Start: sdkmath.NewUint(math.MaxUint64), End: sdkmath.NewUint(math.MaxUint64)}} // dummy range
+		ranges = []*UintRange{{Start: maxUint64DefaultVal, End: maxUint64DefaultVal}} // dummy range
 		return ranges
 	} else {
 		return ranges
@@ -86,8 +86,8 @@ func GetPermissionString(permission *UniversalPermissionDetails) string {
 
 	// Helper to add field if it's at max value
 	addIfMax := func(name, value string) {
-		if permission.TokenId.Start.Equal(sdkmath.NewUint(math.MaxUint64)) ||
-			permission.TokenId.End.Equal(sdkmath.NewUint(math.MaxUint64)) {
+		if permission.TokenId.Start.Equal(maxUint64DefaultVal) ||
+			permission.TokenId.End.Equal(maxUint64DefaultVal) {
 			parts = append(parts, fmt.Sprintf("%s: %s", name, value))
 		}
 	}
