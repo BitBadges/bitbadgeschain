@@ -177,7 +177,9 @@ func (k Keeper) SendCoinWithAliasRouting(
 		return router.SendNativeTokensViaAliasDenom(nextCtx, fromAddressAcc.String(), toAddressAcc.String(), coin.Denom, amountUint)
 	}
 
-	return k.bankKeeper.SendCoins(ctx, fromAddressAcc, toAddressAcc, sdk.NewCoins(*coin))
+	// coin has already passed coin.Validate() and coin.Amount.IsPositive(), so sdk.Coins{*coin}
+	// is already canonical without paying sdk.NewCoins's sort + re-validation overhead.
+	return k.bankKeeper.SendCoins(ctx, fromAddressAcc, toAddressAcc, sdk.Coins{*coin})
 }
 
 // SendCoinsWithAliasRouting sends coins using the appropriate routing (alias denom or bank)
@@ -208,7 +210,7 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(
 	fromAddressAcc sdk.AccAddress,
 	coins sdk.Coins,
 ) error {
-	moduleAddress := authtypes.NewModuleAddress(distrtypes.ModuleName).String()
+	var moduleAddress string
 
 	for _, coin := range coins {
 		if coin.Denom == "" {
@@ -230,6 +232,9 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(
 			if err != nil {
 				return err
 			}
+			if moduleAddress == "" {
+				moduleAddress = authtypes.NewModuleAddress(distrtypes.ModuleName).String()
+			}
 			amountUint := sdkmath.NewUintFromBigInt(coin.Amount.BigInt())
 			err = router.FundCommunityPoolViaAliasDenom(nextCtx, fromAddressAcc.String(), moduleAddress, coin.Denom, amountUint)
 			if err != nil {
@@ -238,7 +243,11 @@ func (k Keeper) FundCommunityPoolWithAliasRouting(
 			continue
 		}
 
-		err := k.distributionKeeper.FundCommunityPool(ctx, sdk.NewCoins(coin), fromAddressAcc)
+		var singleCoin sdk.Coins
+		if !coin.IsZero() {
+			singleCoin = sdk.Coins{coin}
+		}
+		err := k.distributionKeeper.FundCommunityPool(ctx, singleCoin, fromAddressAcc)
 		if err != nil {
 			return err
 		}

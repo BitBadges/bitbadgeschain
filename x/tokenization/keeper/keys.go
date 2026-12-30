@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -121,8 +120,21 @@ func constructLegacyUsedClaimChallengeKey(collectionId sdkmath.Uint, addressForC
 
 // Keep the collection/approver prefix for purge and address-migration routines.
 func ConstructETHSignatureTrackerKey(collectionId sdkmath.Uint, addressForChallenge string, approvalLevel string, approvalId string, challengeId string, nonce string) string {
-	digest := sha256.Sum256([]byte(types.ETHSignatureTrackerScope(collectionId.String(), addressForChallenge, approvalLevel, approvalId, challengeId, nonce)))
-	return fmt.Sprintf("%s-%s-%s-v2-%x", collectionId.String(), addressForChallenge, approvalLevel, digest)
+	var idStack [24]byte
+	idBytes := appendUintDecimal(idStack[:0], collectionId)
+	digest := sha256.Sum256([]byte(types.ETHSignatureTrackerScope(string(idBytes), addressForChallenge, approvalLevel, approvalId, challengeId, nonce)))
+	totalLen := len(idBytes) + 1 + len(addressForChallenge) + 1 + len(approvalLevel) + len(trackerKeyV2Marker) + sha256.Size*2
+	out := make([]byte, totalLen)
+	pos := copy(out, idBytes)
+	out[pos] = '-'
+	pos++
+	pos += copy(out[pos:], addressForChallenge)
+	out[pos] = '-'
+	pos++
+	pos += copy(out[pos:], approvalLevel)
+	pos += copy(out[pos:], trackerKeyV2Marker)
+	hex.Encode(out[pos:], digest[:])
+	return string(out)
 }
 
 // ConstructVotingTrackerKey constructs a unique key for tracking votes.
@@ -254,41 +266,52 @@ func legacyVotingChallengeTrackerKey(key string) (string, bool) {
 
 // Note be careful when getting details from a key because there could be a "-" (BalanceKeyDelimiter) in other fields.
 
-// Helper function to unparse a balance key and get the information from it.
-func GetDetailsFromBalanceKey(id string) (BalanceKeyDetails, error) {
+// validateBalanceKeyAndExtractAddress validates a balance key identically to
+// GetDetailsFromBalanceKey and returns the parsed (collectionIdU64, address) without
+// allocating an sdkmath.Uint/big.Int.
+func validateBalanceKeyAndExtractAddress(id string) (uint64, string, error) {
 	dashIdx := strings.IndexByte(id, '-')
 	if dashIdx < 0 {
-		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "expected 2 parts, got 1")
+		return 0, "", errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "expected 2 parts, got 1")
 	}
 	part0 := id[:dashIdx]
 	part1 := id[dashIdx+1:]
 	if strings.IndexByte(part1, '-') >= 0 {
-		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "expected 2 parts, got %d", strings.Count(id, BalanceKeyDelimiter)+1)
+		return 0, "", errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "expected 2 parts, got %d", strings.Count(id, BalanceKeyDelimiter)+1)
 	}
 
 	// Validate that the collection ID can be parsed
 	if part0 == "" {
-		return BalanceKeyDetails{}, errorsmod.Wrap(ErrEmptyCollectionIDInBalanceKey, "")
+		return 0, "", errorsmod.Wrap(ErrEmptyCollectionIDInBalanceKey, "")
 	}
 
 	collection_id, err := strconv.ParseUint(part0, 10, 64)
 	if err != nil {
-		return BalanceKeyDetails{}, errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "invalid collection ID '%s' in balance key: %v", part0, err)
+		return 0, "", errorsmod.Wrapf(ErrInvalidBalanceKeyFormat, "invalid collection ID '%s' in balance key: %v", part0, err)
 	}
 
 	// Validate collection ID is not zero (collection IDs start from 1)
 	if collection_id == 0 {
-		return BalanceKeyDetails{}, errorsmod.Wrap(ErrCollectionIDCannotBeZero, "")
+		return 0, "", errorsmod.Wrap(ErrCollectionIDCannotBeZero, "")
 	}
 
 	// Validate that the address is not empty
 	if part1 == "" {
-		return BalanceKeyDetails{}, errorsmod.Wrap(ErrEmptyAddressInBalanceKey, "")
+		return 0, "", errorsmod.Wrap(ErrEmptyAddressInBalanceKey, "")
 	}
 
+	return collection_id, part1, nil
+}
+
+// Helper function to unparse a balance key and get the information from it.
+func GetDetailsFromBalanceKey(id string) (BalanceKeyDetails, error) {
+	collection_id, addr, err := validateBalanceKeyAndExtractAddress(id)
+	if err != nil {
+		return BalanceKeyDetails{}, err
+	}
 	return BalanceKeyDetails{
-		address:      part1,
-		collectionId: sdkmath.NewUint(collection_id),
+		address:      addr,
+		collectionId: types.NewUintFromU64(collection_id),
 	}, nil
 }
 
@@ -313,7 +336,7 @@ func collectionStoreKey(collectionId sdkmath.Uint) []byte {
 	copy(key, CollectionKey)
 	// Use fixed-width binary encoding (8 bytes big-endian) instead of decimal string
 	// This prevents truncation when collectionId >= 100,000,000 (9+ digits)
-	binary.BigEndian.PutUint64(key[len(CollectionKey):], collectionId.Uint64())
+	binary.BigEndian.PutUint64(key[len(CollectionKey):], collectionId.BigIntMut().Uint64())
 	return key
 }
 
@@ -352,7 +375,7 @@ func dynamicStoreStoreKey(storeId sdkmath.Uint) []byte {
 	copy(key, DynamicStoreKey)
 	// Use fixed-width binary encoding (8 bytes big-endian) instead of decimal string
 	// This prevents truncation when storeId >= 100,000,000 (9+ digits)
-	binary.BigEndian.PutUint64(key[len(DynamicStoreKey):], storeId.Uint64())
+	binary.BigEndian.PutUint64(key[len(DynamicStoreKey):], storeId.BigIntMut().Uint64())
 	return key
 }
 
@@ -365,8 +388,8 @@ func dynamicStoreValueStoreKey(storeId sdkmath.Uint, address string) []byte {
 	copy(key, DynamicStoreValueKey)
 	// Use fixed-width binary encoding (8 bytes big-endian) instead of decimal string
 	// This prevents truncation when storeId >= 100,000,000 (9+ digits)
-	binary.BigEndian.PutUint64(key[len(DynamicStoreValueKey):], storeId.Uint64())
-	copy(key[len(DynamicStoreValueKey)+IDLength:], []byte(address))
+	binary.BigEndian.PutUint64(key[len(DynamicStoreValueKey):], storeId.BigIntMut().Uint64())
+	copy(key[len(DynamicStoreValueKey)+IDLength:], address)
 	return key
 }
 
@@ -394,6 +417,6 @@ func poolAddressCacheStoreKey(address string) []byte {
 func collectionStatsStoreKey(collectionId sdkmath.Uint) []byte {
 	key := make([]byte, len(CollectionStatsKey)+IDLength)
 	copy(key, CollectionStatsKey)
-	binary.BigEndian.PutUint64(key[len(CollectionStatsKey):], collectionId.Uint64())
+	binary.BigEndian.PutUint64(key[len(CollectionStatsKey):], collectionId.BigIntMut().Uint64())
 	return key
 }

@@ -10,6 +10,7 @@ import (
 	ibcexported "github.com/lfdt-ibc/ibc-go/v11/modules/core/exported"
 
 	sdkmath "cosmossdk.io/math"
+	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
 	"github.com/bitbadges/bitbadgeschain/x/custom-hooks/keeper"
 	customhookstypes "github.com/bitbadges/bitbadgeschain/x/custom-hooks/types"
@@ -78,7 +79,7 @@ func (h *CustomHooks) OnRecvPacketOverride(im ibchooks.IBCMiddleware, ctx sdk.Co
 	}
 
 	// Convert sender string to AccAddress
-	senderAddr, err := sdk.AccAddressFromBech32(senderBech32)
+	senderAddr, err := bech32fast.AccAddressFromBech32(senderBech32)
 	if err != nil {
 		h.keeper.Logger(ctx).Error("custom-hooks: failed to convert sender to AccAddress", "error", err)
 		return customhookstypes.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid sender address: %s", senderBech32))

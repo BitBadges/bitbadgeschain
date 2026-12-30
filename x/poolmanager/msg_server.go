@@ -7,6 +7,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
 
+	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 )
 
@@ -31,7 +32,7 @@ func (server msgServer) SwapExactAmountIn(goCtx context.Context, msg *types.MsgS
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	sender, err := sdk.AccAddressFromBech32(msg.Sender)
+	sender, err := bech32fast.AccAddressFromBech32(msg.Sender)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +58,7 @@ func (server msgServer) SwapExactAmountOut(goCtx context.Context, msg *types.Msg
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	sender, err := sdk.AccAddressFromBech32(msg.Sender)
+	sender, err := bech32fast.AccAddressFromBech32(msg.Sender)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +83,7 @@ func (server msgServer) SplitRouteSwapExactAmountIn(goCtx context.Context, msg *
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	sender, err := sdk.AccAddressFromBech32(msg.Sender)
+	sender, err := bech32fast.AccAddressFromBech32(msg.Sender)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (server msgServer) SplitRouteSwapExactAmountOut(goCtx context.Context, msg 
 
 	ctx := sdk.UnwrapSDKContext(goCtx)
 
-	sender, err := sdk.AccAddressFromBech32(msg.Sender)
+	sender, err := bech32fast.AccAddressFromBech32(msg.Sender)
 	if err != nil {
 		return nil, err
 	}

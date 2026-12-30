@@ -173,7 +173,7 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 		balances   []*tokenizationtypes.Balance
 		denoms     []string
 	}
-	aliasRequirements := make(map[string]*collectionRequirement)
+	var aliasRequirements map[string]*collectionRequirement
 	var aliasCollectionOrder []string
 
 	// Iterate over all denoms in the pool's liquidity
@@ -198,6 +198,9 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 				return fmt.Errorf("failed to get balances to transfer for denom: %s: %w", coin.Denom, err)
 			}
 
+			if aliasRequirements == nil {
+				aliasRequirements = make(map[string]*collectionRequirement, 2)
+			}
 			colKey := collection.CollectionId.String()
 			req, exists := aliasRequirements[colKey]
 			if !exists {
@@ -225,10 +228,15 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 		}
 	}
 
+	if len(aliasCollectionOrder) == 0 {
+		return nil
+	}
+
+	poolAddressStr := poolAddress.String()
 	// Verify accumulated native token requirements per collection once against the pool's actual balance.
 	for _, colKey := range aliasCollectionOrder {
 		req := aliasRequirements[colKey]
-		poolBalances, _, err := k.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, req.collection, poolAddress.String())
+		poolBalances, _, err := k.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, req.collection, poolAddressStr)
 		if err != nil {
 			return err
 		}
@@ -237,7 +245,7 @@ func (k Keeper) CheckPoolLiquidityInvariant(ctx sdk.Context, pool poolmanagertyp
 		_, err = tokenizationtypes.SubtractBalances(ctx, req.balances, poolBalancesCopy)
 		if err != nil {
 			return fmt.Errorf("pool address %s has insufficient badges liquidity for collection %s (denoms: %v)",
-				poolAddress.String(), colKey, req.denoms)
+				poolAddressStr, colKey, req.denoms)
 		}
 	}
 

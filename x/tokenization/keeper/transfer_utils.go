@@ -1,11 +1,10 @@
 package keeper
 
 import (
-	"encoding/json"
-	"fmt"
 	"math/big"
 	"sort"
 
+	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 
 	sdkerrors "cosmossdk.io/errors"
@@ -79,7 +78,7 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 	initiatedBy string,
 ) ([]CoinTransfers, error) {
 	if len(coinTransfers) == 0 {
-		if _, err := sdk.AccAddressFromBech32(initiatedBy); err != nil {
+		if err := bech32fast.ValidateAccAddress(initiatedBy); err != nil {
 			return nil, err
 		}
 		return nil, nil
@@ -130,32 +129,35 @@ func (k Keeper) CalculateAndDistributeProtocolFees(
 		}
 	}
 
-	fromAddressAcc, err := sdk.AccAddressFromBech32(initiatedBy)
+	if protocolFees.IsZero() {
+		if err := bech32fast.ValidateAccAddress(initiatedBy); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+
+	fromAddressAcc, err := bech32fast.AccAddressFromBech32(initiatedBy)
 	if err != nil {
 		return nil, err
 	}
 
-	var protocolFeeTransfers []CoinTransfers
+	// Send all fees to community pool using FundCommunityPoolWithAliasRouting to support wrapped badge denoms
+	err = k.sendManagerKeeper.FundCommunityPoolWithAliasRouting(ctx, fromAddressAcc, protocolFees)
+	if err != nil {
+		return nil, sdkerrors.Wrapf(err, "error funding community pool with protocol fees: %s", protocolFees)
+	}
 
-	if !protocolFees.IsZero() {
-		// Send all fees to community pool using FundCommunityPoolWithAliasRouting to support wrapped badge denoms
-		err = k.sendManagerKeeper.FundCommunityPoolWithAliasRouting(ctx, fromAddressAcc, protocolFees)
-		if err != nil {
-			return nil, sdkerrors.Wrapf(err, "error funding community pool with protocol fees: %s", protocolFees)
-		}
-
-		communityPoolAddr := authtypes.NewModuleAddress(distrtypes.ModuleName).String()
-		protocolFeeTransfers = make([]CoinTransfers, 0, len(protocolFees))
-		// Add all protocol fees to coinTransfers for community pool
-		for _, protocolFee := range protocolFees {
-			protocolFeeTransfers = append(protocolFeeTransfers, CoinTransfers{
-				From:          initiatedBy,
-				To:            communityPoolAddr,
-				Amount:        protocolFee.Amount.String(),
-				Denom:         protocolFee.Denom,
-				IsProtocolFee: true,
-			})
-		}
+	communityPoolAddr := authtypes.NewModuleAddress(distrtypes.ModuleName).String()
+	protocolFeeTransfers := make([]CoinTransfers, 0, len(protocolFees))
+	// Add all protocol fees to coinTransfers for community pool
+	for _, protocolFee := range protocolFees {
+		protocolFeeTransfers = append(protocolFeeTransfers, CoinTransfers{
+			From:          initiatedBy,
+			To:            communityPoolAddr,
+			Amount:        protocolFee.Amount.String(),
+			Denom:         protocolFee.Denom,
+			IsProtocolFee: true,
+		})
 	}
 
 	return protocolFeeTransfers, nil
@@ -557,27 +559,17 @@ func (k Keeper) HandleAutoDeletions(
 	return fromUserBalance, toUserBalance, nil
 }
 
+func formatUintDecimal(u sdkmath.Uint) string {
+	var buf [32]byte
+	return string(appendUintDecimal(buf[:0], u))
+}
+
 // EmitUsedApprovalDetailsEvent emits an event with details about approvals used and coin transfers
 func EmitUsedApprovalDetailsEvent(ctx sdk.Context, collectionId sdkmath.Uint, from string, to string, initiatedBy string, coinTransfers []CoinTransfers, approvalsUsed []ApprovalsUsed, balances []*types.Balance) (err error) {
-	marshalToString := func(v interface{}) (string, error) {
-		data, err := json.Marshal(v)
-		if err != nil {
-			return "", err
-		}
-		return string(data), nil
-	}
+	coinTransfersStr := marshalCoinTransfersJSON(coinTransfers)
+	approvalsUsedStr := marshalApprovalsUsedJSON(approvalsUsed)
 
-	coinTransfersStr, err := marshalToString(coinTransfers)
-	if err != nil {
-		return err
-	}
-
-	approvalsUsedStr, err := marshalToString(approvalsUsed)
-	if err != nil {
-		return err
-	}
-
-	balancesStr, err := marshalToString(balances)
+	balancesStr, err := marshalBalancesJSON(balances)
 	if err != nil {
 		return err
 	}
@@ -585,7 +577,7 @@ func EmitUsedApprovalDetailsEvent(ctx sdk.Context, collectionId sdkmath.Uint, fr
 	ctx.EventManager().EmitEvent(
 		sdk.NewEvent("usedApprovalDetails",
 			sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
-			sdk.NewAttribute("collectionId", fmt.Sprint(collectionId)),
+			sdk.NewAttribute("collectionId", formatUintDecimal(collectionId)),
 			sdk.NewAttribute("from", from),
 			sdk.NewAttribute("to", to),
 			sdk.NewAttribute("initiatedBy", initiatedBy),
@@ -612,20 +604,40 @@ func EmitApprovalEvent(
 	numTransfersStr string,
 	lastUpdatedAt sdkmath.Uint,
 ) {
+	collectionIdStr := formatUintDecimal(collectionId)
+	lastUpdatedAtStr := formatUintDecimal(lastUpdatedAt)
+
+	totalLen := len("approval") + len(collectionIdStr) + len(approverAddress) + len(approvalId) + len(amountsTrackerId) + len(approvalLevel) + len(trackerType) + len(address)
+	var eventTypeBuf [256]byte
+	var buf []byte
+	if totalLen <= len(eventTypeBuf) {
+		buf = eventTypeBuf[:0]
+	} else {
+		buf = make([]byte, 0, totalLen)
+	}
+	buf = append(buf, "approval"...)
+	buf = append(buf, collectionIdStr...)
+	buf = append(buf, approverAddress...)
+	buf = append(buf, approvalId...)
+	buf = append(buf, amountsTrackerId...)
+	buf = append(buf, approvalLevel...)
+	buf = append(buf, trackerType...)
+	buf = append(buf, address...)
+
 	ctx.EventManager().EmitEvent(
 		sdk.NewEvent(
-			"approval"+fmt.Sprint(collectionId)+fmt.Sprint(approverAddress)+fmt.Sprint(approvalId)+fmt.Sprint(amountsTrackerId)+fmt.Sprint(approvalLevel)+fmt.Sprint(trackerType)+fmt.Sprint(address),
+			string(buf),
 			sdk.NewAttribute(sdk.AttributeKeyModule, "tokenization"),
-			sdk.NewAttribute("collectionId", fmt.Sprint(collectionId)),
-			sdk.NewAttribute("approvalId", fmt.Sprint(approvalId)),
-			sdk.NewAttribute("approverAddress", fmt.Sprint(approverAddress)),
-			sdk.NewAttribute("amountTrackerId", fmt.Sprint(amountsTrackerId)),
-			sdk.NewAttribute("approvalLevel", fmt.Sprint(approvalLevel)),
-			sdk.NewAttribute("trackerType", fmt.Sprint(trackerType)),
-			sdk.NewAttribute("approvedAddress", fmt.Sprint(address)),
+			sdk.NewAttribute("collectionId", collectionIdStr),
+			sdk.NewAttribute("approvalId", approvalId),
+			sdk.NewAttribute("approverAddress", approverAddress),
+			sdk.NewAttribute("amountTrackerId", amountsTrackerId),
+			sdk.NewAttribute("approvalLevel", approvalLevel),
+			sdk.NewAttribute("trackerType", trackerType),
+			sdk.NewAttribute("approvedAddress", address),
 			sdk.NewAttribute("amounts", amountsStr),
 			sdk.NewAttribute("numTransfers", numTransfersStr),
-			sdk.NewAttribute("lastUpdatedAt", fmt.Sprint(lastUpdatedAt)),
+			sdk.NewAttribute("lastUpdatedAt", lastUpdatedAtStr),
 		),
 	)
 }

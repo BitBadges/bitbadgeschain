@@ -19,16 +19,42 @@ func (k Keeper) DeductUserOutgoingApprovals(
 	userApprovalSettings *types.UserApprovalSettings,
 ) error {
 	from := transferMetadata.From
-	currApprovals := userBalance.OutgoingApprovals
-	if userBalance.AutoApproveSelfInitiatedOutgoingTransfers {
-		currApprovals = AppendSelfInitiatedOutgoingApproval(currApprovals, from)
+	var castedApprovals []*types.CollectionApproval
+	if userBalance.AutoApproveSelfInitiatedOutgoingTransfers && len(userBalance.OutgoingApprovals) == 0 {
+		// Fast path: synthesize the single CollectionApproval directly on the stack,
+		// skipping UserOutgoingApproval slice allocation + CastOutgoingTransfersToCollectionTransfers.
+		var rangeSlab [3]types.UintRange
+		rangeSlab[0] = types.UintRange{Start: expanderUintOne, End: expanderUintMaxUint64}
+		rangeSlab[1] = types.UintRange{Start: expanderUintOne, End: expanderUintMaxUint64}
+		rangeSlab[2] = types.UintRange{Start: expanderUintOne, End: expanderUintMaxUint64}
+		var ptrs [3]*types.UintRange
+		ptrs[0] = &rangeSlab[0]
+		ptrs[1] = &rangeSlab[1]
+		ptrs[2] = &rangeSlab[2]
+		synth := types.CollectionApproval{
+			FromListId:        from,
+			ToListId:          "AllWithMint",
+			InitiatedByListId: from,
+			TransferTimes:     ptrs[0:1:1],
+			OwnershipTimes:    ptrs[1:2:2],
+			TokenIds:          ptrs[2:3:3],
+			ApprovalId:        "self-initiated-outgoing",
+			Version:           zeroUint,
+		}
+		var single [1]*types.CollectionApproval
+		single[0] = &synth
+		castedApprovals = single[:]
+	} else {
+		currApprovals := userBalance.OutgoingApprovals
+		if userBalance.AutoApproveSelfInitiatedOutgoingTransfers {
+			currApprovals = AppendSelfInitiatedOutgoingApproval(currApprovals, from)
+		}
+		// Little hack to reuse the same function for all transfer objects (we cast everything to a collection transfer)
+		castedApprovals = types.CastOutgoingTransfersToCollectionTransfers(currApprovals, from)
 	}
 
-	// Little hack to reuse the same function for all transfer objects (we cast everything to a collection transfer)
-	castedApprovals := types.CastOutgoingTransfersToCollectionTransfers(currApprovals, from)
-
 	// We do not care about the return value here because it is user-level
-	_, err := k.DeductAndGetUserApprovals(
+	_, err := k.deductAndGetUserApprovals(
 		ctx,
 		collection,
 		originalTransferBalances,
@@ -38,6 +64,7 @@ func (k Keeper) DeductUserOutgoingApprovals(
 		eventTracking,
 		"outgoing",
 		userApprovalSettings,
+		false,
 	)
 	return err
 }
@@ -53,22 +80,53 @@ func (k Keeper) DeductUserIncomingApprovals(
 	userApprovalSettings *types.UserApprovalSettings,
 ) error {
 	to := transferMetadata.To
-	currApprovals := userBalance.IncomingApprovals
+	var castedApprovals []*types.CollectionApproval
+	if len(userBalance.IncomingApprovals) == 0 && (userBalance.AutoApproveAllIncomingTransfers || userBalance.AutoApproveSelfInitiatedIncomingTransfers) {
+		var rangeSlab [3]types.UintRange
+		rangeSlab[0] = types.UintRange{Start: expanderUintOne, End: expanderUintMaxUint64}
+		rangeSlab[1] = types.UintRange{Start: expanderUintOne, End: expanderUintMaxUint64}
+		rangeSlab[2] = types.UintRange{Start: expanderUintOne, End: expanderUintMaxUint64}
+		var ptrs [3]*types.UintRange
+		ptrs[0] = &rangeSlab[0]
+		ptrs[1] = &rangeSlab[1]
+		ptrs[2] = &rangeSlab[2]
+		initiatedByListId := to
+		approvalId := "self-initiated-incoming"
+		if userBalance.AutoApproveAllIncomingTransfers {
+			initiatedByListId = "AllWithMint"
+			approvalId = "all-incoming"
+		}
+		synth := types.CollectionApproval{
+			FromListId:        "AllWithMint",
+			ToListId:          to,
+			InitiatedByListId: initiatedByListId,
+			TransferTimes:     ptrs[0:1:1],
+			OwnershipTimes:    ptrs[1:2:2],
+			TokenIds:          ptrs[2:3:3],
+			ApprovalId:        approvalId,
+			Version:           zeroUint,
+		}
+		var single [1]*types.CollectionApproval
+		single[0] = &synth
+		castedApprovals = single[:]
+	} else {
+		currApprovals := userBalance.IncomingApprovals
 
-	// Append synthetic approvals based on auto-approve flags.
-	// These are auto-scannable (InitiatedByListId = "AllWithMint" or address),
-	// so they don't require prioritization and are naturally skipped by onlyCheckPrioritized.
-	if userBalance.AutoApproveAllIncomingTransfers {
-		currApprovals = AppendAllIncomingApproval(currApprovals)
-	} else if userBalance.AutoApproveSelfInitiatedIncomingTransfers {
-		currApprovals = AppendSelfInitiatedIncomingApproval(currApprovals, to)
+		// Append synthetic approvals based on auto-approve flags.
+		// These are auto-scannable (InitiatedByListId = "AllWithMint" or address),
+		// so they don't require prioritization and are naturally skipped by onlyCheckPrioritized.
+		if userBalance.AutoApproveAllIncomingTransfers {
+			currApprovals = AppendAllIncomingApproval(currApprovals)
+		} else if userBalance.AutoApproveSelfInitiatedIncomingTransfers {
+			currApprovals = AppendSelfInitiatedIncomingApproval(currApprovals, to)
+		}
+
+		// Little hack to reuse the same function for all transfer objects (we cast everything to a collection transfer)
+		castedApprovals = types.CastIncomingTransfersToCollectionTransfers(currApprovals, to)
 	}
 
-	// Little hack to reuse the same function for all transfer objects (we cast everything to a collection transfer)
-	castedApprovals := types.CastIncomingTransfersToCollectionTransfers(currApprovals, to)
-
 	// We do not care about the return value here because it is user-level
-	_, err := k.DeductAndGetUserApprovals(
+	_, err := k.deductAndGetUserApprovals(
 		ctx,
 		collection,
 		originalTransferBalances,
@@ -78,6 +136,7 @@ func (k Keeper) DeductUserIncomingApprovals(
 		eventTracking,
 		"incoming",
 		userApprovalSettings,
+		false,
 	)
 	return err
 }
@@ -166,56 +225,65 @@ func filterApprovalsWithPrioritizedMap(
 ) ([]*types.CollectionApproval, error) {
 	onlyCheckPrioritized := onlyCheckPrioritizedApprovals(transfer, approvalLevel)
 
-	// Reorder approvals based on prioritized approvals
-	// We want to check prioritized approvals first
-	// If onlyCheckPrioritized is true, we only check prioritized approvals and ignore the rest
-	approvals := make([]*types.CollectionApproval, 0, len(_approvals))
-	prioritizedTransfers := make([]*types.CollectionApproval, 0, len(prioritizedByID))
+	// Fast path: no prioritized approvals for this (level, approver) pair.
+	if len(prioritizedByID) == 0 {
+		if onlyCheckPrioritized || len(_approvals) == 0 {
+			return []*types.CollectionApproval{}, nil
+		}
+		allAutoScannable := true
+		autoCount := 0
+		for _, approval := range _approvals {
+			if types.CollectionApprovalIsAutoScannable(approval.ApprovalCriteria) {
+				autoCount++
+			} else {
+				allAutoScannable = false
+			}
+		}
+		if allAutoScannable {
+			return _approvals, nil
+		}
+		if autoCount == 0 {
+			return []*types.CollectionApproval{}, nil
+		}
+		filteredApprovals := make([]*types.CollectionApproval, 0, autoCount)
+		for _, approval := range _approvals {
+			if types.CollectionApprovalIsAutoScannable(approval.ApprovalCriteria) {
+				filteredApprovals = append(filteredApprovals, approval)
+			}
+		}
+		return filteredApprovals, nil
+	}
+
+	// Prioritized path: emit prioritized approvals first (validating versions in original
+	// relative order), followed by auto-scannable non-prioritized approvals unless
+	// onlyCheckPrioritized is set. Single allocation, identical ordering and errors.
+	capHint := len(prioritizedByID)
+	if !onlyCheckPrioritized && len(_approvals) > capHint {
+		capHint = len(_approvals)
+	}
+	filteredApprovals := make([]*types.CollectionApproval, 0, capHint)
 	for _, approval := range _approvals {
-		if _, prioritized := prioritizedByID[approval.ApprovalId]; prioritized {
-			prioritizedTransfers = append(prioritizedTransfers, approval)
-		} else {
-			approvals = append(approvals, approval)
-		}
-	}
-
-	if onlyCheckPrioritized {
-		approvals = prioritizedTransfers
-	} else {
-		approvals = append(prioritizedTransfers, approvals...)
-	}
-
-	// Filter approvals where approvalCriteria != nil and not in prioritizedApprovals
-	filteredApprovals := make([]*types.CollectionApproval, 0, len(approvals))
-	for _, approval := range approvals {
-		// Check if this approval is explicitly prioritized and version is correct
-		prioritizedAndVersionCorrect := false
-		if prioritizedApproval, ok := prioritizedByID[approval.ApprovalId]; ok {
-			if prioritizedApproval.Version.IsNil() {
-				return nil, sdkerrors.Wrapf(types.ErrUintUnititialized, "version is uninitialized")
-			}
-
-			if !prioritizedApproval.Version.Equal(approval.Version) {
-				return nil, sdkerrors.Wrapf(types.ErrMismatchedVersions, "versions are mismatched for a prioritized approval %s %s %s", prioritizedApproval.ApprovalId, prioritizedApproval.ApproverAddress, prioritizedApproval.ApprovalLevel)
-			}
-
-			prioritizedAndVersionCorrect = true
-		}
-
-		if types.CollectionApprovalIsAutoScannable(approval.ApprovalCriteria) {
-			filteredApprovals = append(filteredApprovals, approval)
+		prioritizedApproval, ok := prioritizedByID[approval.ApprovalId]
+		if !ok {
 			continue
 		}
-
-		// Check if this approval has mustPrioritize set
-		// If mustPrioritize is true, only include if it's explicitly prioritized
-		if approval.ApprovalCriteria.MustPrioritize && !prioritizedAndVersionCorrect {
-			continue
+		if prioritizedApproval.Version.IsNil() {
+			return nil, sdkerrors.Wrapf(types.ErrUintUnititialized, "version is uninitialized")
 		}
+		if !prioritizedApproval.Version.Equal(approval.Version) {
+			return nil, sdkerrors.Wrapf(types.ErrMismatchedVersions, "versions are mismatched for a prioritized approval %s %s %s", prioritizedApproval.ApprovalId, prioritizedApproval.ApproverAddress, prioritizedApproval.ApprovalLevel)
+		}
+		filteredApprovals = append(filteredApprovals, approval)
+	}
 
-		// Include the approval if it's prioritized (maintain original behavior)
-		if prioritizedAndVersionCorrect {
-			filteredApprovals = append(filteredApprovals, approval)
+	if !onlyCheckPrioritized {
+		for _, approval := range _approvals {
+			if _, ok := prioritizedByID[approval.ApprovalId]; ok {
+				continue
+			}
+			if types.CollectionApprovalIsAutoScannable(approval.ApprovalCriteria) {
+				filteredApprovals = append(filteredApprovals, approval)
+			}
 		}
 	}
 

@@ -41,7 +41,7 @@ func (k Keeper) HandleMerkleChallenges(
 	creatorAddress := transferMetadata.InitiatedBy
 	approverAddress := transferMetadata.ApproverAddress
 	approvalLevel := transferMetadata.ApprovalLevel
-	numIncrements := sdkmath.NewUint(0)
+	numIncrements := zeroUint
 	challenges := approval.ApprovalCriteria.MerkleChallenges
 	merkleProofs := transfer.MerkleProofs
 

@@ -6,6 +6,8 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+
+	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 )
 
 // constants.
@@ -25,13 +27,11 @@ var _ sdk.Msg = &MsgSwapExactAmountIn{}
 func (msg MsgSwapExactAmountIn) Route() string { return RouterKey }
 func (msg MsgSwapExactAmountIn) Type() string  { return TypeMsgSwapExactAmountIn }
 func (msg MsgSwapExactAmountIn) ValidateBasic() error {
-	_, err := sdk.AccAddressFromBech32(msg.Sender)
-	if err != nil {
+	if err := bech32fast.ValidateAccAddress(msg.Sender); err != nil {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "Invalid sender address (%s)", err)
 	}
 
-	err = SwapAmountInRoutes(msg.Routes).Validate()
-	if err != nil {
+	if err := SwapAmountInRoutes(msg.Routes).Validate(); err != nil {
 		return err
 	}
 
@@ -48,7 +48,7 @@ func (msg MsgSwapExactAmountIn) ValidateBasic() error {
 }
 
 func (msg MsgSwapExactAmountIn) GetSigners() []sdk.AccAddress {
-	sender, err := sdk.AccAddressFromBech32(msg.Sender)
+	sender, err := bech32fast.AccAddressFromBech32(msg.Sender)
 	if err != nil {
 		panic(err)
 	}
@@ -60,13 +60,11 @@ var _ sdk.Msg = &MsgSwapExactAmountOut{}
 func (msg MsgSwapExactAmountOut) Route() string { return RouterKey }
 func (msg MsgSwapExactAmountOut) Type() string  { return TypeMsgSwapExactAmountOut }
 func (msg MsgSwapExactAmountOut) ValidateBasic() error {
-	_, err := sdk.AccAddressFromBech32(msg.Sender)
-	if err != nil {
+	if err := bech32fast.ValidateAccAddress(msg.Sender); err != nil {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidAddress, "Invalid sender address (%s)", err)
 	}
 
-	err = SwapAmountOutRoutes(msg.Routes).Validate()
-	if err != nil {
+	if err := SwapAmountOutRoutes(msg.Routes).Validate(); err != nil {
 		return err
 	}
 
@@ -82,7 +80,7 @@ func (msg MsgSwapExactAmountOut) ValidateBasic() error {
 }
 
 func (msg MsgSwapExactAmountOut) GetSigners() []sdk.AccAddress {
-	sender, err := sdk.AccAddressFromBech32(msg.Sender)
+	sender, err := bech32fast.AccAddressFromBech32(msg.Sender)
 	if err != nil {
 		panic(err)
 	}

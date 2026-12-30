@@ -7,6 +7,7 @@ import (
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
+	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
@@ -282,11 +283,10 @@ func (k Keeper) ExecuteCoinTransfers(
 		}
 
 		var err error
-		payoutAddressAcc, err = sdk.AccAddressFromBech32(royaltyPayoutAddress)
+		payoutAddressAcc, payoutAddressStr, err = bech32fast.AccAddressFromBech32WithCanonical(royaltyPayoutAddress)
 		if err != nil {
 			return "", sdkerrors.Wrapf(err, "invalid payout address %s", royaltyPayoutAddress)
 		}
-		payoutAddressStr = payoutAddressAcc.String()
 	}
 
 	// Reject coinTransfers with badgeslp: denoms that reference the same collection or any
@@ -393,12 +393,11 @@ func (k Keeper) ExecuteCoinTransfers(
 			toAddressAcc = initiatedByAcc
 			toAddressStr = initiatedByStr
 		} else {
-			toAddressAcc, err = sdk.AccAddressFromBech32(to)
+			toAddressAcc, toAddressStr, err = bech32fast.AccAddressFromBech32WithCanonical(to)
 			if err != nil {
 				detErrMsg := fmt.Sprintf("invalid to address: %s", to)
 				return detErrMsg, sdkerrors.Wrapf(err, "invalid to address: %s", to)
 			}
-			toAddressStr = toAddressAcc.String()
 		}
 
 		if !hasInitiatedByAcc {
@@ -406,12 +405,11 @@ func (k Keeper) ExecuteCoinTransfers(
 				initiatedByAcc = toAddressAcc
 				initiatedByStr = toAddressStr
 			} else {
-				initiatedByAcc, err = sdk.AccAddressFromBech32(initiatedBy)
+				initiatedByAcc, initiatedByStr, err = bech32fast.AccAddressFromBech32WithCanonical(initiatedBy)
 				if err != nil {
 					detErrMsg := fmt.Sprintf("invalid initiatedBy address: %s", initiatedBy)
 					return detErrMsg, sdkerrors.Wrapf(err, "invalid initiatedBy address: %s", initiatedBy)
 				}
-				initiatedByStr = initiatedByAcc.String()
 			}
 			hasInitiatedByAcc = true
 		}
@@ -430,12 +428,11 @@ func (k Keeper) ExecuteCoinTransfers(
 			}
 
 			if !hasApproverAcc {
-				approverAcc, err = sdk.AccAddressFromBech32(approverAddress)
+				approverAcc, approverStr, err = bech32fast.AccAddressFromBech32WithCanonical(approverAddress)
 				if err != nil {
 					detErrMsg := fmt.Sprintf("invalid approver address: %s", approverAddress)
 					return detErrMsg, sdkerrors.Wrapf(err, "invalid approver address: %s", approverAddress)
 				}
-				approverStr = approverAcc.String()
 				hasApproverAcc = true
 			}
 			fromAddressAcc = approverAcc
@@ -559,11 +556,10 @@ func (k Keeper) sendCoinWithRoyalty(
 		err              error
 	)
 	if !royaltyAmountInt.IsZero() {
-		payoutAddressAcc, err = sdk.AccAddressFromBech32(royaltyPayoutAddress)
+		payoutAddressAcc, payoutAddressStr, err = bech32fast.AccAddressFromBech32WithCanonical(royaltyPayoutAddress)
 		if err != nil {
 			return sdkerrors.Wrapf(err, "invalid royalty payout address: %s", royaltyPayoutAddress)
 		}
-		payoutAddressStr = payoutAddressAcc.String()
 	}
 	return k.sendCoinWithRoyaltyPredecoded(
 		ctx,
