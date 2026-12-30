@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"math/big"
 	"reflect"
+	"strings"
 
 	sdkmath "cosmossdk.io/math"
 	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
@@ -545,34 +546,26 @@ func (p Precompile) ExecuteWithMethodName(ctx sdk.Context, contract *vm.Contract
 // Some query paths share keeper code with transactions and write on first
 // access: GetBalanceOrApplyDefault initialises the approval versions of an
 // address that has no stored balance. A view method called from inside a
-// transaction must not leave that behind, so every write a query makes is
-// discarded. Gas already consumed stays charged and events are kept.
+// transaction or STATICCALL must not leave behind store writes or emitted
+// events, so both store mutations and events on the branch are discarded.
+// Gas already consumed stays charged.
 func (p Precompile) handleQueryReadOnly(ctx sdk.Context, method *abi.Method, jsonStr string) ([]byte, error) {
 	branch := evmcompat.NewAtomicContext(ctx)
 	defer branch.Rollback()
 	queryCtx := branch.Ctx()
 
-	var bz []byte
-	var err error
 	switch method.Name {
 	case GetBalanceAmountMethod:
-		bz, err = p.HandleGetBalanceAmount(queryCtx, method, jsonStr)
+		return p.HandleGetBalanceAmount(queryCtx, method, jsonStr)
 	case GetTotalSupplyMethod:
-		bz, err = p.HandleGetTotalSupply(queryCtx, method, jsonStr)
+		return p.HandleGetTotalSupply(queryCtx, method, jsonStr)
 	case GetAllReservedProtocolAddressesMethod:
-		bz, err = p.HandleGetAllReservedProtocolAddresses(queryCtx, method, jsonStr)
+		return p.HandleGetAllReservedProtocolAddresses(queryCtx, method, jsonStr)
 	case IsAddressReservedProtocolMethod:
-		bz, err = p.HandleIsAddressReservedProtocol(queryCtx, method, jsonStr)
+		return p.HandleIsAddressReservedProtocol(queryCtx, method, jsonStr)
 	default:
-		bz, err = p.HandleQuery(queryCtx, method, jsonStr)
+		return p.HandleQuery(queryCtx, method, jsonStr)
 	}
-
-	// Outside the EVM the branch is a CacheContext with its own event
-	// manager; inside it the branch shares ctx and nothing is lost.
-	if !branch.IsEvmContext() {
-		ctx.EventManager().EmitEvents(queryCtx.EventManager().Events())
-	}
-	return bz, err
 }
 
 // HandleTransaction handles a transaction by unmarshaling JSON and executing via keeper
@@ -794,6 +787,14 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 	// Charge per-message batch gas after SetupABI has verified input bounds.
 	ctx.GasMeter().ConsumeGas(uint64(len(messages))*GasPerMessageInBatch, "executeMultiple batch messages")
 
+	// Execute the entire batch inside an atomic context so that if any message
+	// fails (or packing fails), all prior state mutations and events from
+	// earlier messages in the batch are rolled back cleanly in both EVM and
+	// direct Cosmos contexts.
+	atomic := evmcompat.NewAtomicContext(ctx)
+	defer atomic.Rollback()
+	batchCtx := atomic.Ctx()
+
 	msgServer := tokenizationkeeper.NewMsgServerImpl(p.tokenizationKeeper)
 	results := make([][]byte, 0, len(messages))
 
@@ -838,7 +839,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 		}
 
 		// Route and unmarshal message
-		msg, err := p.routeMessageByType(ctx, messageType, msgJson, contract)
+		msg, err := p.routeMessageByType(batchCtx, messageType, msgJson, contract)
 		if err != nil {
 			return nil, WrapErrorWithContext(
 				err,
@@ -852,22 +853,22 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 		var result interface{}
 		switch m := msg.(type) {
 		case *tokenizationtypes.MsgTransferTokens:
-			_, err = msgServer.TransferTokens(ctx, m)
+			_, err = msgServer.TransferTokens(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgSetIncomingApproval:
-			_, err = msgServer.SetIncomingApproval(ctx, m)
+			_, err = msgServer.SetIncomingApproval(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgSetOutgoingApproval:
-			_, err = msgServer.SetOutgoingApproval(ctx, m)
+			_, err = msgServer.SetOutgoingApproval(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgCreateCollection:
-			resp, createErr := msgServer.CreateCollection(ctx, m)
+			resp, createErr := msgServer.CreateCollection(batchCtx, m)
 			err = createErr
 			if err == nil {
 				if resp == nil {
@@ -881,7 +882,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgUpdateCollection:
-			resp, updateErr := msgServer.UpdateCollection(ctx, m)
+			resp, updateErr := msgServer.UpdateCollection(batchCtx, m)
 			err = updateErr
 			if err == nil {
 				if resp == nil {
@@ -895,32 +896,32 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgDeleteCollection:
-			_, err = msgServer.DeleteCollection(ctx, m)
+			_, err = msgServer.DeleteCollection(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgCreateAddressLists:
-			_, err = msgServer.CreateAddressLists(ctx, m)
+			_, err = msgServer.CreateAddressLists(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgUpdateUserApprovals:
-			_, err = msgServer.UpdateUserApprovals(ctx, m)
+			_, err = msgServer.UpdateUserApprovals(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgDeleteIncomingApproval:
-			_, err = msgServer.DeleteIncomingApproval(ctx, m)
+			_, err = msgServer.DeleteIncomingApproval(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgDeleteOutgoingApproval:
-			_, err = msgServer.DeleteOutgoingApproval(ctx, m)
+			_, err = msgServer.DeleteOutgoingApproval(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgPurgeApprovals:
-			resp, purgeErr := msgServer.PurgeApprovals(ctx, m)
+			resp, purgeErr := msgServer.PurgeApprovals(batchCtx, m)
 			err = purgeErr
 			if err == nil {
 				if resp == nil {
@@ -934,7 +935,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.NumPurged.BigInt()
 			}
 		case *tokenizationtypes.MsgCreateDynamicStore:
-			resp, createErr := msgServer.CreateDynamicStore(ctx, m)
+			resp, createErr := msgServer.CreateDynamicStore(batchCtx, m)
 			err = createErr
 			if err == nil {
 				if resp == nil {
@@ -948,22 +949,22 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.StoreId.BigInt()
 			}
 		case *tokenizationtypes.MsgUpdateDynamicStore:
-			_, err = msgServer.UpdateDynamicStore(ctx, m)
+			_, err = msgServer.UpdateDynamicStore(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgDeleteDynamicStore:
-			_, err = msgServer.DeleteDynamicStore(ctx, m)
+			_, err = msgServer.DeleteDynamicStore(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgSetDynamicStoreValue:
-			_, err = msgServer.SetDynamicStoreValue(ctx, m)
+			_, err = msgServer.SetDynamicStoreValue(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgSetValidTokenIds:
-			resp, setErr := msgServer.SetValidTokenIds(ctx, m)
+			resp, setErr := msgServer.SetValidTokenIds(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -977,7 +978,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgSetManager:
-			resp, setErr := msgServer.SetManager(ctx, m)
+			resp, setErr := msgServer.SetManager(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -991,7 +992,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgSetCollectionMetadata:
-			resp, setErr := msgServer.SetCollectionMetadata(ctx, m)
+			resp, setErr := msgServer.SetCollectionMetadata(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -1005,7 +1006,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgSetTokenMetadata:
-			resp, setErr := msgServer.SetTokenMetadata(ctx, m)
+			resp, setErr := msgServer.SetTokenMetadata(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -1019,7 +1020,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgSetCustomData:
-			resp, setErr := msgServer.SetCustomData(ctx, m)
+			resp, setErr := msgServer.SetCustomData(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -1033,7 +1034,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgSetStandards:
-			resp, setErr := msgServer.SetStandards(ctx, m)
+			resp, setErr := msgServer.SetStandards(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -1047,7 +1048,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgSetCollectionApprovals:
-			resp, setErr := msgServer.SetCollectionApprovals(ctx, m)
+			resp, setErr := msgServer.SetCollectionApprovals(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -1061,7 +1062,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgSetIsArchived:
-			resp, setErr := msgServer.SetIsArchived(ctx, m)
+			resp, setErr := msgServer.SetIsArchived(batchCtx, m)
 			err = setErr
 			if err == nil {
 				if resp == nil {
@@ -1075,12 +1076,12 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 				result = resp.CollectionId.BigInt()
 			}
 		case *tokenizationtypes.MsgCastVote:
-			_, err = msgServer.CastVote(ctx, m)
+			_, err = msgServer.CastVote(batchCtx, m)
 			if err == nil {
 				result = true
 			}
 		case *tokenizationtypes.MsgUniversalUpdateCollection:
-			resp, updateErr := msgServer.UniversalUpdateCollection(ctx, m)
+			resp, updateErr := msgServer.UniversalUpdateCollection(batchCtx, m)
 			err = updateErr
 			if err == nil {
 				if resp == nil {
@@ -1176,6 +1177,7 @@ func (p Precompile) HandleExecuteMultiple(ctx sdk.Context, method *abi.Method, m
 		return nil, WrapError(packErr, ErrorCodeInternalError, "failed to pack results")
 	}
 
+	atomic.Commit()
 	return packed, nil
 }
 
@@ -1279,8 +1281,14 @@ func (p Precompile) HandleQuery(ctx sdk.Context, method *abi.Method, jsonStr str
 		return nil, WrapError(fmt.Errorf("invalid response type for getETHSignatureTracker"), ErrorCodeInternalError, "expected QueryGetETHSignatureTrackerResponse")
 	case GetWrappableBalancesMethod:
 		if wrappableResp, ok := resp.(*tokenizationtypes.QueryGetWrappableBalancesResponse); ok {
-			// Convert Uint to uint256
-			return method.Outputs.Pack(wrappableResp.Amount.BigInt())
+			if wrappableResp.Amount.IsNil() {
+				return method.Outputs.Pack(big.NewInt(0))
+			}
+			amtBig := wrappableResp.Amount.BigInt()
+			if err := CheckOverflow(amtBig, "amount"); err != nil {
+				return nil, WrapError(err, ErrorCodeInternalError, "wrappable balance exceeds uint256 maximum")
+			}
+			return method.Outputs.Pack(amtBig)
 		}
 		return nil, WrapError(fmt.Errorf("invalid response type for getWrappableBalances"), ErrorCodeInternalError, "expected QueryGetWrappableBalancesResponse")
 	case GetBalanceForTokenMethod:
@@ -1603,17 +1611,24 @@ func (p Precompile) HandleGetBalanceAmount(ctx sdk.Context, method *abi.Method, 
 	var req struct {
 		CollectionId  string `json:"collectionId"`
 		Address       string `json:"address"`
+		UserAddress   string `json:"userAddress"`
 		TokenId       string `json:"tokenId"`
 		OwnershipTime string `json:"ownershipTime"`
 	}
 	if err := json.Unmarshal([]byte(jsonStr), &req); err != nil {
 		return nil, ErrInvalidInput(fmt.Sprintf("failed to unmarshal JSON: %s", err))
 	}
+	if req.Address == "" && req.UserAddress != "" {
+		req.Address = req.UserAddress
+	}
 
 	// Convert collectionId
 	collectionId, err := sdkmath.ParseUint(req.CollectionId)
 	if err != nil {
 		return nil, ErrInvalidInput(fmt.Sprintf("invalid collectionId: %s", err))
+	}
+	if collectionId.IsZero() {
+		return nil, ErrInvalidInput("collection ID cannot be zero")
 	}
 
 	// Parse tokenId
@@ -1628,17 +1643,21 @@ func (p Precompile) HandleGetBalanceAmount(ctx sdk.Context, method *abi.Method, 
 		return nil, ErrInvalidInput(fmt.Sprintf("invalid ownershipTime: %s", err))
 	}
 
+	// Validate and normalize address so empty, zero, or malformed strings are
+	// rejected instead of silently resolving to collection DefaultBalances.
+	normalizedAddr, err := normalizeBalanceQueryAddress(req.Address)
+	if err != nil {
+		return nil, err
+	}
+
 	// Get collection
 	collection, found := p.tokenizationKeeper.GetCollectionFromStore(ctx, collectionId)
 	if !found {
 		return nil, ErrCollectionNotFound(req.CollectionId)
 	}
 
-	// Balances are keyed by bech32 address; Solidity callers pass 0x.
-	req.Address = convertEVMAddressToBech32(req.Address)
-
-	// Get user balance store
-	userBalanceStore, _, err := p.tokenizationKeeper.GetBalanceOrApplyDefault(ctx, collection, req.Address)
+	// Get user balance store (read-only so no store writes or write gas are incurred)
+	userBalanceStore, _, err := p.tokenizationKeeper.GetBalanceOrApplyDefaultReadOnly(ctx, collection, normalizedAddr)
 	if err != nil {
 		return nil, WrapError(err, ErrorCodeQueryFailed, "failed to get balance")
 	}
@@ -1646,9 +1665,6 @@ func (p Precompile) HandleGetBalanceAmount(ctx sdk.Context, method *abi.Method, 
 	// Get the balance amount for this specific token ID and ownership time
 	// This mirrors the SDK's getBalanceForIdAndTime function
 	totalAmount := getBalanceForIdAndTime(userBalanceStore.Balances, tokenId, ownershipTime)
-
-	// Emit event
-	EmitGetBalanceAmountEventSingle(ctx, collectionId, req.Address, tokenId, ownershipTime, totalAmount)
 
 	// Validate uint256 bounds before returning to EVM
 	bigIntResult := totalAmount.BigInt()
@@ -1658,6 +1674,50 @@ func (p Precompile) HandleGetBalanceAmount(ctx sdk.Context, method *abi.Method, 
 
 	// Return uint256
 	return method.Outputs.Pack(bigIntResult)
+}
+
+// normalizeBalanceQueryAddress validates and normalizes an address for balance
+// queries. "Mint" and "Total" pass through unchanged, non-zero 20-byte 0x hex
+// addresses are converted to bech32, and valid non-zero bech32 addresses are
+// accepted. Empty, zero, and malformed addresses are rejected.
+func normalizeBalanceQueryAddress(addr string) (string, error) {
+	if addr == "" {
+		return "", ErrInvalidInput("address cannot be empty")
+	}
+	if tokenizationtypes.IsMintOrTotalAddress(addr) {
+		return addr, nil
+	}
+	if addr == "0x0000000000000000000000000000000000000000" || addr == "0000000000000000000000000000000000000000" {
+		return "", ErrInvalidInput("address cannot be zero address")
+	}
+	if strings.HasPrefix(addr, "0x") || strings.HasPrefix(addr, "0X") {
+		if !common.IsHexAddress(addr) {
+			return "", ErrInvalidInput("invalid address: expected a 20-byte 0x address")
+		}
+		evmAddr := common.HexToAddress(addr)
+		if evmAddr == (common.Address{}) {
+			return "", ErrInvalidInput("address cannot be zero address")
+		}
+		return sdk.AccAddress(evmAddr.Bytes()).String(), nil
+	}
+	accAddr, err := sdk.AccAddressFromBech32(addr)
+	if err != nil {
+		return "", ErrInvalidInput("invalid address: expected a valid bech32 address, a 0x address, Mint or Total")
+	}
+	if accAddr.Empty() {
+		return "", ErrInvalidInput("address cannot be zero address")
+	}
+	allZero := true
+	for _, b := range accAddr {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return "", ErrInvalidInput("address cannot be zero address")
+	}
+	return addr, nil
 }
 
 // getBalanceForIdAndTime returns the balance amount for a specific token ID and ownership time.
@@ -1723,6 +1783,9 @@ func (p Precompile) HandleGetTotalSupply(ctx sdk.Context, method *abi.Method, js
 	if err != nil {
 		return nil, ErrInvalidInput(fmt.Sprintf("invalid collectionId: %s", err))
 	}
+	if collectionId.IsZero() {
+		return nil, ErrInvalidInput("collection ID cannot be zero")
+	}
 
 	// Parse tokenId
 	tokenId, err := sdkmath.ParseUint(req.TokenId)
@@ -1755,9 +1818,6 @@ func (p Precompile) HandleGetTotalSupply(ctx sdk.Context, method *abi.Method, js
 
 	// Get the total supply for this specific token ID and ownership time
 	totalAmount := getBalanceForIdAndTime(userBalanceStore.Balances, tokenId, ownershipTime)
-
-	// Emit event
-	EmitGetTotalSupplyEventSingle(ctx, collectionId, tokenId, ownershipTime, totalAmount)
 
 	// Validate uint256 bounds before returning to EVM
 	bigIntResult := totalAmount.BigInt()
@@ -1913,15 +1973,15 @@ func (p Precompile) HandleRangeContains(method *abi.Method, args []interface{}) 
 	}
 
 	start, ok := args[0].(*big.Int)
-	if !ok {
+	if !ok || start == nil {
 		return nil, ErrInvalidInput("expected uint256 for start")
 	}
 	end, ok := args[1].(*big.Int)
-	if !ok {
+	if !ok || end == nil {
 		return nil, ErrInvalidInput("expected uint256 for end")
 	}
 	value, ok := args[2].(*big.Int)
-	if !ok {
+	if !ok || value == nil {
 		return nil, ErrInvalidInput("expected uint256 for value")
 	}
 
@@ -1939,19 +1999,19 @@ func (p Precompile) HandleRangesOverlap(method *abi.Method, args []interface{}) 
 	}
 
 	start1, ok := args[0].(*big.Int)
-	if !ok {
+	if !ok || start1 == nil {
 		return nil, ErrInvalidInput("expected uint256 for start1")
 	}
 	end1, ok := args[1].(*big.Int)
-	if !ok {
+	if !ok || end1 == nil {
 		return nil, ErrInvalidInput("expected uint256 for end1")
 	}
 	start2, ok := args[2].(*big.Int)
-	if !ok {
+	if !ok || start2 == nil {
 		return nil, ErrInvalidInput("expected uint256 for start2")
 	}
 	end2, ok := args[3].(*big.Int)
-	if !ok {
+	if !ok || end2 == nil {
 		return nil, ErrInvalidInput("expected uint256 for end2")
 	}
 
@@ -1985,7 +2045,7 @@ func (p Precompile) HandleSearchInRanges(ctx sdk.Context, method *abi.Method, ar
 		return nil, ErrInvalidInput("expected string for rangesJson")
 	}
 	value, ok := args[1].(*big.Int)
-	if !ok {
+	if !ok || value == nil {
 		return nil, ErrInvalidInput("expected uint256 for value")
 	}
 
@@ -2031,11 +2091,11 @@ func (p Precompile) HandleGetBalanceForIdAndTime(ctx sdk.Context, method *abi.Me
 		return nil, ErrInvalidInput("expected string for balancesJson")
 	}
 	tokenId, ok := args[1].(*big.Int)
-	if !ok {
+	if !ok || tokenId == nil {
 		return nil, ErrInvalidInput("expected uint256 for tokenId")
 	}
 	time, ok := args[2].(*big.Int)
-	if !ok {
+	if !ok || time == nil {
 		return nil, ErrInvalidInput("expected uint256 for time")
 	}
 

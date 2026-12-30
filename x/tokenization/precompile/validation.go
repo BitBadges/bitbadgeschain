@@ -110,7 +110,13 @@ func ValidateNonOverlappingRanges(ranges []struct {
 	// loop if any range is nil or inverted so edge-case behavior stays identical.
 	strictlyDisjoint := true
 	for i, r := range ranges {
-		if r.Start == nil || r.End == nil || r.Start.Cmp(r.End) > 0 {
+		if r.Start == nil {
+			return ErrInvalidInput(fmt.Sprintf("%s[%d].start cannot be nil", fieldName, i))
+		}
+		if r.End == nil {
+			return ErrInvalidInput(fmt.Sprintf("%s[%d].end cannot be nil", fieldName, i))
+		}
+		if r.Start.Cmp(r.End) > 0 {
 			return validateNonOverlappingRangesSlow(ranges, fieldName)
 		}
 		if i > 0 && strictlyDisjoint && ranges[i-1].End.Cmp(r.Start) >= 0 {
@@ -178,7 +184,13 @@ func validateNonOverlappingRangesSlow(ranges []struct {
 	End   *big.Int `json:"end"`
 }, fieldName string) error {
 	for i := 0; i < len(ranges); i++ {
+		if ranges[i].Start == nil || ranges[i].End == nil {
+			return ErrInvalidInput(fmt.Sprintf("%s[%d] start/end cannot be nil", fieldName, i))
+		}
 		for j := i + 1; j < len(ranges); j++ {
+			if ranges[j].Start == nil || ranges[j].End == nil {
+				return ErrInvalidInput(fmt.Sprintf("%s[%d] start/end cannot be nil", fieldName, j))
+			}
 			if ranges[i].Start.Cmp(ranges[j].End) <= 0 && ranges[j].Start.Cmp(ranges[i].End) <= 0 {
 				return ErrInvalidInput(fmt.Sprintf("%s contains overlapping ranges: [%s, %s] and [%s, %s]",
 					fieldName,
