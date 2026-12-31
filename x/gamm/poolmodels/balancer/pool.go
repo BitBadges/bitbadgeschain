@@ -704,6 +704,9 @@ func (p *Pool) JoinPoolNoSwap(ctx sdk.Context, tokensIn sdk.Coins, spreadFactor 
 	if err != nil {
 		return osmomath.Int{}, err
 	}
+	if !numShares.IsPositive() || tokensJoined.IsZero() {
+		return osmomath.Int{}, errorsmod.Wrapf(gammtypes.ErrInvalidMathApprox, "join pool no swap produced non-positive shares: %s", numShares)
+	}
 
 	// update pool with the calculated share and liquidity needed to join pool
 	p.IncreaseLiquidity(numShares, tokensJoined)

@@ -61,6 +61,11 @@ func (msg *MsgCreateCollection) ValidateBasic() error {
 				EvmQueryChallenges:          msg.Invariants.EvmQueryChallenges,
 			}
 			if msg.Invariants.CosmosCoinBackedPath != nil {
+				if msg.Invariants.CosmosCoinBackedPath.Conversion != nil && msg.Invariants.CosmosCoinBackedPath.Conversion.SideA != nil {
+					if err := ValidateCosmosCoinBackedPathDenom(msg.Invariants.CosmosCoinBackedPath.Conversion.SideA.Denom); err != nil {
+						return err
+					}
+				}
 				tempInvariants.CosmosCoinBackedPath = &CosmosCoinBackedPath{
 					Conversion: msg.Invariants.CosmosCoinBackedPath.Conversion,
 				}

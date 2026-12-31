@@ -202,18 +202,42 @@ func (k Keeper) JoinPoolNoSwap(
 		}
 	}
 
+	liquidityBefore := sdk.NewCoins(pool.GetTotalPoolLiquidity(ctx)...)
 	sharesOut, err = pool.JoinPoolNoSwap(ctx, neededLpLiquidity, pool.GetSpreadFactor(ctx))
 	if err != nil {
 		return nil, osmomath.ZeroInt(), err
 	}
+	if !sharesOut.IsPositive() {
+		return nil, osmomath.ZeroInt(), errorsmod.Wrapf(types.ErrInvalidMathApprox, "join pool no swap produced non-positive shares: %s", sharesOut)
+	}
+
+	tokensJoined, hasNeg := pool.GetTotalPoolLiquidity(ctx).SafeSub(liquidityBefore...)
+	if hasNeg || tokensJoined.IsZero() {
+		return nil, osmomath.ZeroInt(), errorsmod.Wrapf(types.ErrInvalidMathApprox, "join pool no swap produced invalid liquidity delta")
+	}
+	if tokensJoined.IsAnyGT(neededLpLiquidity) {
+		return nil, osmomath.ZeroInt(), errorsmod.Wrapf(types.ErrInvalidMathApprox, "joined liquidity %v exceeds needed liquidity %v", tokensJoined, neededLpLiquidity)
+	}
+
+	for _, denom := range liquidityBefore.Denoms() {
+		if tokenizationkeeper.CheckStartsWithWrappedOrAliasDenom(denom) && !tokensJoined.AmountOf(denom).IsPositive() {
+			return nil, osmomath.ZeroInt(), errorsmod.Wrapf(
+				types.ErrTokenizationPoolOperationDisallowed,
+				"join pool %d requires zero deposit for tokenization asset %s",
+				poolId,
+				denom,
+			)
+		}
+	}
+
 	// sanity check, don't return error as not worth halting the LP. We know its not too much.
 	if sharesOut.LT(shareOutAmount) {
 		ctx.Logger().Debug(fmt.Sprintf("Expected to JoinPoolNoSwap >= %s shares, actually did %s shares",
 			shareOutAmount, sharesOut))
 	}
 
-	err = k.applyJoinPoolStateChange(ctx, pool, sender, sharesOut, neededLpLiquidity)
-	return neededLpLiquidity, sharesOut, err
+	err = k.applyJoinPoolStateChange(ctx, pool, sender, sharesOut, tokensJoined)
+	return tokensJoined, sharesOut, err
 }
 
 // getMaximalNoSwapLPAmount returns the coins(lp liquidity) needed to get the specified amount of shares in the pool.
