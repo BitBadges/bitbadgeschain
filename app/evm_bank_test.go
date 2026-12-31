@@ -7,7 +7,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	vestingtypes "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
-	precisebanktypes "github.com/cosmos/evm/contrib/x/precisebank/types"
+	precisebanktypes "github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 	"github.com/stretchr/testify/require"
 
@@ -24,7 +24,7 @@ const farFutureUnix = int64(4102444800)
 // that would reach into the locked portion is refused.
 func TestEVMBankKeeperRespectsLockedCoins(t *testing.T) {
 	app, ctx := setupSharedTestAppCtx()
-	bk := newEVMBankKeeper(app.PreciseBankKeeper)
+	bk := app.PreciseBankKeeper
 
 	integerDenom := appparams.BaseCoinUnit
 	extDenom := evmtypes.GetEVMCoinExtendedDenom()
@@ -68,7 +68,7 @@ func TestEVMBankKeeperRespectsLockedCoins(t *testing.T) {
 // without failing on BlockedAddr, while strictly conserving total supply.
 func TestEVMBankKeeperUncheckedSetBalanceOnEVMModuleAccount(t *testing.T) {
 	app, ctx := setupSharedTestAppCtx()
-	bk := newEVMBankKeeper(app.PreciseBankKeeper)
+	bk := app.PreciseBankKeeper
 
 	integerDenom := appparams.BaseCoinUnit
 	extDenom := evmtypes.GetEVMCoinExtendedDenom()

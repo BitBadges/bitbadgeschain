@@ -25,6 +25,8 @@ import (
 
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 
+	appparams "github.com/bitbadges/bitbadgeschain/app/params"
+
 	sdkmath "cosmossdk.io/math"
 )
 
@@ -222,13 +224,15 @@ func GenesisStateWithValSet(app *App, genesisState GenesisState,
 		}
 	}
 
-	// Override EVM genesis params to use "ubadge" instead of default "aatom"
-	// The EVM module's InitEvmCoinInfo uses params.EvmDenom to look up metadata
+	// Override EVM genesis params to use BitBadges' ubadge/abadge denoms instead
+	// of upstream's default "aatom"/"stake" placeholders.
 	if evmGenesisBytes, ok := genesisState["evm"]; ok {
 		var evmGenesis evmtypes.GenesisState
 		app.AppCodec().MustUnmarshalJSON(evmGenesisBytes, &evmGenesis)
-		// Set EvmDenom to "ubadge" in params
-		evmGenesis.Params.EvmDenom = "ubadge"
+		evmGenesis.Params.EvmDenom = appparams.BaseCoinUnit
+		evmGenesis.Params.ExtendedDenomOptions = &evmtypes.ExtendedDenomOptions{
+			ExtendedDenom: appparams.ExtendedCoinUnit,
+		}
 		genesisState["evm"] = app.AppCodec().MustMarshalJSON(&evmGenesis)
 	}
 
