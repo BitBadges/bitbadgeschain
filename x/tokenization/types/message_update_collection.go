@@ -95,7 +95,7 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 		tempCollection := &TokenCollection{
 			Invariants: tempInvariants,
 		}
-		if err := ValidateCollectionApprovalsWithInvariants(ctx, msg.CollectionApprovals, canChangeValues, tempCollection); err != nil {
+		if err := validateCollectionApprovalsInvariantsOnly(msg.CollectionApprovals, tempCollection); err != nil {
 			return err
 		}
 	}

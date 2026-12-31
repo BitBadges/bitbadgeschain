@@ -142,13 +142,8 @@ func (k Keeper) validateCollectionBeforeStore(ctx sdk.Context, collection *types
 		}
 	}
 
-	// If cosmosCoinBackedPath is set, defaultBalances cannot pre-assign token amounts.
-	// Collection approval FromListId Mint exclusion is enforced by k.ValidateCollectionApprovalsWithInvariants above.
-	if collection.Invariants != nil && collection.Invariants.CosmosCoinBackedPath != nil {
-		if collection.DefaultBalances != nil && len(collection.DefaultBalances.Balances) > 0 {
-			return sdkerrors.Wrapf(types.ErrInvalidRequest, "default balances must not contain token amounts when cosmosCoinBackedPath is set")
-		}
-	}
+	// Collection approval FromListId Mint exclusion for backed collections is enforced
+	// by k.ValidateCollectionApprovalsWithInvariants above.
 
 	return nil
 }
