@@ -426,6 +426,19 @@ func (k Keeper) ValidateCollectionApprovalsWithInvariants(ctx sdk.Context, colle
 			}
 		}
 
+		// If cosmosCoinBackedPath is set, collection approvals cannot have a FromListId that includes Mint.
+		if collection.Invariants.CosmosCoinBackedPath != nil {
+			for _, collectionApproval := range collectionApprovals {
+				fromIncludesMint, err := k.CheckAddresses(ctx, collectionApproval.FromListId, types.MintAddress)
+				if err != nil {
+					return sdkerrors.Wrapf(err, "failed to validate collection approval %s FromListId %q for backed collection", collectionApproval.ApprovalId, collectionApproval.FromListId)
+				}
+				if fromIncludesMint {
+					return sdkerrors.Wrapf(types.ErrInvalidRequest, "collection approval %s FromListId %q cannot include Mint address when cosmosCoinBackedPath is set", collectionApproval.ApprovalId, collectionApproval.FromListId)
+				}
+			}
+		}
+
 		// Check noForcefulPostMintTransfers invariant
 		// This only applies to approvals where FromListId is not only "Mint"
 		if collection.Invariants.NoForcefulPostMintTransfers {

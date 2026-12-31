@@ -1417,6 +1417,16 @@ func ValidateCollectionApprovalsWithInvariants(ctx sdk.Context, collectionApprov
 				}
 			}
 		}
+
+		// If cosmosCoinBackedPath is set, reject any approval whose FromListId statically includes Mint.
+		// Custom stored address list IDs are resolved and checked by the keeper's ValidateCollectionApprovalsWithInvariants.
+		if collection.Invariants.CosmosCoinBackedPath != nil {
+			for _, collectionApproval := range collectionApprovals {
+				if includesMint, known := StaticListIdIncludesMint(collectionApproval.FromListId); known && includesMint {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "collection approval %s FromListId %q cannot include Mint address when cosmosCoinBackedPath is set", collectionApproval.ApprovalId, collectionApproval.FromListId)
+				}
+			}
+		}
 	}
 
 	return nil

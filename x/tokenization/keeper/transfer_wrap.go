@@ -190,9 +190,10 @@ func (k Keeper) HandleSpecialAddressWrapping(
 // conversion, regardless of what other collections have deposited at the shared address.
 //
 // Caveats / do NOT remove lightly:
-//   - Defense-in-depth gap: ValidateCollectionApprovalsWithInvariants does not reject
-//     from=Mint approvals at creation time on backed collections; the block only fires
-//     at transfer time. Hardening would move the check earlier.
+//   - Creation/update-time enforcement: ValidateCollectionApprovalsWithInvariants
+//     (in both types and keeper) rejects collection approvals whose FromListId
+//     includes Mint when CosmosCoinBackedPath is set, alongside the transfer-time
+//     check in ValidateTransferWithInvariants.
 //   - If a future change introduces any collection-token issuance path that bypasses the
 //     from=Mint invariant (e.g. a new message type, a cross-chain inbound mint, a relaxed
 //     invariant), the shared-address drain becomes live and this comment is no longer true.

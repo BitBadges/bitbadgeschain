@@ -3060,6 +3060,42 @@ func colonListAllValidAddresses(s string) bool {
 	}
 }
 
+// StaticListIdIncludesMint reports whether id statically resolves (without store
+// lookups) to an address list that includes the "Mint" address.
+// When known is false, id refers to a custom stored address list or unrecognized
+// expression whose membership must be resolved by the keeper via CheckAddresses.
+func StaticListIdIncludesMint(id string) (includesMint bool, known bool) {
+	if id == "" {
+		return false, false
+	}
+	inverted, cleanedId := parseListIdInversion(id)
+	if cleanedId == "" {
+		return false, false
+	}
+
+	switch {
+	case cleanedId == MintAddress:
+		return !inverted, true
+	case cleanedId == "All", cleanedId == "AllWithMint":
+		return !inverted, true
+	case cleanedId == "None":
+		return inverted, true
+	case strings.HasPrefix(cleanedId, "AllWithout"):
+		rest := cleanedId[len("AllWithout"):]
+		if rest == "" || !colonListAllValidAddresses(rest) {
+			return false, false
+		}
+		// Base list is blacklist (whitelist=false); inversion flips it to whitelist=inverted.
+		return inverted == colonListContainsMint(rest), true
+	default:
+		if !colonListAllValidAddresses(cleanedId) {
+			return false, false
+		}
+		// Base list is whitelist (whitelist=true); inversion flips it to whitelist=!inverted.
+		return (!inverted) == colonListContainsMint(cleanedId), true
+	}
+}
+
 // listIdMayIncludeMint returns true when id statically matches the "Mint" address
 // or refers to an unresolved/custom stored address list whose membership cannot be
 // determined without store access.
