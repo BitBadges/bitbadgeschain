@@ -28,9 +28,8 @@ const (
 	// Cap worker goroutines to avoid oversubscription on high-core hosts.
 	maxProofVerifyWorkers = 16
 
-	// Wave sizes amortize goroutine fan-out barriers across multi-proof batches while
-	// still bounding speculative work when an early proof succeeds in a large batch.
-	signatureParallelMinWave = 16
+	// Maximum wave sizes bound parallel dispatch granularity while incremental
+	// wave sizing keeps speculative work proportional to proofs already checked.
 	signatureParallelMaxWave = 64
 	merkleParallelWaveSize   = 32
 )
@@ -106,27 +105,25 @@ func affordableCount(rem, perItem uint64, maxItems int) int {
 	return int(q)
 }
 
-func initialSignatureWaveSize(workers int) int {
-	w := workers * 4
-	if w < signatureParallelMinWave {
-		w = signatureParallelMinWave
+func nextIncrementalWaveLen(maxWave, affordable, chargedSoFar int) int {
+	limit := chargedSoFar
+	if limit < 1 {
+		limit = 1
 	}
-	if w > signatureParallelMaxWave {
-		w = signatureParallelMaxWave
+	waveLen := maxWave
+	if affordable < waveLen {
+		waveLen = affordable
 	}
-	return w
+	if limit < waveLen {
+		waveLen = limit
+	}
+	return waveLen
 }
 
-func nextRampingWaveSize(curr, workers int) int {
-	maxWave := signatureParallelMaxWave
-	if workers*8 > maxWave {
-		maxWave = workers * 8
+func (k Keeper) recordProofVerify() {
+	if k.proofVerifyCounter != nil {
+		k.proofVerifyCounter.Add(1)
 	}
-	next := curr * 2
-	if next > maxWave {
-		return maxWave
-	}
-	return next
 }
 
 // runParallelIndexed executes pure read-only work fn(idx) for idx in [0, n) across
@@ -348,6 +345,7 @@ func (k Keeper) handleETHSecp256k1Challenge(
 			}
 			signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
 			ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+			k.recordProofVerify()
 			isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(signatureString), proof.Signature)
 			if !isValid || err != nil {
 				continue
@@ -366,18 +364,37 @@ func (k Keeper) handleETHSecp256k1Challenge(
 		}
 		candidates = append(candidates, i)
 	}
+	if len(candidates) == 0 {
+		return false
+	}
 
+	// Verify the first eligible proof serially before dispatching any parallel wave.
 	pos := 0
-	waveSize := 0
+	chargedSoFar := 0
+	{
+		proof := ethSignatureProofs[candidates[0]]
+		signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
+		ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+		chargedSoFar++
+		pos = 1
+		k.recordProofVerify()
+		isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(signatureString), proof.Signature)
+		if isValid && err == nil {
+			if k.checkAndRecordETHSignatureUse(ctx, collectionId, collectionIdStr, initiatorAddress, approverAddress, approvalLevel, approvalId, challengeId, bindPayload, transferDigest, proof) {
+				return true
+			}
+		}
+	}
+
 	for pos < len(candidates) {
 		remaining := len(candidates) - pos
 		affordable := affordableCount(gasRemaining(ctx), types.ETHSignatureRecoveryGas, remaining)
-		workers := proofVerifyWorkerCount(affordable, parallelETHSecpThreshold)
-		if workers <= 1 {
+		if proofVerifyWorkerCount(affordable, parallelETHSecpThreshold) <= 1 {
 			for ; pos < len(candidates); pos++ {
 				proof := ethSignatureProofs[candidates[pos]]
 				signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
 				ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+				k.recordProofVerify()
 				isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(signatureString), proof.Signature)
 				if !isValid || err != nil {
 					continue
@@ -389,19 +406,32 @@ func (k Keeper) handleETHSecp256k1Challenge(
 			return false
 		}
 
-		if waveSize == 0 {
-			waveSize = initialSignatureWaveSize(workers)
+		waveLen := nextIncrementalWaveLen(signatureParallelMaxWave, affordable, chargedSoFar)
+		workers := proofVerifyWorkerCount(waveLen, parallelETHSecpThreshold)
+		if workers <= 1 {
+			proof := ethSignatureProofs[candidates[pos]]
+			pos++
+			signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
+			ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+			chargedSoFar++
+			k.recordProofVerify()
+			isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(signatureString), proof.Signature)
+			if !isValid || err != nil {
+				continue
+			}
+			if k.checkAndRecordETHSignatureUse(ctx, collectionId, collectionIdStr, initiatorAddress, approverAddress, approvalLevel, approvalId, challengeId, bindPayload, transferDigest, proof) {
+				return true
+			}
+			continue
 		}
-		waveLen := waveSize
-		if waveLen > affordable {
-			waveLen = affordable
-		}
+
 		waveCandidates := candidates[pos : pos+waveLen]
 		results := make([]bool, waveLen)
 
 		runParallelIndexed(waveLen, workers, func(s int) {
 			proof := ethSignatureProofs[waveCandidates[s]]
 			signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
+			k.recordProofVerify()
 			isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(signatureString), proof.Signature)
 			results[s] = isValid && err == nil
 		})
@@ -409,6 +439,7 @@ func (k Keeper) handleETHSecp256k1Challenge(
 		for s := 0; s < waveLen; s++ {
 			proof := ethSignatureProofs[waveCandidates[s]]
 			ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+			chargedSoFar++
 			if !results[s] {
 				continue
 			}
@@ -418,7 +449,6 @@ func (k Keeper) handleETHSecp256k1Challenge(
 		}
 
 		pos += waveLen
-		waveSize = nextRampingWaveSize(waveSize, workers)
 	}
 	return false
 }
@@ -476,6 +506,7 @@ func (k Keeper) handleETHMLDSA65Challenge(
 			}
 			signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
 			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
+			k.recordProofVerify()
 			if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
 				continue
 			}
@@ -495,10 +526,10 @@ func (k Keeper) handleETHMLDSA65Challenge(
 	}
 
 	// Step 1: Consume any leading malformed-hex proofs serially until the first valid-hex
-	// proof triggers the single lazy ML-DSA-65 public key unpack.
+	// proof triggers the single lazy ML-DSA-65 public key unpack, then verify that first
+	// proof serially before dispatching any parallel wave.
 	pos := 0
-	firstValidPos := -1
-	var firstSigBytes []byte
+	chargedSoFar := 0
 	for pos < len(candidates) {
 		proof := ethSignatureProofs[candidates[pos]]
 		ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
@@ -520,8 +551,17 @@ func (k Keeper) handleETHMLDSA65Challenge(
 		}
 		mldsaPubKey = parsed
 		mldsaPubKeyParsed = true
-		firstValidPos = pos
-		firstSigBytes = sigBytes
+
+		signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
+		ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
+		chargedSoFar++
+		pos++
+		k.recordProofVerify()
+		if mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
+			if k.checkAndRecordETHSignatureUse(ctx, collectionId, collectionIdStr, initiatorAddress, approverAddress, approvalLevel, approvalId, challengeId, bindPayload, transferDigest, proof) {
+				return true, "", nil
+			}
+		}
 		break
 	}
 
@@ -529,40 +569,23 @@ func (k Keeper) handleETHMLDSA65Challenge(
 		return false, "", nil
 	}
 
-	// Step 2: Process remaining candidates starting at firstValidPos using ramping waves.
+	// Step 2: Process remaining candidates with incremental wave sizing bounded by
+	// proofs already verified and charged.
 	const perExtraProofGas = types.MLDSA65SignatureDecodeGas + types.MLDSA65SignatureVerifyGas
-	waveSize := 0
 	for pos < len(candidates) {
 		remaining := len(candidates) - pos
-		remGas := gasRemaining(ctx)
-		var affordable int
-		if pos == firstValidPos {
-			if remGas < types.MLDSA65SignatureVerifyGas {
-				affordable = 0
-			} else {
-				affordable = 1 + affordableCount(remGas-types.MLDSA65SignatureVerifyGas, perExtraProofGas, remaining-1)
-			}
-		} else {
-			affordable = affordableCount(remGas, perExtraProofGas, remaining)
-		}
-
-		workers := proofVerifyWorkerCount(affordable, parallelMLDSA65Threshold)
-		if workers <= 1 {
+		affordable := affordableCount(gasRemaining(ctx), perExtraProofGas, remaining)
+		if proofVerifyWorkerCount(affordable, parallelMLDSA65Threshold) <= 1 {
 			for ; pos < len(candidates); pos++ {
 				proof := ethSignatureProofs[candidates[pos]]
-				var sigBytes []byte
-				if pos == firstValidPos {
-					sigBytes = firstSigBytes
-				} else {
-					ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
-					var err error
-					sigBytes, err = types.DecodeMLDSA65SignatureHex(proof.Signature)
-					if err != nil {
-						continue
-					}
+				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
+				sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.Signature)
+				if err != nil {
+					continue
 				}
 				signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
 				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
+				k.recordProofVerify()
 				if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
 					continue
 				}
@@ -573,30 +596,40 @@ func (k Keeper) handleETHMLDSA65Challenge(
 			return false, "", nil
 		}
 
-		if waveSize == 0 {
-			waveSize = initialSignatureWaveSize(workers)
+		waveLen := nextIncrementalWaveLen(signatureParallelMaxWave, affordable, chargedSoFar)
+		workers := proofVerifyWorkerCount(waveLen, parallelMLDSA65Threshold)
+		if workers <= 1 {
+			proof := ethSignatureProofs[candidates[pos]]
+			pos++
+			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
+			sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.Signature)
+			if err != nil {
+				continue
+			}
+			signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
+			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
+			chargedSoFar++
+			k.recordProofVerify()
+			if !mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes) {
+				continue
+			}
+			if k.checkAndRecordETHSignatureUse(ctx, collectionId, collectionIdStr, initiatorAddress, approverAddress, approvalLevel, approvalId, challengeId, bindPayload, transferDigest, proof) {
+				return true, "", nil
+			}
+			continue
 		}
-		waveLen := waveSize
-		if waveLen > affordable {
-			waveLen = affordable
-		}
+
 		waveStart := pos
 		results := make([]mldsaVerifyResult, waveLen)
 
 		runParallelIndexed(waveLen, workers, func(s int) {
-			candPos := waveStart + s
-			proof := ethSignatureProofs[candidates[candPos]]
-			var sigBytes []byte
-			if candPos == firstValidPos {
-				sigBytes = firstSigBytes
-			} else {
-				var err error
-				sigBytes, err = types.DecodeMLDSA65SignatureHex(proof.Signature)
-				if err != nil {
-					return
-				}
+			proof := ethSignatureProofs[candidates[waveStart+s]]
+			sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.Signature)
+			if err != nil {
+				return
 			}
 			signatureString := ethChallengeSigMsg(bindPayload, chainID, proof.Nonce, initiatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId, transferDigest)
+			k.recordProofVerify()
 			results[s] = mldsaVerifyResult{
 				decodeOK: true,
 				verified: mldsaPubKey.VerifySignature([]byte(signatureString), sigBytes),
@@ -604,15 +637,13 @@ func (k Keeper) handleETHMLDSA65Challenge(
 		})
 
 		for s := 0; s < waveLen; s++ {
-			candPos := waveStart + s
-			proof := ethSignatureProofs[candidates[candPos]]
-			if candPos != firstValidPos {
-				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
-				if !results[s].decodeOK {
-					continue
-				}
+			proof := ethSignatureProofs[candidates[waveStart+s]]
+			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 challenge signature hex decode")
+			if !results[s].decodeOK {
+				continue
 			}
 			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 challenge signature verify")
+			chargedSoFar++
 			if !results[s].verified {
 				continue
 			}
@@ -622,7 +653,6 @@ func (k Keeper) handleETHMLDSA65Challenge(
 		}
 
 		pos += waveLen
-		waveSize = nextRampingWaveSize(waveSize, workers)
 	}
 	return false, "", nil
 }
@@ -681,6 +711,7 @@ func (k Keeper) handleMerkleNoSignerChallenge(
 				outNumIncrements = leafIndex.Sub(leftmostLeafIndex)
 			}
 			chargeMerklePathGas(ctx, expectedProofLenInt)
+			k.recordProofVerify()
 			if !verifyMerklePathPure(leafValue, root, proof.Aunts) {
 				detailedErrorStr = ""
 				continue
@@ -723,18 +754,81 @@ func (k Keeper) handleMerkleNoSignerChallenge(
 	merklePathGas := types.MerklePathBaseGas + uint64(expectedProofLenInt)*types.MerklePathStepGas
 	proofCursor := 0
 	pos := 0
+	chargedSoFar := 0
+
+	reduceSerialOne := func(targetIdx int) (done bool, valid bool, fDet string, fErr error) {
+		for ; proofCursor < targetIdx; proofCursor++ {
+			detailedErrorStr = merkleIneligibleDetailedError(merkleProofs[proofCursor], expectedProofLenInt, useCreator, creatorAddress)
+		}
+		proofCursor = targetIdx + 1
+
+		proof := merkleProofs[targetIdx]
+		detailedErrorStr = ""
+		leafValue := proof.Leaf
+		if useCreator {
+			leafValue = creatorAddress
+		}
+		var (
+			leafIndex       sdkmath.Uint
+			leafIndexLoaded bool
+		)
+		if useLeafIndexForTransferOrder {
+			leafIndex = GetLeafIndex(proof.Aunts)
+			leafIndexLoaded = true
+			if leafIndex.LT(leftmostLeafIndex) {
+				detErrMsg := fmt.Sprintf("leaf index %s is less than leftmost leaf index %s, invalid for predetermined balance calculation", leafIndex.String(), leftmostLeafIndex.String())
+				return true, false, detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			outNumIncrements = leafIndex.Sub(leftmostLeafIndex)
+		}
+		chargeMerklePathGas(ctx, expectedProofLenInt)
+		chargedSoFar++
+		k.recordProofVerify()
+		if !verifyMerklePathPure(leafValue, root, proof.Aunts) {
+			detailedErrorStr = ""
+			return false, false, "", nil
+		}
+		if !leafIndexLoaded {
+			leafIndex = GetLeafIndex(proof.Aunts)
+		}
+		useErrStr, fDet, fErr, ok := k.checkAndRecordMerkleLeafUse(ctx, collectionId, collectionIdStr, creatorAddress, approverAddress, approvalLevel, approvalId, challengeId, challenge.MaxUsesPerLeaf, leafIndex, leftmostLeafIndex, simulation)
+		if fErr != nil {
+			return true, false, fDet, fErr
+		}
+		if !ok {
+			detailedErrorStr = useErrStr
+			return false, false, "", nil
+		}
+		return true, true, "", nil
+	}
+
+	// Verify the first eligible proof serially before dispatching any parallel wave.
+	if len(eligible) > 0 {
+		done, valid, fDet, fErr := reduceSerialOne(eligible[0])
+		pos = 1
+		if done {
+			return valid, detailedErrorStr, outNumIncrements, fDet, fErr
+		}
+	}
+
 	for pos < len(eligible) {
 		remaining := len(eligible) - pos
 		affordable := affordableCount(gasRemaining(ctx), merklePathGas, remaining)
-		workers := proofVerifyWorkerCount(affordable, parallelMerkleThreshold)
-		if workers <= 1 {
+		if proofVerifyWorkerCount(affordable, parallelMerkleThreshold) <= 1 {
 			return reduceSerialFrom(proofCursor)
 		}
 
-		waveLen := merkleParallelWaveSize
-		if waveLen > affordable {
-			waveLen = affordable
+		waveLen := nextIncrementalWaveLen(merkleParallelWaveSize, affordable, chargedSoFar)
+		workers := proofVerifyWorkerCount(waveLen, parallelMerkleThreshold)
+		if workers <= 1 {
+			done, valid, fDet, fErr := reduceSerialOne(eligible[pos])
+			pos++
+			if done {
+				return valid, detailedErrorStr, outNumIncrements, fDet, fErr
+			}
+			continue
 		}
+
 		waveEligible := eligible[pos : pos+waveLen]
 		results := make([]bool, waveLen)
 
@@ -745,6 +839,7 @@ func (k Keeper) handleMerkleNoSignerChallenge(
 				if useCreator {
 					leafValue = creatorAddress
 				}
+				k.recordProofVerify()
 				results[s] = verifyMerklePathPure(leafValue, root, proof.Aunts)
 			}
 		})
@@ -772,6 +867,7 @@ func (k Keeper) handleMerkleNoSignerChallenge(
 				outNumIncrements = leafIndex.Sub(leftmostLeafIndex)
 			}
 			chargeMerklePathGas(ctx, expectedProofLenInt)
+			chargedSoFar++
 			if !results[s] {
 				detailedErrorStr = ""
 				continue
@@ -850,6 +946,7 @@ func (k Keeper) handleMerkleETHSignerChallenge(
 			}
 			leafSignatureString := merkleLeafSigMsg(algo, chainID, leafValue, creatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId)
 			ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+			k.recordProofVerify()
 			isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(leafSignatureString), leafSignature)
 			if !isValid || err != nil {
 				detailedErrorStr = "invalid leaf signature"
@@ -910,22 +1007,88 @@ func (k Keeper) handleMerkleETHSignerChallenge(
 
 	proofCursor := 0
 	pos := 0
-	waveSize := 0
+	chargedSoFar := 0
+
+	reduceSerialOne := func(targetIdx int) (done bool, valid bool, fDet string, fErr error) {
+		for ; proofCursor < targetIdx; proofCursor++ {
+			detailedErrorStr = merkleIneligibleDetailedError(merkleProofs[proofCursor], expectedProofLenInt, useCreator, creatorAddress)
+		}
+		proofCursor = targetIdx + 1
+
+		proof := merkleProofs[targetIdx]
+		detailedErrorStr = ""
+		leafValue := proof.Leaf
+		if useCreator {
+			leafValue = creatorAddress
+		}
+		leafSignatureString := merkleLeafSigMsg(algo, chainID, leafValue, creatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId)
+		ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+		chargedSoFar++
+		k.recordProofVerify()
+		isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(leafSignatureString), proof.LeafSignature)
+		if !isValid || err != nil {
+			detailedErrorStr = "invalid leaf signature"
+			return false, false, "", nil
+		}
+		var (
+			leafIndex       sdkmath.Uint
+			leafIndexLoaded bool
+		)
+		if useLeafIndexForTransferOrder {
+			leafIndex = GetLeafIndex(proof.Aunts)
+			leafIndexLoaded = true
+			if leafIndex.LT(leftmostLeafIndex) {
+				detErrMsg := fmt.Sprintf("leaf index %s is less than leftmost leaf index %s, invalid for predetermined balance calculation", leafIndex.String(), leftmostLeafIndex.String())
+				return true, false, detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			outNumIncrements = leafIndex.Sub(leftmostLeafIndex)
+		}
+		chargeMerklePathGas(ctx, expectedProofLenInt)
+		if !verifyMerklePathPure(leafValue, root, proof.Aunts) {
+			detailedErrorStr = ""
+			return false, false, "", nil
+		}
+		if !leafIndexLoaded {
+			leafIndex = GetLeafIndex(proof.Aunts)
+		}
+		useErrStr, fDet, fErr, ok := k.checkAndRecordMerkleLeafUse(ctx, collectionId, collectionIdStr, creatorAddress, approverAddress, approvalLevel, approvalId, challengeId, challenge.MaxUsesPerLeaf, leafIndex, leftmostLeafIndex, simulation)
+		if fErr != nil {
+			return true, false, fDet, fErr
+		}
+		if !ok {
+			detailedErrorStr = useErrStr
+			return false, false, "", nil
+		}
+		return true, true, "", nil
+	}
+
+	// Verify the first eligible proof serially before dispatching any parallel wave.
+	if len(eligible) > 0 {
+		done, valid, fDet, fErr := reduceSerialOne(eligible[0])
+		pos = 1
+		if done {
+			return valid, detailedErrorStr, outNumIncrements, fDet, fErr
+		}
+	}
+
 	for pos < len(eligible) {
 		remaining := len(eligible) - pos
 		affordable := affordableCount(gasRemaining(ctx), types.ETHSignatureRecoveryGas, remaining)
-		workers := proofVerifyWorkerCount(affordable, parallelETHSecpThreshold)
-		if workers <= 1 {
+		if proofVerifyWorkerCount(affordable, parallelETHSecpThreshold) <= 1 {
 			return reduceSerialFrom(proofCursor)
 		}
 
-		if waveSize == 0 {
-			waveSize = initialSignatureWaveSize(workers)
+		waveLen := nextIncrementalWaveLen(signatureParallelMaxWave, affordable, chargedSoFar)
+		workers := proofVerifyWorkerCount(waveLen, parallelETHSecpThreshold)
+		if workers <= 1 {
+			done, valid, fDet, fErr := reduceSerialOne(eligible[pos])
+			pos++
+			if done {
+				return valid, detailedErrorStr, outNumIncrements, fDet, fErr
+			}
+			continue
 		}
-		waveLen := waveSize
-		if waveLen > affordable {
-			waveLen = affordable
-		}
+
 		waveEligible := eligible[pos : pos+waveLen]
 		results := make([]ethMerkleVerifyResult, waveLen)
 
@@ -936,6 +1099,7 @@ func (k Keeper) handleMerkleETHSignerChallenge(
 				leafValue = creatorAddress
 			}
 			leafSignatureString := merkleLeafSigMsg(algo, chainID, leafValue, creatorAddress, collectionIdStr, approverAddress, approvalLevel, approvalId, challengeId)
+			k.recordProofVerify()
 			isValid, err := sigverify.VerifyEllipticCurveHexSignatureEx(ethAddress, []byte(leafSignatureString), proof.LeafSignature)
 			if !isValid || err != nil {
 				return
@@ -956,6 +1120,7 @@ func (k Keeper) handleMerkleETHSignerChallenge(
 			proof := merkleProofs[targetIdx]
 			detailedErrorStr = ""
 			ctx.GasMeter().ConsumeGas(types.ETHSignatureRecoveryGas, "ETH signature recovery")
+			chargedSoFar++
 			if !results[s].sigValid {
 				detailedErrorStr = "invalid leaf signature"
 				continue
@@ -993,7 +1158,6 @@ func (k Keeper) handleMerkleETHSignerChallenge(
 		}
 
 		pos += waveLen
-		waveSize = nextRampingWaveSize(waveSize, workers)
 	}
 
 	for ; proofCursor < len(merkleProofs); proofCursor++ {
@@ -1032,7 +1196,7 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 		mldsaLeafPubKeyParsed bool
 	)
 
-	reduceSerialFrom := func(startIdx int, preDecodedIdx int, preDecodedSig []byte) (bool, string, sdkmath.Uint, string, error) {
+	reduceSerialFrom := func(startIdx int) (bool, string, sdkmath.Uint, string, error) {
 		for idx := startIdx; idx < len(merkleProofs); idx++ {
 			proof := merkleProofs[idx]
 			detailedErrorStr = ""
@@ -1053,17 +1217,11 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 				detailedErrorStr = "invalid leaf signature"
 				continue
 			}
-			var sigBytes []byte
-			if idx == preDecodedIdx {
-				sigBytes = preDecodedSig
-			} else {
-				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 leaf signature hex decode")
-				var err error
-				sigBytes, err = types.DecodeMLDSA65SignatureHex(leafSignature)
-				if err != nil {
-					detailedErrorStr = "invalid leaf signature"
-					continue
-				}
+			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 leaf signature hex decode")
+			sigBytes, err := types.DecodeMLDSA65SignatureHex(leafSignature)
+			if err != nil {
+				detailedErrorStr = "invalid leaf signature"
+				continue
 			}
 			if !mldsaLeafPubKeyParsed {
 				ctx.GasMeter().ConsumeGas(types.MLDSA65PubKeyUnpackGas, "ML-DSA-65 pubkey unpack")
@@ -1091,6 +1249,7 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 				challengeId,
 			)
 			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 leaf signature verify")
+			k.recordProofVerify()
 			if !mldsaLeafPubKey.VerifySignature([]byte(leafSignatureString), sigBytes) {
 				detailedErrorStr = "invalid leaf signature"
 				continue
@@ -1130,14 +1289,14 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 	}
 
 	if proofVerifyWorkerCount(len(merkleProofs), parallelMLDSA65Threshold) <= 1 {
-		return reduceSerialFrom(0, -1, nil)
+		return reduceSerialFrom(0)
 	}
 
 	// Step 1: Scan serially until the first eligible proof decodes cleanly and unpacks
-	// the ML-DSA-65 leaf signer public key exactly once.
+	// the ML-DSA-65 leaf signer public key once, then verify that first proof serially
+	// before dispatching any parallel wave.
 	proofCursor := 0
-	firstValidProofIdx := -1
-	var firstSigBytes []byte
+	chargedSoFar := 0
 	for proofCursor < len(merkleProofs) {
 		proof := merkleProofs[proofCursor]
 		detailedErrorStr = ""
@@ -1180,18 +1339,64 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 		}
 		mldsaLeafPubKey = parsed
 		mldsaLeafPubKeyParsed = true
-		firstValidProofIdx = proofCursor
-		firstSigBytes = sigBytes
-		break
+
+		proofCursor++
+		leafSignatureString := types.MerkleLeafSignatureMessage(
+			chainID,
+			leafValue,
+			creatorAddress,
+			collectionIdStr,
+			approverAddress,
+			approvalLevel,
+			approvalId,
+			challengeId,
+		)
+		ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 leaf signature verify")
+		chargedSoFar++
+		k.recordProofVerify()
+		if !mldsaLeafPubKey.VerifySignature([]byte(leafSignatureString), sigBytes) {
+			detailedErrorStr = "invalid leaf signature"
+			break
+		}
+		var (
+			leafIndex       sdkmath.Uint
+			leafIndexLoaded bool
+		)
+		if useLeafIndexForTransferOrder {
+			leafIndex = GetLeafIndex(proof.Aunts)
+			leafIndexLoaded = true
+			if leafIndex.LT(leftmostLeafIndex) {
+				detErrMsg := fmt.Sprintf("leaf index %s is less than leftmost leaf index %s, invalid for predetermined balance calculation", leafIndex.String(), leftmostLeafIndex.String())
+				return false, detailedErrorStr, outNumIncrements, detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			outNumIncrements = leafIndex.Sub(leftmostLeafIndex)
+		}
+		chargeMerklePathGas(ctx, expectedProofLenInt)
+		if !verifyMerklePathPure(leafValue, root, proof.Aunts) {
+			detailedErrorStr = ""
+			break
+		}
+		if !leafIndexLoaded {
+			leafIndex = GetLeafIndex(proof.Aunts)
+		}
+		useErrStr, fDet, fErr, ok := k.checkAndRecordMerkleLeafUse(ctx, collectionId, collectionIdStr, creatorAddress, approverAddress, approvalLevel, approvalId, challengeId, challenge.MaxUsesPerLeaf, leafIndex, leftmostLeafIndex, simulation)
+		if fErr != nil {
+			return false, detailedErrorStr, outNumIncrements, fDet, fErr
+		}
+		if !ok {
+			detailedErrorStr = useErrStr
+			break
+		}
+		return true, detailedErrorStr, outNumIncrements, "", nil
 	}
 
 	if !mldsaLeafPubKeyParsed {
 		return false, detailedErrorStr, outNumIncrements, "", nil
 	}
 
-	// Collect all eligible proof indices from firstValidProofIdx onward.
-	eligible := make([]int, 0, len(merkleProofs)-firstValidProofIdx)
-	for i := firstValidProofIdx; i < len(merkleProofs); i++ {
+	// Collect all eligible proof indices after the first verified proof.
+	eligible := make([]int, 0, len(merkleProofs)-proofCursor)
+	for i := proofCursor; i < len(merkleProofs); i++ {
 		proof := merkleProofs[i]
 		if len(proof.Aunts) != expectedProofLenInt {
 			continue
@@ -1206,50 +1411,101 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 		eligible = append(eligible, i)
 	}
 
+	reduceSerialOne := func(targetIdx int) (done bool, valid bool, fDet string, fErr error) {
+		for ; proofCursor < targetIdx; proofCursor++ {
+			detailedErrorStr = merkleIneligibleDetailedError(merkleProofs[proofCursor], expectedProofLenInt, useCreator, creatorAddress)
+		}
+		proofCursor = targetIdx + 1
+
+		proof := merkleProofs[targetIdx]
+		detailedErrorStr = ""
+		ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 leaf signature hex decode")
+		sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.LeafSignature)
+		if err != nil {
+			detailedErrorStr = "invalid leaf signature"
+			return false, false, "", nil
+		}
+		leafValue := proof.Leaf
+		if useCreator {
+			leafValue = creatorAddress
+		}
+		leafSignatureString := types.MerkleLeafSignatureMessage(
+			chainID,
+			leafValue,
+			creatorAddress,
+			collectionIdStr,
+			approverAddress,
+			approvalLevel,
+			approvalId,
+			challengeId,
+		)
+		ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 leaf signature verify")
+		chargedSoFar++
+		k.recordProofVerify()
+		if !mldsaLeafPubKey.VerifySignature([]byte(leafSignatureString), sigBytes) {
+			detailedErrorStr = "invalid leaf signature"
+			return false, false, "", nil
+		}
+		var (
+			leafIndex       sdkmath.Uint
+			leafIndexLoaded bool
+		)
+		if useLeafIndexForTransferOrder {
+			leafIndex = GetLeafIndex(proof.Aunts)
+			leafIndexLoaded = true
+			if leafIndex.LT(leftmostLeafIndex) {
+				detErrMsg := fmt.Sprintf("leaf index %s is less than leftmost leaf index %s, invalid for predetermined balance calculation", leafIndex.String(), leftmostLeafIndex.String())
+				return true, false, detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			outNumIncrements = leafIndex.Sub(leftmostLeafIndex)
+		}
+		chargeMerklePathGas(ctx, expectedProofLenInt)
+		if !verifyMerklePathPure(leafValue, root, proof.Aunts) {
+			detailedErrorStr = ""
+			return false, false, "", nil
+		}
+		if !leafIndexLoaded {
+			leafIndex = GetLeafIndex(proof.Aunts)
+		}
+		useErrStr, fDet, fErr, ok := k.checkAndRecordMerkleLeafUse(ctx, collectionId, collectionIdStr, creatorAddress, approverAddress, approvalLevel, approvalId, challengeId, challenge.MaxUsesPerLeaf, leafIndex, leftmostLeafIndex, simulation)
+		if fErr != nil {
+			return true, false, fDet, fErr
+		}
+		if !ok {
+			detailedErrorStr = useErrStr
+			return false, false, "", nil
+		}
+		return true, true, "", nil
+	}
+
 	const perExtraProofGas = types.MLDSA65SignatureDecodeGas + types.MLDSA65SignatureVerifyGas
 	pos := 0
-	waveSize := 0
 	for pos < len(eligible) {
 		remaining := len(eligible) - pos
-		remGas := gasRemaining(ctx)
-		var affordable int
-		if eligible[pos] == firstValidProofIdx {
-			if remGas < types.MLDSA65SignatureVerifyGas {
-				affordable = 0
-			} else {
-				affordable = 1 + affordableCount(remGas-types.MLDSA65SignatureVerifyGas, perExtraProofGas, remaining-1)
-			}
-		} else {
-			affordable = affordableCount(remGas, perExtraProofGas, remaining)
+		affordable := affordableCount(gasRemaining(ctx), perExtraProofGas, remaining)
+		if proofVerifyWorkerCount(affordable, parallelMLDSA65Threshold) <= 1 {
+			return reduceSerialFrom(proofCursor)
 		}
 
-		workers := proofVerifyWorkerCount(affordable, parallelMLDSA65Threshold)
+		waveLen := nextIncrementalWaveLen(signatureParallelMaxWave, affordable, chargedSoFar)
+		workers := proofVerifyWorkerCount(waveLen, parallelMLDSA65Threshold)
 		if workers <= 1 {
-			return reduceSerialFrom(proofCursor, firstValidProofIdx, firstSigBytes)
+			done, valid, fDet, fErr := reduceSerialOne(eligible[pos])
+			pos++
+			if done {
+				return valid, detailedErrorStr, outNumIncrements, fDet, fErr
+			}
+			continue
 		}
 
-		if waveSize == 0 {
-			waveSize = initialSignatureWaveSize(workers)
-		}
-		waveLen := waveSize
-		if waveLen > affordable {
-			waveLen = affordable
-		}
 		waveEligible := eligible[pos : pos+waveLen]
 		results := make([]mldsaMerkleVerifyResult, waveLen)
 
 		runParallelIndexed(waveLen, workers, func(s int) {
-			proofIdx := waveEligible[s]
-			proof := merkleProofs[proofIdx]
-			var sigBytes []byte
-			if proofIdx == firstValidProofIdx {
-				sigBytes = firstSigBytes
-			} else {
-				var err error
-				sigBytes, err = types.DecodeMLDSA65SignatureHex(proof.LeafSignature)
-				if err != nil {
-					return
-				}
+			proof := merkleProofs[waveEligible[s]]
+			sigBytes, err := types.DecodeMLDSA65SignatureHex(proof.LeafSignature)
+			if err != nil {
+				return
 			}
 			leafValue := proof.Leaf
 			if useCreator {
@@ -1265,6 +1521,7 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 				approvalId,
 				challengeId,
 			)
+			k.recordProofVerify()
 			sigValid := mldsaLeafPubKey.VerifySignature([]byte(leafSignatureString), sigBytes)
 			merkleOK := false
 			if sigValid {
@@ -1286,14 +1543,13 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 
 			proof := merkleProofs[targetIdx]
 			detailedErrorStr = ""
-			if targetIdx != firstValidProofIdx {
-				ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 leaf signature hex decode")
-				if !results[s].decodeOK {
-					detailedErrorStr = "invalid leaf signature"
-					continue
-				}
+			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureDecodeGas, "ML-DSA-65 leaf signature hex decode")
+			if !results[s].decodeOK {
+				detailedErrorStr = "invalid leaf signature"
+				continue
 			}
 			ctx.GasMeter().ConsumeGas(types.MLDSA65SignatureVerifyGas, "ML-DSA-65 leaf signature verify")
+			chargedSoFar++
 			if !results[s].sigValid {
 				detailedErrorStr = "invalid leaf signature"
 				continue
@@ -1331,7 +1587,6 @@ func (k Keeper) handleMerkleMLDSA65SignerChallenge(
 		}
 
 		pos += waveLen
-		waveSize = nextRampingWaveSize(waveSize, workers)
 	}
 
 	for ; proofCursor < len(merkleProofs); proofCursor++ {

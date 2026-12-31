@@ -952,6 +952,296 @@ func TestParallelProofs_SingleProofZeroGoroutines(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestParallelProofs_IncrementalWaveSizingAndFastPath(t *testing.T) {
+	chain := app.Setup(false)
+	baseCtx := chain.NewContext(false).WithChainID("bitbadges-wave-test")
+	meta := keeper.TransferMetadata{
+		InitiatedBy:     alice,
+		ApproverAddress: "",
+		ApprovalLevel:   "collection",
+	}
+	colID := sdkmath.NewUint(1)
+
+	mldsaValidPriv, mldsaValidPub := deterministicMLDSA65Key(201)
+	mldsaWrongPriv, _ := deterministicMLDSA65Key(202)
+	ethValidPriv, ethValidAddr := deterministicETHKeyPair(t, 203)
+	ethWrongPriv, _ := deterministicETHKeyPair(t, 204)
+
+	const (
+		totalProofs = 38
+		merkleDepth = 6
+	)
+	winIndices := []int{0, 1, 2, 5, 10, 35}
+	procsToTest := []int{1, 4, 8}
+
+	// Pre-build reusable invalid and valid proof fixtures for all 5 handlers.
+	validLeaf := "wave-valid-leaf"
+	merkleRoot, validAunts := buildDeepMerkleProof(validLeaf, merkleDepth, 211)
+	wrongMerkleProofs := make([]*types.MerkleProof, totalProofs)
+	for i := 0; i < totalProofs; i++ {
+		lf := fmt.Sprintf("wave-wrong-leaf-%d", i)
+		_, aunts := buildDeepMerkleProof(lf, merkleDepth, byte(212+i))
+		wrongMerkleProofs[i] = &types.MerkleProof{Leaf: lf, Aunts: aunts}
+	}
+
+	ethApproval := &types.CollectionApproval{
+		ApprovalId: "wave-eth",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			EthSignatureChallenges: []*types.ETHSignatureChallenge{
+				{Signer: ethValidAddr, ChallengeTrackerId: "w-eth", Algorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1},
+			},
+		},
+	}
+	ethMsg := func(nonce string) string {
+		return types.ETHSignatureChallengeMessage("bitbadges-wave-test", nonce, alice, "1", "", "collection", "wave-eth", "w-eth")
+	}
+	wrongETHProofs := make([]*types.ETHSignatureProof, totalProofs)
+	for i := 0; i < totalProofs; i++ {
+		n := fmt.Sprintf("eth-wrong-%d", i)
+		sig, err := signEIP191Hex(ethWrongPriv, ethMsg(n))
+		require.NoError(t, err)
+		wrongETHProofs[i] = &types.ETHSignatureProof{Nonce: n, Signature: sig}
+	}
+	validETHSig, err := signEIP191Hex(ethValidPriv, ethMsg("eth-win"))
+	require.NoError(t, err)
+	validETHProof := &types.ETHSignatureProof{Nonce: "eth-win", Signature: validETHSig}
+
+	mldsaApproval := &types.CollectionApproval{
+		ApprovalId: "wave-mldsa",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			EthSignatureChallenges: []*types.ETHSignatureChallenge{
+				{Signer: mldsaValidPub, ChallengeTrackerId: "w-mldsa", Algorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65},
+			},
+		},
+	}
+	mldsaMsg := func(nonce string) string {
+		return types.ETHSignatureChallengeMessage("bitbadges-wave-test", nonce, alice, "1", "", "collection", "wave-mldsa", "w-mldsa")
+	}
+	wrongMLDSAProofs := make([]*types.ETHSignatureProof, totalProofs)
+	for i := 0; i < totalProofs; i++ {
+		n := fmt.Sprintf("mldsa-wrong-%d", i)
+		wrongMLDSAProofs[i] = &types.ETHSignatureProof{Nonce: n, Signature: signMLDSA65Hex(mldsaWrongPriv, mldsaMsg(n), true)}
+	}
+	validMLDSAProof := &types.ETHSignatureProof{Nonce: "mldsa-win", Signature: signMLDSA65Hex(mldsaValidPriv, mldsaMsg("mldsa-win"), true)}
+
+	merkleUnsignedApproval := &types.CollectionApproval{
+		ApprovalId: "wave-mk-u",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			MerkleChallenges: []*types.MerkleChallenge{
+				{
+					Root:                merkleRoot,
+					ExpectedProofLength: sdkmath.NewUint(merkleDepth),
+					MaxUsesPerLeaf:      sdkmath.NewUint(1),
+					ChallengeTrackerId:  "w-mk-u",
+				},
+			},
+		},
+	}
+
+	merkleETHApproval := &types.CollectionApproval{
+		ApprovalId: "wave-mk-eth",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			MerkleChallenges: []*types.MerkleChallenge{
+				{
+					Root:                merkleRoot,
+					ExpectedProofLength: sdkmath.NewUint(merkleDepth),
+					MaxUsesPerLeaf:      sdkmath.NewUint(1),
+					ChallengeTrackerId:  "w-mk-eth",
+					LeafSigner:          ethValidAddr,
+					LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ETH_SECP256K1,
+				},
+			},
+		},
+	}
+	merkleETHLeafMsg := func(leaf string) string {
+		return types.MerkleLeafSignatureMessage("bitbadges-wave-test", leaf, alice, "1", "", "collection", "wave-mk-eth", "w-mk-eth")
+	}
+	wrongMerkleETHProofs := make([]*types.MerkleProof, totalProofs)
+	for i := 0; i < totalProofs; i++ {
+		lf := fmt.Sprintf("mk-eth-wrong-%d", i)
+		sig, err := signEIP191Hex(ethWrongPriv, merkleETHLeafMsg(lf))
+		require.NoError(t, err)
+		wrongMerkleETHProofs[i] = &types.MerkleProof{Leaf: lf, Aunts: validAunts, LeafSignature: sig}
+	}
+	validMerkleETHSig, err := signEIP191Hex(ethValidPriv, merkleETHLeafMsg(validLeaf))
+	require.NoError(t, err)
+	validMerkleETHProof := &types.MerkleProof{Leaf: validLeaf, Aunts: validAunts, LeafSignature: validMerkleETHSig}
+
+	merkleMLDSAApproval := &types.CollectionApproval{
+		ApprovalId: "wave-mk-mldsa",
+		ApprovalCriteria: &types.ApprovalCriteria{
+			MerkleChallenges: []*types.MerkleChallenge{
+				{
+					Root:                merkleRoot,
+					ExpectedProofLength: sdkmath.NewUint(merkleDepth),
+					MaxUsesPerLeaf:      sdkmath.NewUint(1),
+					ChallengeTrackerId:  "w-mk-mldsa",
+					LeafSigner:          mldsaValidPub,
+					LeafSignerAlgorithm: types.SignatureAlgorithm_SIGNATURE_ALGORITHM_ML_DSA_65,
+				},
+			},
+		},
+	}
+	merkleMLDSALeafMsg := func(leaf string) string {
+		return types.MerkleLeafSignatureMessage("bitbadges-wave-test", leaf, alice, "1", "", "collection", "wave-mk-mldsa", "w-mk-mldsa")
+	}
+	wrongMerkleMLDSAProofs := make([]*types.MerkleProof, totalProofs)
+	for i := 0; i < totalProofs; i++ {
+		lf := fmt.Sprintf("mk-mldsa-wrong-%d", i)
+		wrongMerkleMLDSAProofs[i] = &types.MerkleProof{Leaf: lf, Aunts: validAunts, LeafSignature: signMLDSA65Hex(mldsaWrongPriv, merkleMLDSALeafMsg(lf), true)}
+	}
+	validMerkleMLDSAProof := &types.MerkleProof{Leaf: validLeaf, Aunts: validAunts, LeafSignature: signMLDSA65Hex(mldsaValidPriv, merkleMLDSALeafMsg(validLeaf), true)}
+
+	type handlerSpec struct {
+		name  string
+		build func(winIdx int) func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error)
+	}
+
+	handlers := []handlerSpec{
+		{
+			name: "UnsignedMerkle",
+			build: func(winIdx int) func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+				proofs := make([]*types.MerkleProof, totalProofs)
+				copy(proofs, wrongMerkleProofs)
+				proofs[winIdx] = &types.MerkleProof{Leaf: validLeaf, Aunts: validAunts}
+				return func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+					return k.HandleMerkleChallenges(ctx, colID, &types.Transfer{MerkleProofs: proofs}, merkleUnsignedApproval, meta, false)
+				}
+			},
+		},
+		{
+			name: "ETHSecp256k1",
+			build: func(winIdx int) func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+				proofs := make([]*types.ETHSignatureProof, totalProofs)
+				copy(proofs, wrongETHProofs)
+				proofs[winIdx] = validETHProof
+				return func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+					det, err := k.HandleETHSignatureChallenges(ctx, colID, &types.Transfer{EthSignatureProofs: proofs}, ethApproval, meta, nil)
+					return det, sdkmath.ZeroUint(), err
+				}
+			},
+		},
+		{
+			name: "ETHMLDSA65",
+			build: func(winIdx int) func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+				proofs := make([]*types.ETHSignatureProof, totalProofs)
+				copy(proofs, wrongMLDSAProofs)
+				proofs[winIdx] = validMLDSAProof
+				return func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+					det, err := k.HandleETHSignatureChallenges(ctx, colID, &types.Transfer{EthSignatureProofs: proofs}, mldsaApproval, meta, nil)
+					return det, sdkmath.ZeroUint(), err
+				}
+			},
+		},
+		{
+			name: "MerkleETHSigner",
+			build: func(winIdx int) func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+				proofs := make([]*types.MerkleProof, totalProofs)
+				copy(proofs, wrongMerkleETHProofs)
+				proofs[winIdx] = validMerkleETHProof
+				return func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+					return k.HandleMerkleChallenges(ctx, colID, &types.Transfer{MerkleProofs: proofs}, merkleETHApproval, meta, false)
+				}
+			},
+		},
+		{
+			name: "MerkleMLDSA65Signer",
+			build: func(winIdx int) func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+				proofs := make([]*types.MerkleProof, totalProofs)
+				copy(proofs, wrongMerkleMLDSAProofs)
+				proofs[winIdx] = validMerkleMLDSAProof
+				return func(ctx sdk.Context, k keeper.Keeper) (string, sdkmath.Uint, error) {
+					return k.HandleMerkleChallenges(ctx, colID, &types.Transfer{MerkleProofs: proofs}, merkleMLDSAApproval, meta, false)
+				}
+			},
+		},
+	}
+
+	for _, h := range handlers {
+		h := h
+		t.Run(h.name, func(t *testing.T) {
+			for _, winIdx := range winIndices {
+				winIdx := winIdx
+				runFn := h.build(winIdx)
+
+				t.Run(fmt.Sprintf("winIdx=%d", winIdx), func(t *testing.T) {
+					var baseline challengeOutcome
+					for idx, procs := range procsToTest {
+						var executed int64
+						out := runWithProcs(procs, func() challengeOutcome {
+							cachedCtx, _ := baseCtx.CacheContext()
+							runCtx := cachedCtx.WithGasMeter(storetypes.NewInfiniteGasMeter()).WithEventManager(sdk.NewEventManager())
+							instKeeper, verifyCount := keeper.WithProofVerifyCounter(*chain.TokenizationKeeper)
+							res := captureOOG(runCtx, func() (string, sdkmath.Uint, error) {
+								return runFn(runCtx, instKeeper)
+							}, nil, nil)
+							executed = verifyCount.Load()
+							return res
+						})
+						require.False(t, out.panicked, "unexpected panic at procs=%d", procs)
+						require.Empty(t, out.errStr, "expected winning proof at idx=%d to succeed", winIdx)
+
+						if idx == 0 {
+							baseline = out
+							require.Equal(t, int64(winIdx+1), executed, "serial path must execute exactly winIdx+1 verifications")
+						} else {
+							require.Equal(t, baseline, out, "parity mismatch at GOMAXPROCS=%d vs GOMAXPROCS=1", procs)
+							if winIdx == 0 {
+								require.Equal(t, int64(1), executed, "proof 0 fast path must execute zero extra verifications at GOMAXPROCS=%d", procs)
+							} else {
+								require.LessOrEqual(t, executed, int64(2*(winIdx+1)), "executed verifications must stay bounded at <= 2x checked proofs (procs=%d)", procs)
+							}
+						}
+					}
+
+					// Verify exact OOG parity at gas boundaries when proof 0 succeeds and across wave boundaries at winIdx=35.
+					if winIdx == 0 || winIdx == 35 {
+						rec := &recordingGasMeter{GasMeter: storetypes.NewInfiniteGasMeter()}
+						runWithProcs(1, func() challengeOutcome {
+							cachedCtx, _ := baseCtx.CacheContext()
+							runCtx := cachedCtx.WithGasMeter(rec).WithEventManager(sdk.NewEventManager())
+							return captureOOG(runCtx, func() (string, sdkmath.Uint, error) {
+								return runFn(runCtx, *chain.TokenizationKeeper)
+							}, nil, nil)
+						})
+						totalGas := rec.GasConsumed()
+						require.Greater(t, totalGas, uint64(0))
+
+						limits := []uint64{0, 1, totalGas - 1, totalGas}
+						if len(rec.checkpoints) > 0 {
+							firstCP := rec.checkpoints[0]
+							if firstCP > 1 {
+								limits = append(limits, firstCP-1, firstCP)
+							}
+							midCP := rec.checkpoints[len(rec.checkpoints)/2]
+							if midCP > 1 {
+								limits = append(limits, midCP-1, midCP)
+							}
+						}
+						for _, limit := range limits {
+							o1 := runWithProcs(1, func() challengeOutcome {
+								cachedCtx, _ := baseCtx.CacheContext()
+								runCtx := cachedCtx.WithGasMeter(storetypes.NewGasMeter(limit)).WithEventManager(sdk.NewEventManager())
+								return captureOOG(runCtx, func() (string, sdkmath.Uint, error) {
+									return runFn(runCtx, *chain.TokenizationKeeper)
+								}, nil, nil)
+							})
+							o4 := runWithProcs(4, func() challengeOutcome {
+								cachedCtx, _ := baseCtx.CacheContext()
+								runCtx := cachedCtx.WithGasMeter(storetypes.NewGasMeter(limit)).WithEventManager(sdk.NewEventManager())
+								return captureOOG(runCtx, func() (string, sdkmath.Uint, error) {
+									return runFn(runCtx, *chain.TokenizationKeeper)
+								}, nil, nil)
+							})
+							require.Equal(t, o1, o4, "OOG parity mismatch at winIdx=%d limit=%d", winIdx, limit)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 // --- Benchmarks (run with GOMAXPROCS=1 vs GOMAXPROCS=4 and -benchmem) ---
 
 func benchMLDSA65Batch(b *testing.B, n int) {

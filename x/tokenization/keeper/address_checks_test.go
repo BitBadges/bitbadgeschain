@@ -510,6 +510,10 @@ func (m *mockGammKeeper) HasPoolForDenomPrefix(ctx sdk.Context, denomPrefix stri
 	return false, nil
 }
 
+func (m *mockGammKeeper) HasPoolForCollectionDenom(ctx sdk.Context, collectionId uint64) (bool, error) {
+	return false, nil
+}
+
 func (m *mockGammKeeper) GetPool(ctx sdk.Context, poolId uint64) (poolmanagertypes.PoolI, error) {
 	for addr, id := range m.pools {
 		if id == poolId {

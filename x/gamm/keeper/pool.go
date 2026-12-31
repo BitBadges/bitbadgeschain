@@ -10,6 +10,7 @@ import (
 	"github.com/bitbadges/bitbadgeschain/x/gamm/poolmodels/balancer"
 	"github.com/bitbadges/bitbadgeschain/x/gamm/types"
 	poolmanagertypes "github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
+	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
@@ -72,6 +73,25 @@ func (k Keeper) HasPoolForDenomPrefix(ctx sdk.Context, denomPrefix string) (bool
 		}
 		for _, asset := range pool.GetTotalPoolLiquidity(ctx) {
 			if strings.HasPrefix(asset.Denom, denomPrefix) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// HasPoolForCollectionDenom reports whether any existing pool holds a wrapped or alias
+// tokenization denom whose parsed collection ID matches collectionId.
+func (k Keeper) HasPoolForCollectionDenom(ctx sdk.Context, collectionId uint64) (bool, error) {
+	iterator := k.iterator(ctx, types.KeyPrefixPools)
+	defer iterator.Close()
+	for ; iterator.Valid(); iterator.Next() {
+		pool, err := k.UnmarshalPool(iterator.Value())
+		if err != nil {
+			return false, err
+		}
+		for _, asset := range pool.GetTotalPoolLiquidity(ctx) {
+			if parsedID, ok := tokenizationkeeper.ParseDenomCollectionIdLenient(asset.Denom); ok && parsedID == collectionId {
 				return true, nil
 			}
 		}

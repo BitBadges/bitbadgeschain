@@ -102,6 +102,15 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 			return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "mint escrow still holds bank coins")
 		}
 	}
+	if k.gammKeeper != nil && collection.CollectionId.BigInt().IsUint64() {
+		used, err := k.gammKeeper.HasPoolForCollectionDenom(ctx, collection.CollectionId.Uint64())
+		if err != nil {
+			return nil, err
+		}
+		if used {
+			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "collection %s still has a tokenization denom as a pool asset", collection.CollectionId.String())
+		}
+	}
 
 	// Purge all collection-related state before deleting the collection
 	// This includes balances, approval trackers, challenge trackers, approval versions, and ETH signature trackers
