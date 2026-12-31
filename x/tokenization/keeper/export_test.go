@@ -38,6 +38,15 @@ func WithMLDSA65PubKeyUnpackCounter(k Keeper) (Keeper, *atomic.Int64) {
 	return k, count
 }
 
+// WithProofVerifyCounter returns a shallow copy of k configured to count
+// executed signature or Merkle path verifications across challenge handlers
+// without mutating package-level state or the caller's Keeper instance.
+func WithProofVerifyCounter(k Keeper) (Keeper, *atomic.Int64) {
+	count := &atomic.Int64{}
+	k.proofVerifyCounter = count
+	return k, count
+}
+
 // WithGetBalancesForIdsHook temporarily overrides getBalancesForIdsFn for unit tests
 // and returns a restore function.
 func WithGetBalancesForIdsHook(

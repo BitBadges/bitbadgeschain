@@ -54,13 +54,37 @@ func splitDenomPartsZeroAlloc(denom string) (collectionIDPart string, pathPart s
 	return rest[:second], rest[second+1:], nil
 }
 
-// ParseDenomCollectionId extracts the collection ID from a tokenization denom
+// ParseDenomCollectionId extracts the canonical collection ID from a tokenization denom.
 func ParseDenomCollectionId(denom string) (uint64, error) {
 	colIDPart, _, err := splitDenomPartsZeroAlloc(denom)
 	if err != nil {
 		return 0, err
 	}
-	return strconv.ParseUint(colIDPart, 10, 64)
+	id, err := strconv.ParseUint(colIDPart, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	var buf [20]byte
+	canonical := strconv.AppendUint(buf[:0], id, 10)
+	if len(canonical) != len(colIDPart) || string(canonical) != colIDPart {
+		return 0, errorsmod.Wrapf(ErrInvalidDenomFormat, "non-canonical collection ID in denom: %s", denom)
+	}
+	return id, nil
+}
+
+// ParseDenomCollectionIdLenient extracts the collection ID from a wrapped or alias
+// tokenization denom without requiring canonical base-10 formatting. Intended for
+// read-only checks against existing pool assets during collection deletion.
+func ParseDenomCollectionIdLenient(denom string) (uint64, bool) {
+	colIDPart, _, err := splitDenomPartsZeroAlloc(denom)
+	if err != nil {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(colIDPart, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return id, true
 }
 
 // ParseDenomPath extracts the path from a tokenization denom

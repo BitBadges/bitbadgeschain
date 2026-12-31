@@ -935,3 +935,63 @@ func (s *KeeperTestSuite) TestGuardrails_BankRestrictionSharedAcrossTransferAndP
 	err = s.App.PreciseBankKeeper.SendCoins(s.Ctx, creator, recipient, sdk.NewCoins(sdk.NewInt64Coin(aliasDenom, 10)))
 	s.Require().ErrorIs(err, types.ErrTokenizationPoolOperationDisallowed)
 }
+
+func (s *KeeperTestSuite) TestPoolCreationRejectsNonCanonicalTokenizationDenoms() {
+	s.SetupTest()
+
+	creator := s.TestAccs[0]
+	colID, aliasDenom, wrapDenom, wrapperAddr := s.createGuardrailCollection(creator, "foo", "wrapfoo", nil, nil)
+	s.Require().Equal(sdkmath.NewUint(1), colID)
+	s.mintCollectionTokens(colID, creator, 100_000)
+	s.wrapCollectionTokens(colID, creator, wrapperAddr, 50_000)
+	s.FundAcc(creator, sdk.NewCoins(sdk.NewInt64Coin("ubadge", 10_000_000)))
+
+	nonCanonicalAlias := "badgeslp:01:foo"
+	nonCanonicalAlias2 := "badgeslp:001:foo"
+	nonCanonicalWrap := "badges:01:wrapfoo"
+
+	// ValidatePoolCreationAllowed rejects non-canonical collection IDs and
+	// canonical/non-canonical asset pairs referencing the same collection.
+	for _, coins := range []sdk.Coins{
+		sdk.NewCoins(sdk.NewInt64Coin(nonCanonicalAlias, 100), sdk.NewInt64Coin("ubadge", 100)),
+		sdk.NewCoins(sdk.NewInt64Coin(nonCanonicalAlias2, 100), sdk.NewInt64Coin("ubadge", 100)),
+		sdk.NewCoins(sdk.NewInt64Coin(nonCanonicalWrap, 100), sdk.NewInt64Coin("ubadge", 100)),
+		sdk.NewCoins(sdk.NewInt64Coin(aliasDenom, 100), sdk.NewInt64Coin(nonCanonicalAlias, 100)),
+		sdk.NewCoins(sdk.NewInt64Coin(wrapDenom, 100), sdk.NewInt64Coin(nonCanonicalWrap, 100)),
+	} {
+		err := s.App.GammKeeper.ValidatePoolCreationAllowed(s.Ctx, coins)
+		s.Require().ErrorIs(err, types.ErrTokenizationPoolOperationDisallowed, "expected ValidatePoolCreationAllowed to reject %s", coins.String())
+	}
+
+	// End-to-end CreatePool rejects non-canonical alias denom and duplicate canonical/non-canonical pairs.
+	_, err := s.App.PoolManagerKeeper.CreatePool(s.Ctx, balancer.NewMsgCreateBalancerPool(
+		creator,
+		balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+		[]balancer.PoolAsset{
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin(nonCanonicalAlias, 1_000)},
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("ubadge", 1_000)},
+		},
+	))
+	s.Require().ErrorIs(err, types.ErrTokenizationPoolOperationDisallowed)
+
+	_, err = s.App.PoolManagerKeeper.CreatePool(s.Ctx, balancer.NewMsgCreateBalancerPool(
+		creator,
+		balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+		[]balancer.PoolAsset{
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin(aliasDenom, 1_000)},
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin(nonCanonicalAlias, 1_000)},
+		},
+	))
+	s.Require().ErrorIs(err, types.ErrTokenizationPoolOperationDisallowed)
+
+	// Canonical alias denom still succeeds.
+	_, err = s.App.PoolManagerKeeper.CreatePool(s.Ctx, balancer.NewMsgCreateBalancerPool(
+		creator,
+		balancer.PoolParams{SwapFee: osmomath.ZeroDec(), ExitFee: osmomath.ZeroDec()},
+		[]balancer.PoolAsset{
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin(aliasDenom, 1_000)},
+			{Weight: osmomath.NewInt(1), Token: sdk.NewInt64Coin("ubadge", 1_000)},
+		},
+	))
+	s.Require().NoError(err)
+}

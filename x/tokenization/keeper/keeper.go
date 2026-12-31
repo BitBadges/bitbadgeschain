@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	approvalcriteria "github.com/bitbadges/bitbadgeschain/x/tokenization/approval_criteria"
 	"github.com/bitbadges/bitbadgeschain/x/tokenization/types"
@@ -65,6 +66,10 @@ type (
 		// Optional instance-scoped ML-DSA-65 public key parser used by tests for
 		// concurrency-safe instrumentation without mutating package-level state.
 		mldsa65PubKeyParser func([]byte) (cmtmldsa65.PubKey, error)
+
+		// Optional instance-scoped counter incremented for each executed signature or
+		// Merkle path verification in challenge handlers, used by tests.
+		proofVerifyCounter *atomic.Int64
 	}
 )
 

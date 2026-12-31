@@ -34,7 +34,7 @@ func (k Keeper) GetWrappableBalances(goCtx context.Context, req *types.QueryGetW
 
 	collectionIdStr := parts[1]
 	collectionId, err := strconv.ParseUint(collectionIdStr, 10, 64)
-	if err != nil {
+	if err != nil || strconv.FormatUint(collectionId, 10) != collectionIdStr {
 		return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid collection ID: %s", collectionIdStr)
 	}
 
