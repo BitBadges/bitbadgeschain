@@ -135,14 +135,31 @@ func NewValidatePubKeyDecorator() ValidatePubKeyDecorator {
 }
 
 func (ValidatePubKeyDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
+	if _, ok := tx.(authsigning.SigVerifiableTx); !ok {
+		return ctx, errorsmod.Wrap(errortypes.ErrTxDecode, "invalid tx type")
+	}
+
+	if err := validateTxPubKeys(tx); err != nil {
+		return ctx, err
+	}
+
+	return next(ctx, tx, simulate)
+}
+
+// validateTxPubKeys validates all non-nil public keys attached to a
+// SigVerifiableTx against the chain's supported account pubkey allowlist and
+// length invariants. Non-SigVerifiableTx transactions and nil pubkeys (such as
+// EVM transactions or repeat Cosmos transactions without inline pubkeys) are
+// skipped.
+func validateTxPubKeys(tx sdk.Tx) error {
 	sigTx, ok := tx.(authsigning.SigVerifiableTx)
 	if !ok {
-		return ctx, errorsmod.Wrap(errortypes.ErrTxDecode, "invalid tx type")
+		return nil
 	}
 
 	pubkeys, err := sigTx.GetPubKeys()
 	if err != nil {
-		return ctx, err
+		return err
 	}
 
 	for i, pk := range pubkeys {
@@ -150,11 +167,11 @@ func (ValidatePubKeyDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate b
 			continue
 		}
 		if err := validateAntePubKey(pk, 0); err != nil {
-			return ctx, errorsmod.Wrapf(errortypes.ErrInvalidPubKey, "signer %d: %s", i, err.Error())
+			return errorsmod.Wrapf(errortypes.ErrInvalidPubKey, "signer %d: %s", i, err.Error())
 		}
 	}
 
-	return next(ctx, tx, simulate)
+	return nil
 }
 
 func validateAntePubKey(pk cryptotypes.PubKey, depth int) error {

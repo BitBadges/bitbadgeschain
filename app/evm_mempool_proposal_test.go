@@ -27,6 +27,7 @@ import (
 	signingtypes "github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"github.com/cosmos/cosmos-sdk/x/authz"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 	"github.com/cosmos/gogoproto/proto"
@@ -57,6 +58,38 @@ func buildEmptyRawEthTxBytes(t *testing.T, withEthExtension bool) []byte {
 		AuthInfo: &txtypes.AuthInfo{
 			Fee: &txtypes.Fee{
 				GasLimit: 21_000,
+			},
+		},
+	}
+
+	bz, err := proto.Marshal(rawTx)
+	require.NoError(t, err)
+	return bz
+}
+
+func buildAuthzNestedEmptyRawEthTxBytes(t *testing.T, grantee sdk.AccAddress, nestingDepth int) []byte {
+	t.Helper()
+
+	innerAny, err := codectypes.NewAnyWithValue(&evmtypes.MsgEthereumTx{})
+	require.NoError(t, err)
+
+	current := innerAny
+	for i := 0; i < nestingDepth; i++ {
+		execMsg := &authz.MsgExec{
+			Grantee: grantee.String(),
+			Msgs:    []*codectypes.Any{current},
+		}
+		current, err = codectypes.NewAnyWithValue(execMsg)
+		require.NoError(t, err)
+	}
+
+	rawTx := &txtypes.Tx{
+		Body: &txtypes.TxBody{
+			Messages: []*codectypes.Any{current},
+		},
+		AuthInfo: &txtypes.AuthInfo{
+			Fee: &txtypes.Fee{
+				GasLimit: 200_000,
 			},
 		},
 	}
@@ -135,12 +168,31 @@ func TestEVMMempoolRejectsEmptyRawMsgEthereumTx(t *testing.T) {
 	t.Cleanup(func() { _ = bbApp.Close() })
 	require.NotNil(t, bbApp.EVMMempool)
 
+	granteeAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
 	cases := []struct {
-		name             string
-		withEthExtension bool
+		name    string
+		txBytes []byte
 	}{
-		{name: "without_extension_option", withEthExtension: false},
-		{name: "with_ethereum_extension_option", withEthExtension: true},
+		{
+			name:    "without_extension_option",
+			txBytes: buildEmptyRawEthTxBytes(t, false),
+		},
+		{
+			name:    "with_ethereum_extension_option",
+			txBytes: buildEmptyRawEthTxBytes(t, true),
+		},
+		{
+			name:    "nested_in_authz_msg_exec",
+			txBytes: buildAuthzNestedEmptyRawEthTxBytes(t, granteeAddr, 1),
+		},
+		{
+			name:    "deeply_nested_in_authz_msg_exec",
+			txBytes: buildAuthzNestedEmptyRawEthTxBytes(t, granteeAddr, 3),
+		},
+		{
+			name:    "authz_msg_exec_exceeding_max_nesting_depth",
+			txBytes: buildAuthzNestedEmptyRawEthTxBytes(t, granteeAddr, maxEthTxAuthzNestingDepth),
+		},
 	}
 
 	decoder := safeEVMMempoolTxDecoder(bbApp.TxDecode)
@@ -148,7 +200,7 @@ func TestEVMMempoolRejectsEmptyRawMsgEthereumTx(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			txBytes := buildEmptyRawEthTxBytes(t, tc.withEthExtension)
+			txBytes := tc.txBytes
 
 			// 1. Wrapped decoder rejects before mempool inspection.
 			var decodeErr error
@@ -271,6 +323,40 @@ func TestEVMMempoolProcessProposalValidation(t *testing.T) {
 		require.Equal(t, abci.ResponseProcessProposal_ACCEPT, res.Status)
 	})
 
+	t.Run("accepts_multi_tx_sequential_nonces_same_cosmos_sender", func(t *testing.T) {
+		seqTxs := make([][]byte, 0, 3)
+		for seq := uint64(0); seq < 3; seq++ {
+			seqTxs = append(seqTxs, buildSignedSecp256k1SendTx(
+				t, bbApp, cosmosPriv, recipientAddr,
+				cosmosAcc.GetAccountNumber(), cosmosAcc.GetSequence()+seq,
+				200_000, 2_000_000, 1_000,
+			))
+		}
+		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
+			Height: 2,
+			Time:   blockTime.Add(5 * time.Second),
+			Txs:    seqTxs,
+		})
+		require.NoError(t, err)
+		require.Equal(t, abci.ResponseProcessProposal_ACCEPT, res.Status)
+	})
+
+	t.Run("accepts_multi_tx_sequential_nonces_same_evm_sender", func(t *testing.T) {
+		// Exercises sequential nonce tracking and x/evmbank fee deductions
+		// across multiple EVM transactions from the same sender in one proposal.
+		seqEthTxs := make([][]byte, 0, 3)
+		for nonce := uint64(0); nonce < 3; nonce++ {
+			seqEthTxs = append(seqEthTxs, buildEthTx(nonce, 100_000))
+		}
+		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
+			Height: 2,
+			Time:   blockTime.Add(5 * time.Second),
+			Txs:    seqEthTxs,
+		})
+		require.NoError(t, err)
+		require.Equal(t, abci.ResponseProcessProposal_ACCEPT, res.Status)
+	})
+
 	t.Run("rejects_undecodable_tx_bytes", func(t *testing.T) {
 		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
 			Height: 2,
@@ -317,6 +403,101 @@ func TestEVMMempoolProcessProposalValidation(t *testing.T) {
 				cosmosAcc.GetAccountNumber(), cosmosAcc.GetSequence()+seq,
 				500_000, 5_000_000, 1_000,
 			))
+		}
+		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
+			Height: 2,
+			Time:   blockTime.Add(5 * time.Second),
+			Txs:    overGasTxs,
+		})
+		require.NoError(t, err)
+		require.Equal(t, abci.ResponseProcessProposal_REJECT, res.Status)
+	})
+}
+
+// TestProcessProposalValidatesWhenMempoolDisabled verifies that ProcessProposal
+// enforces identical transaction and Block.MaxGas validation even when the
+// app-side EVM mempool is disabled via mempool.max-txs=-1.
+func TestProcessProposalValidatesWhenMempoolDisabled(t *testing.T) {
+	bbApp := SetupWithAppOptions(false, map[string]interface{}{
+		sdkserver.FlagMempoolMaxTxs: -1,
+	})
+	require.Nil(t, bbApp.EVMMempool, "precondition: app-side mempool is disabled")
+
+	blockTime := time.Unix(1_700_000_000, 0).UTC()
+	ctx := bbApp.NewContext(false)
+
+	cosmosPriv := secp256k1.GenPrivKey()
+	cosmosAddr := sdk.AccAddress(cosmosPriv.PubKey().Address())
+	recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	fundCosmosAccount(t, bbApp, ctx, cosmosAddr, 5_000_000_000_000)
+
+	ethKey, ethFrom := newFundedEVMAccount(t, bbApp, ctx)
+	ethTo := ethcommon.BytesToAddress(recipientAddr.Bytes())
+
+	_, err := bbApp.FinalizeBlock(&abci.RequestFinalizeBlock{
+		Height: 1,
+		Time:   blockTime,
+	})
+	require.NoError(t, err)
+	_, err = bbApp.Commit()
+	require.NoError(t, err)
+
+	readCtx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
+	cosmosAcc := bbApp.AccountKeeper.GetAccount(readCtx, cosmosAddr)
+	require.NotNil(t, cosmosAcc)
+
+	signer := ethtypes.NewEIP155Signer(evmChainID(t))
+	buildEthTx := func(nonce uint64, gasLimit uint64) []byte {
+		signed, err := ethtypes.SignTx(
+			ethtypes.NewTransaction(nonce, ethTo, big.NewInt(0), gasLimit, testGasPrice, nil),
+			signer,
+			ethKey,
+		)
+		require.NoError(t, err)
+		return encodeEthTx(t, bbApp, signed, ethFrom)
+	}
+
+	validCosmosTx := buildSignedSecp256k1SendTx(
+		t, bbApp, cosmosPriv, recipientAddr,
+		cosmosAcc.GetAccountNumber(), cosmosAcc.GetSequence(),
+		200_000, 2_000_000, 1_000,
+	)
+	validEthTx := buildEthTx(0, 100_000)
+
+	t.Run("accepts_valid_proposal", func(t *testing.T) {
+		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
+			Height: 2,
+			Time:   blockTime.Add(5 * time.Second),
+			Txs:    [][]byte{validCosmosTx, validEthTx},
+		})
+		require.NoError(t, err)
+		require.Equal(t, abci.ResponseProcessProposal_ACCEPT, res.Status)
+	})
+
+	t.Run("rejects_invalid_tx", func(t *testing.T) {
+		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
+			Height: 2,
+			Time:   blockTime.Add(5 * time.Second),
+			Txs:    [][]byte{[]byte("invalid-tx-bytes")},
+		})
+		require.NoError(t, err)
+		require.Equal(t, abci.ResponseProcessProposal_REJECT, res.Status)
+	})
+
+	t.Run("rejects_empty_raw_eth_tx", func(t *testing.T) {
+		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
+			Height: 2,
+			Time:   blockTime.Add(5 * time.Second),
+			Txs:    [][]byte{buildEmptyRawEthTxBytes(t, true)},
+		})
+		require.NoError(t, err)
+		require.Equal(t, abci.ResponseProcessProposal_REJECT, res.Status)
+	})
+
+	t.Run("rejects_over_gas_proposal", func(t *testing.T) {
+		overGasTxs := make([][]byte, 0, 5)
+		for nonce := uint64(0); nonce < 5; nonce++ {
+			overGasTxs = append(overGasTxs, buildEthTx(nonce, 500_000))
 		}
 		res, err := bbApp.ProcessProposal(&abci.RequestProcessProposal{
 			Height: 2,
@@ -376,68 +557,142 @@ func setupSequentialBlockGasTestApp(t *testing.T, maxBlockGas int64) *App {
 // TestSequentialRunnerEnforcesBlockGasMeter verifies that under default
 // (non-parallel) app options, BaseApp's cumulative BlockGasMeter remains active
 // during FinalizeBlock and rejects transactions once cumulative gas consumption
-// exceeds ConsensusParams.Block.MaxGas.
+// exceeds ConsensusParams.Block.MaxGas for both Cosmos and EVM transactions.
 func TestSequentialRunnerEnforcesBlockGasMeter(t *testing.T) {
-	const blockMaxGas = int64(150_000)
-	const sendAmount = int64(1_000)
+	t.Run("cosmos_transactions", func(t *testing.T) {
+		const blockMaxGas = int64(150_000)
+		const sendAmount = int64(1_000)
 
-	bbApp := setupSequentialBlockGasTestApp(t, blockMaxGas)
-	blockTime := time.Unix(1_700_000_000, 0).UTC()
-	ctx := bbApp.NewContext(false)
+		bbApp := setupSequentialBlockGasTestApp(t, blockMaxGas)
+		blockTime := time.Unix(1_700_000_000, 0).UTC()
+		ctx := bbApp.NewContext(false)
 
-	senderPriv := secp256k1.GenPrivKey()
-	senderAddr := sdk.AccAddress(senderPriv.PubKey().Address())
-	recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
-	fundCosmosAccount(t, bbApp, ctx, senderAddr, 5_000_000_000_000)
+		senderPriv := secp256k1.GenPrivKey()
+		senderAddr := sdk.AccAddress(senderPriv.PubKey().Address())
+		recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+		fundCosmosAccount(t, bbApp, ctx, senderAddr, 5_000_000_000_000)
 
-	senderAcc := bbApp.AccountKeeper.GetAccount(ctx, senderAddr)
-	require.NotNil(t, senderAcc)
+		senderAcc := bbApp.AccountKeeper.GetAccount(ctx, senderAddr)
+		require.NotNil(t, senderAcc)
 
-	// Build 5 valid sequential Cosmos MsgSend txs, each under blockMaxGas on
-	// its own (gasLimit 140_000, actual gas ~60-85k), so the first tx(s) succeed
-	// while later txs in the same block hit the cumulative 150_000 Block.MaxGas limit.
-	const numTxs = 5
-	rawTxs := make([][]byte, 0, numTxs)
-	for seq := uint64(0); seq < numTxs; seq++ {
-		rawTxs = append(rawTxs, buildSignedSecp256k1SendTx(
-			t, bbApp, senderPriv, recipientAddr,
-			senderAcc.GetAccountNumber(), senderAcc.GetSequence()+seq,
-			140_000, 2_000_000, sendAmount,
-		))
-	}
+		// Build 5 valid sequential Cosmos MsgSend txs, each under blockMaxGas on
+		// its own (gasLimit 140_000, actual gas ~60-85k), so the first tx(s) succeed
+		// while later txs in the same block hit the cumulative 150_000 Block.MaxGas limit.
+		const numTxs = 5
+		rawTxs := make([][]byte, 0, numTxs)
+		for seq := uint64(0); seq < numTxs; seq++ {
+			rawTxs = append(rawTxs, buildSignedSecp256k1SendTx(
+				t, bbApp, senderPriv, recipientAddr,
+				senderAcc.GetAccountNumber(), senderAcc.GetSequence()+seq,
+				140_000, 2_000_000, sendAmount,
+			))
+		}
 
-	res, err := bbApp.FinalizeBlock(&abci.RequestFinalizeBlock{
-		Height: 1,
-		Time:   blockTime,
-		Txs:    rawTxs,
+		res, err := bbApp.FinalizeBlock(&abci.RequestFinalizeBlock{
+			Height: 1,
+			Time:   blockTime,
+			Txs:    rawTxs,
+		})
+		require.NoError(t, err)
+		require.Len(t, res.TxResults, numTxs)
+		_, err = bbApp.Commit()
+		require.NoError(t, err)
+
+		var succeeded int
+		var outOfGas int
+		var cumulativeSuccessGas int64
+		for i, txRes := range res.TxResults {
+			if txRes.Code == 0 {
+				succeeded++
+				cumulativeSuccessGas += txRes.GasUsed
+			} else {
+				require.Equal(t, sdkerrors.ErrOutOfGas.ABCICode(), txRes.Code,
+					"tx %d expected ErrOutOfGas after exhausting Block.MaxGas, got code=%d log=%s",
+					i, txRes.Code, txRes.Log)
+				outOfGas++
+			}
+		}
+
+		require.GreaterOrEqual(t, succeeded, 1, "at least one tx must fit within Block.MaxGas")
+		require.GreaterOrEqual(t, outOfGas, 1, "subsequent txs must fail with ErrOutOfGas once Block.MaxGas is exhausted")
+		require.LessOrEqual(t, cumulativeSuccessGas, blockMaxGas,
+			"total gas used by succeeded txs must not exceed Block.MaxGas")
+
+		postCtx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
+		gotBalance := bbApp.BankKeeper.GetBalance(postCtx, recipientAddr, appparams.BaseCoinUnit).Amount
+		require.Equal(t, sdkmath.NewInt(int64(succeeded)*sendAmount), gotBalance,
+			"recipient balance must reflect only the transactions that fit within Block.MaxGas")
 	})
-	require.NoError(t, err)
-	require.Len(t, res.TxResults, numTxs)
-	_, err = bbApp.Commit()
-	require.NoError(t, err)
 
-	var succeeded int
-	var outOfGas int
-	var cumulativeSuccessGas int64
-	for i, txRes := range res.TxResults {
-		if txRes.Code == 0 {
-			succeeded++
+	t.Run("evm_transactions", func(t *testing.T) {
+		// Each simple EVM transfer declares gasLimit = 50_000 and consumes
+		// 25_000 gas (21_000 intrinsic gas floored by MinGasMultiplier 0.5 * 50_000,
+		// strictly less than gasLimit). With Block.MaxGas = 80_000:
+		//   - Single-counted actual gas consumption fits exactly 3 txs (3 * 25_000 = 75_000 <= 80_000).
+		//   - Double-counted gas or gasLimit accounting (50_000/tx) would fail after 1 tx.
+		//   - Tx 3 hits Block.MaxGas during consumeBlockGas (75_000 + 25_000 > 80_000),
+		//     reverting its message execution (value transfer) after ante commits nonce 3->4.
+		//   - Tx 4 short-circuits before ante because BlockGasMeter.IsOutOfGas() is already true,
+		//     leaving the sender nonce at 4 (not 5).
+		const blockMaxGas = int64(80_000)
+		const evmTxGasLimit = uint64(50_000)
+		const expectedSingleTxGas = int64(25_000)
+		const transferUbadge = int64(1_000)
+		transferWei := new(big.Int).Mul(big.NewInt(transferUbadge), ubadgeToWeiFactor)
+
+		bbApp := setupSequentialBlockGasTestApp(t, blockMaxGas)
+		blockTime := time.Unix(1_700_000_000, 0).UTC()
+		ctx := bbApp.NewContext(false)
+
+		ethKey, ethFrom := newFundedEVMAccount(t, bbApp, ctx)
+		recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+		ethTo := ethcommon.BytesToAddress(recipientAddr.Bytes())
+		signer := ethtypes.NewEIP155Signer(evmChainID(t))
+
+		const numTxs = 5
+		rawTxs := make([][]byte, 0, numTxs)
+		for nonce := uint64(0); nonce < numTxs; nonce++ {
+			signed, err := ethtypes.SignTx(
+				ethtypes.NewTransaction(nonce, ethTo, transferWei, evmTxGasLimit, testGasPrice, nil),
+				signer,
+				ethKey,
+			)
+			require.NoError(t, err)
+			rawTxs = append(rawTxs, encodeEthTx(t, bbApp, signed, ethFrom))
+		}
+
+		res, err := bbApp.FinalizeBlock(&abci.RequestFinalizeBlock{
+			Height: 1,
+			Time:   blockTime,
+			Txs:    rawTxs,
+		})
+		require.NoError(t, err)
+		require.Len(t, res.TxResults, numTxs)
+		_, err = bbApp.Commit()
+		require.NoError(t, err)
+
+		var cumulativeSuccessGas int64
+		for i := 0; i < 3; i++ {
+			txRes := res.TxResults[i]
+			require.Equal(t, uint32(0), txRes.Code, "tx %d should succeed within Block.MaxGas: %s", i, txRes.Log)
+			require.Equal(t, expectedSingleTxGas, txRes.GasUsed, "tx %d should consume exact single-counted EVM gas (< gasLimit)", i)
+			require.Less(t, uint64(txRes.GasUsed), evmTxGasLimit)
 			cumulativeSuccessGas += txRes.GasUsed
-		} else {
+		}
+		require.Equal(t, int64(75_000), cumulativeSuccessGas)
+
+		for i := 3; i < numTxs; i++ {
+			txRes := res.TxResults[i]
 			require.Equal(t, sdkerrors.ErrOutOfGas.ABCICode(), txRes.Code,
 				"tx %d expected ErrOutOfGas after exhausting Block.MaxGas, got code=%d log=%s",
 				i, txRes.Code, txRes.Log)
-			outOfGas++
 		}
-	}
 
-	require.GreaterOrEqual(t, succeeded, 1, "at least one tx must fit within Block.MaxGas")
-	require.GreaterOrEqual(t, outOfGas, 1, "subsequent txs must fail with ErrOutOfGas once Block.MaxGas is exhausted")
-	require.LessOrEqual(t, cumulativeSuccessGas, blockMaxGas,
-		"total gas used by succeeded txs must not exceed Block.MaxGas")
-
-	postCtx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
-	gotBalance := bbApp.BankKeeper.GetBalance(postCtx, recipientAddr, appparams.BaseCoinUnit).Amount
-	require.Equal(t, sdkmath.NewInt(int64(succeeded)*sendAmount), gotBalance,
-		"recipient balance must reflect only the transactions that fit within Block.MaxGas")
+		postCtx := bbApp.NewContextLegacy(true, cmtproto.Header{Height: 1, Time: blockTime})
+		gotRecipientBal := bbApp.BankKeeper.GetBalance(postCtx, recipientAddr, appparams.BaseCoinUnit).Amount
+		require.Equal(t, sdkmath.NewInt(3*transferUbadge), gotRecipientBal,
+			"recipient balance must reflect only the 3 EVM transfers that fit within Block.MaxGas")
+		require.Equal(t, uint64(4), nonceOf(t, bbApp, ethFrom),
+			"tx 3 ante commits before block gas exhaustion while tx 4 short-circuits before ante")
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	abci "github.com/cometbft/cometbft/abci/types"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
@@ -12,6 +13,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1eth"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256r1"
 	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
+	sdkserver "github.com/cosmos/cosmos-sdk/server"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
@@ -180,4 +182,109 @@ func TestValidatePubKeyDecorator_EnforcesStrictAllowlist(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestEVMMempoolRejectsMalformedAndUnsupportedPubKeys verifies that
+// safeEVMMempoolTxDecoder rejects malformed and unsupported signer public keys
+// before transactions enter the EVMMempool InsertTx or CheckTx paths.
+func TestEVMMempoolRejectsMalformedAndUnsupportedPubKeys(t *testing.T) {
+	bbApp := SetupWithAppOptions(false, map[string]interface{}{
+		sdkserver.FlagMempoolMaxTxs: 0,
+	})
+	t.Cleanup(func() { _ = bbApp.Close() })
+	require.NotNil(t, bbApp.EVMMempool)
+
+	ctx := bbApp.NewContext(false)
+	senderAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	recipientAddr := sdk.AccAddress(secp256k1.GenPrivKey().PubKey().Address())
+	fundCosmosAccount(t, bbApp, ctx, senderAddr, 5_000_000_000_000)
+
+	sendMsg := banktypes.NewMsgSend(
+		senderAddr,
+		recipientAddr,
+		sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(1_000))),
+	)
+
+	makeTxBytesWithPubKey := func(pk cryptotypes.PubKey) []byte {
+		builder := bbApp.txConfig.NewTxBuilder()
+		require.NoError(t, builder.SetMsgs(sendMsg))
+		builder.SetGasLimit(300_000)
+		builder.SetFeeAmount(sdk.NewCoins(sdk.NewCoin(appparams.BaseCoinUnit, sdkmath.NewInt(3_000_000))))
+		require.NoError(t, builder.SetSignatures(signingtypes.SignatureV2{
+			PubKey: pk,
+			Data: &signingtypes.SingleSignatureData{
+				SignMode:  signingtypes.SignMode_SIGN_MODE_DIRECT,
+				Signature: []byte{1, 2, 3},
+			},
+			Sequence: 0,
+		}))
+		bz, err := bbApp.txConfig.TxEncoder()(builder.GetTx())
+		require.NoError(t, err)
+		return bz
+	}
+
+	makeRawLegacyMultisig := func(sub cryptotypes.PubKey) *kmultisig.LegacyAminoPubKey {
+		anyPK, err := codectypes.NewAnyWithValue(sub)
+		require.NoError(t, err)
+		return &kmultisig.LegacyAminoPubKey{
+			Threshold: 1,
+			PubKeys:   []*codectypes.Any{anyPK},
+		}
+	}
+
+	edPriv := ed25519.GenPrivKey()
+	cases := []struct {
+		name string
+		pk   cryptotypes.PubKey
+	}{
+		{
+			name: "secp256k1eth_nil_key",
+			pk:   &secp256k1eth.PubKey{Key: nil},
+		},
+		{
+			name: "secp256r1_nil_key",
+			pk:   &secp256r1.PubKey{Key: nil},
+		},
+		{
+			name: "short_mldsa65_key",
+			pk:   &mldsa65.PubKey{Key: []byte{1, 2, 3, 4}},
+		},
+		{
+			name: "ed25519_key",
+			pk:   edPriv.PubKey(),
+		},
+		{
+			name: "multisig_wrapping_secp256k1eth_nil_key",
+			pk:   makeRawLegacyMultisig(&secp256k1eth.PubKey{Key: nil}),
+		},
+		{
+			name: "multisig_wrapping_secp256r1_nil_key",
+			pk:   makeRawLegacyMultisig(&secp256r1.PubKey{Key: nil}),
+		},
+		{
+			name: "multisig_wrapping_short_mldsa65_key",
+			pk:   makeRawLegacyMultisig(&mldsa65.PubKey{Key: []byte{9, 9, 9}}),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			txBytes := makeTxBytesWithPubKey(tc.pk)
+
+			var insertErr error
+			require.NotPanics(t, func() {
+				_, insertErr = bbApp.InsertTx(&abci.RequestInsertTx{Tx: txBytes})
+			})
+			require.ErrorIs(t, insertErr, sdkerrors.ErrInvalidPubKey)
+
+			var checkErr error
+			require.NotPanics(t, func() {
+				_, checkErr = bbApp.CheckTx(&abci.RequestCheckTx{
+					Tx:   txBytes,
+					Type: abci.CheckTxType_New,
+				})
+			})
+			require.ErrorIs(t, checkErr, sdkerrors.ErrInvalidPubKey)
+		})
+	}
 }
