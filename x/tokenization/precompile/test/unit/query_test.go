@@ -448,49 +448,133 @@ func (suite *QueryTestSuite) TestGetApprovalTracker() {
 	method := suite.Precompile.ABI.Methods["getApprovalTracker"]
 	suite.Require().NotNil(method)
 
+	// Seed trackers for positive verification across collection/overall, collection/from+Mint, and incoming/to.
+	tracker := tokenizationtypes.ApprovalTracker{NumTransfers: sdkmath.NewUint(1)}
+	suite.Require().NoError(suite.TokenizationKeeper.SetApprovalTrackerInStore(
+		suite.Ctx, suite.CollectionId, "", "test-approval", "test-tracker", tracker, "collection", "overall", "",
+	))
+	suite.Require().NoError(suite.TokenizationKeeper.SetApprovalTrackerInStore(
+		suite.Ctx, suite.CollectionId, "", "test-approval", "test-tracker", tracker, "collection", "from", tokenizationtypes.MintAddress,
+	))
+	suite.Require().NoError(suite.TokenizationKeeper.SetApprovalTrackerInStore(
+		suite.Ctx, suite.CollectionId, suite.Alice.String(), "test-approval", "test-tracker", tracker, "incoming", "to", suite.Bob.String(),
+	))
+
+	zeroBech32 := sdk.AccAddress(common.Address{}.Bytes()).String()
+
 	tests := []struct {
 		name            string
 		collectionId    *big.Int
 		approvalLevel   string
-		approverAddress common.Address
+		approverAddress string
 		amountTrackerId string
 		trackerType     string
-		approvedAddress common.Address
+		approvedAddress string
 		approvalId      string
 		expectError     bool
 		errorCode       tokenization.ErrorCode
 	}{
 		{
-			name:            "success",
+			name:            "success_collection_overall",
 			collectionId:    suite.CollectionId.BigInt(),
 			approvalLevel:   "collection",
-			approverAddress: suite.AliceEVM,
+			approverAddress: "",
 			amountTrackerId: "test-tracker",
 			trackerType:     "overall",
-			approvedAddress: suite.BobEVM,
+			approvedAddress: "",
 			approvalId:      "test-approval",
 			expectError:     false,
 		},
 		{
-			name:            "zero_approver_address",
+			name:            "success_collection_from_mint",
 			collectionId:    suite.CollectionId.BigInt(),
 			approvalLevel:   "collection",
-			approverAddress: common.Address{},
+			approverAddress: "",
+			amountTrackerId: "test-tracker",
+			trackerType:     "from",
+			approvedAddress: tokenizationtypes.MintAddress,
+			approvalId:      "test-approval",
+			expectError:     false,
+		},
+		{
+			name:            "success_incoming_to",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "incoming",
+			approverAddress: suite.Alice.String(),
+			amountTrackerId: "test-tracker",
+			trackerType:     "to",
+			approvedAddress: suite.Bob.String(),
+			approvalId:      "test-approval",
+			expectError:     false,
+		},
+		{
+			name:            "non_empty_approver_on_collection",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "collection",
+			approverAddress: suite.Alice.String(),
 			amountTrackerId: "test-tracker",
 			trackerType:     "overall",
-			approvedAddress: suite.BobEVM,
+			approvedAddress: "",
 			approvalId:      "test-approval",
 			expectError:     true,
 			errorCode:       tokenization.ErrorCodeInvalidInput,
 		},
 		{
-			name:            "zero_approved_address",
+			name:            "zero_approver_on_incoming",
 			collectionId:    suite.CollectionId.BigInt(),
-			approvalLevel:   "collection",
-			approverAddress: suite.AliceEVM,
+			approvalLevel:   "incoming",
+			approverAddress: zeroBech32,
+			amountTrackerId: "test-tracker",
+			trackerType:     "to",
+			approvedAddress: suite.Bob.String(),
+			approvalId:      "test-approval",
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "empty_approver_on_outgoing",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "outgoing",
+			approverAddress: "",
 			amountTrackerId: "test-tracker",
 			trackerType:     "overall",
-			approvedAddress: common.Address{},
+			approvedAddress: "",
+			approvalId:      "test-approval",
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "non_empty_approved_on_overall",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "collection",
+			approverAddress: "",
+			amountTrackerId: "test-tracker",
+			trackerType:     "overall",
+			approvedAddress: suite.Bob.String(),
+			approvalId:      "test-approval",
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "zero_approved_on_to",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "incoming",
+			approverAddress: suite.Alice.String(),
+			amountTrackerId: "test-tracker",
+			trackerType:     "to",
+			approvedAddress: zeroBech32,
+			approvalId:      "test-approval",
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "malformed_approved_on_to",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "incoming",
+			approverAddress: suite.Alice.String(),
+			amountTrackerId: "test-tracker",
+			trackerType:     "to",
+			approvedAddress: "not-a-valid-address",
 			approvalId:      "test-approval",
 			expectError:     true,
 			errorCode:       tokenization.ErrorCodeInvalidInput,
@@ -499,10 +583,10 @@ func (suite *QueryTestSuite) TestGetApprovalTracker() {
 			name:            "negative_collection_id",
 			collectionId:    big.NewInt(-1),
 			approvalLevel:   "collection",
-			approverAddress: suite.AliceEVM,
+			approverAddress: "",
 			amountTrackerId: "test-tracker",
 			trackerType:     "overall",
-			approvedAddress: suite.BobEVM,
+			approvedAddress: "",
 			approvalId:      "test-approval",
 			expectError:     true,
 			errorCode:       tokenization.ErrorCodeInvalidInput,
@@ -511,24 +595,14 @@ func (suite *QueryTestSuite) TestGetApprovalTracker() {
 
 	for _, tt := range tests {
 		suite.Run(tt.name, func() {
-			// Convert EVM addresses to Cosmos addresses
-			approverCosmos := ""
-			if tt.approverAddress != (common.Address{}) {
-				approverCosmos = sdk.AccAddress(tt.approverAddress.Bytes()).String()
-			}
-			approvedCosmos := ""
-			if tt.approvedAddress != (common.Address{}) {
-				approvedCosmos = sdk.AccAddress(tt.approvedAddress.Bytes()).String()
-			}
-
 			// Build JSON query
 			queryJson, err := helpers.BuildQueryJSON(map[string]interface{}{
 				"collectionId":    tt.collectionId.String(),
 				"approvalLevel":   tt.approvalLevel,
-				"approverAddress": approverCosmos,
+				"approverAddress": tt.approverAddress,
 				"amountTrackerId": tt.amountTrackerId,
 				"trackerType":     tt.trackerType,
-				"approvedAddress": approvedCosmos,
+				"approvedAddress": tt.approvedAddress,
 				"approvalId":      tt.approvalId,
 			})
 			suite.Require().NoError(err)
@@ -546,20 +620,15 @@ func (suite *QueryTestSuite) TestGetApprovalTracker() {
 				suite.Require().Error(err)
 				if tt.errorCode != 0 {
 					precompileErr, ok := err.(*tokenization.PrecompileError)
-					if ok {
-						suite.Equal(tt.errorCode, precompileErr.Code)
-					}
+					suite.Require().True(ok, "expected PrecompileError, got %T: %v", err, err)
+					suite.Equal(tt.errorCode, precompileErr.Code)
 				}
 			} else {
-				// Even if tracker doesn't exist, it may return empty data
-				// So we just check that no validation error occurred
-				if err == nil {
-					suite.Require().NotNil(result)
-					unpacked, err := method.Outputs.Unpack(result)
-					if err == nil {
-						suite.Require().Len(unpacked, 1)
-					}
-				}
+				suite.Require().NoError(err)
+				suite.Require().NotNil(result)
+				unpacked, err := method.Outputs.Unpack(result)
+				suite.Require().NoError(err)
+				suite.Require().Len(unpacked, 1)
 			}
 		})
 	}
@@ -895,23 +964,81 @@ func (suite *QueryTestSuite) TestGetWrappableBalances() {
 	method := suite.Precompile.ABI.Methods["getWrappableBalances"]
 	suite.Require().NotNil(method)
 
+	// Attach an alias path (aliastest) to the test collection so queries exercise
+	// real wrappable balance calculation across both badges: and badgeslp: prefixes.
+	collection, found := suite.TokenizationKeeper.GetCollectionFromStore(suite.Ctx, suite.CollectionId)
+	suite.Require().True(found)
+	fullRange := []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}}
+	oneRange := []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+	collection.AliasPaths = []*tokenizationtypes.AliasPath{
+		{
+			Denom:  "aliastest",
+			Symbol: "ALP",
+			Conversion: &tokenizationtypes.ConversionWithoutDenom{
+				SideA: &tokenizationtypes.ConversionSideA{Amount: sdkmath.NewUint(1)},
+				SideB: []*tokenizationtypes.Balance{{Amount: sdkmath.NewUint(1), TokenIds: oneRange, OwnershipTimes: fullRange}},
+			},
+		},
+	}
+	suite.Require().NoError(suite.TokenizationKeeper.SetCollectionInStore(suite.Ctx, collection, false))
+
+	wrapDenom := "badges:" + suite.CollectionId.String() + ":aliastest"
+	aliasDenom := "badgeslp:" + suite.CollectionId.String() + ":aliastest"
+
 	tests := []struct {
-		name        string
-		denom       string
-		userAddress common.Address
-		expectError bool
-		errorCode   tokenization.ErrorCode
+		name           string
+		denom          string
+		address        string
+		expectError    bool
+		errorCode      tokenization.ErrorCode
+		expectedAmount *big.Int
 	}{
 		{
-			name:        "success",
-			denom:       "stake",
-			userAddress: suite.AliceEVM,
-			expectError: false,
+			name:           "success_wrapper_denom_bech32",
+			denom:          wrapDenom,
+			address:        suite.Alice.String(),
+			expectError:    false,
+			expectedAmount: big.NewInt(10),
 		},
 		{
-			name:        "zero_address",
+			name:           "success_alias_denom_evm_hex",
+			denom:          aliasDenom,
+			address:        suite.AliceEVM.Hex(),
+			expectError:    false,
+			expectedAmount: big.NewInt(10),
+		},
+		{
+			name:        "zero_address_bech32_valid_wrapper_denom",
+			denom:       wrapDenom,
+			address:     sdk.AccAddress(common.Address{}.Bytes()).String(),
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "zero_address_hex_valid_alias_denom",
+			denom:       aliasDenom,
+			address:     common.Address{}.Hex(),
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "empty_address_valid_wrapper_denom",
+			denom:       wrapDenom,
+			address:     "",
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "malformed_address_valid_wrapper_denom",
+			denom:       wrapDenom,
+			address:     "not-a-valid-address",
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "zero_address_invalid_denom",
 			denom:       "stake",
-			userAddress: common.Address{},
+			address:     sdk.AccAddress(common.Address{}.Bytes()).String(),
 			expectError: true,
 			errorCode:   tokenization.ErrorCodeInvalidInput,
 		},
@@ -919,13 +1046,10 @@ func (suite *QueryTestSuite) TestGetWrappableBalances() {
 
 	for _, tt := range tests {
 		suite.Run(tt.name, func() {
-			// Convert EVM address to Cosmos address
-			addressCosmos := sdk.AccAddress(tt.userAddress.Bytes()).String()
-
 			// Build JSON query
 			queryJson, err := helpers.BuildQueryJSON(map[string]interface{}{
 				"denom":   tt.denom,
-				"address": addressCosmos,
+				"address": tt.address,
 			})
 			suite.Require().NoError(err)
 
@@ -942,22 +1066,23 @@ func (suite *QueryTestSuite) TestGetWrappableBalances() {
 				suite.Require().Error(err)
 				if tt.errorCode != 0 {
 					precompileErr, ok := err.(*tokenization.PrecompileError)
-					if ok {
-						suite.Equal(tt.errorCode, precompileErr.Code)
-					}
+					suite.Require().True(ok, "expected PrecompileError, got %T: %v", err, err)
+					suite.Equal(tt.errorCode, precompileErr.Code)
 				}
 			} else {
-				if err == nil {
-					suite.Require().NotNil(result)
+				suite.Require().NoError(err)
+				suite.Require().NotNil(result)
 
-					// Verify uint256 return
-					unpacked, err := method.Outputs.Unpack(result)
-					suite.Require().NoError(err)
-					suite.Require().Len(unpacked, 1)
+				// Verify uint256 return
+				unpacked, err := method.Outputs.Unpack(result)
+				suite.Require().NoError(err)
+				suite.Require().Len(unpacked, 1)
 
-					amount, ok := unpacked[0].(*big.Int)
-					suite.Require().True(ok)
-					suite.Require().NotNil(amount)
+				amount, ok := unpacked[0].(*big.Int)
+				suite.Require().True(ok)
+				suite.Require().NotNil(amount)
+				if tt.expectedAmount != nil {
+					suite.Equal(tt.expectedAmount.String(), amount.String())
 				}
 			}
 		})
@@ -1070,35 +1195,88 @@ func (suite *QueryTestSuite) TestGetVote() {
 	method := suite.Precompile.ABI.Methods["getVote"]
 	suite.Require().NotNil(method)
 
+	voteKey := tokenizationkeeper.ConstructVotingTrackerKey(
+		suite.CollectionId, "", "collection", "test-approval", "test-proposal", suite.Bob.String(),
+	)
+	suite.Require().NoError(suite.TokenizationKeeper.SetVoteInStore(suite.Ctx, voteKey, &tokenizationtypes.VoteProof{
+		ProposalId: "test-proposal",
+		Voter:      suite.Bob.String(),
+		YesWeight:  sdkmath.NewUint(100),
+		VotedAt:    sdkmath.NewUint(1),
+	}))
+	voteKeyOutgoing := tokenizationkeeper.ConstructVotingTrackerKey(
+		suite.CollectionId, suite.Alice.String(), "outgoing", "test-approval", "test-proposal", suite.Bob.String(),
+	)
+	suite.Require().NoError(suite.TokenizationKeeper.SetVoteInStore(suite.Ctx, voteKeyOutgoing, &tokenizationtypes.VoteProof{
+		ProposalId: "test-proposal",
+		Voter:      suite.Bob.String(),
+		YesWeight:  sdkmath.NewUint(100),
+		VotedAt:    sdkmath.NewUint(1),
+	}))
+
+	zeroBech32 := sdk.AccAddress(common.Address{}.Bytes()).String()
+
 	tests := []struct {
 		name            string
 		collectionId    *big.Int
 		approvalLevel   string
-		approverAddress common.Address
+		approverAddress string
 		approvalId      string
 		proposalId      string
-		voterAddress    common.Address
+		voterAddress    string
 		expectError     bool
 		errorCode       tokenization.ErrorCode
 	}{
 		{
-			name:            "success",
+			name:            "success_collection",
 			collectionId:    suite.CollectionId.BigInt(),
 			approvalLevel:   "collection",
-			approverAddress: suite.AliceEVM,
+			approverAddress: "",
 			approvalId:      "test-approval",
 			proposalId:      "test-proposal",
-			voterAddress:    suite.BobEVM,
+			voterAddress:    suite.Bob.String(),
 			expectError:     false,
 		},
 		{
-			name:            "zero_approver_address",
+			name:            "success_outgoing",
 			collectionId:    suite.CollectionId.BigInt(),
-			approvalLevel:   "collection",
-			approverAddress: common.Address{},
+			approvalLevel:   "outgoing",
+			approverAddress: suite.Alice.String(),
 			approvalId:      "test-approval",
 			proposalId:      "test-proposal",
-			voterAddress:    suite.BobEVM,
+			voterAddress:    suite.Bob.String(),
+			expectError:     false,
+		},
+		{
+			name:            "non_empty_approver_on_collection",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "collection",
+			approverAddress: suite.Alice.String(),
+			approvalId:      "test-approval",
+			proposalId:      "test-proposal",
+			voterAddress:    suite.Bob.String(),
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "zero_approver_on_incoming",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "incoming",
+			approverAddress: zeroBech32,
+			approvalId:      "test-approval",
+			proposalId:      "test-proposal",
+			voterAddress:    suite.Bob.String(),
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "empty_approver_on_outgoing",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "outgoing",
+			approverAddress: "",
+			approvalId:      "test-approval",
+			proposalId:      "test-proposal",
+			voterAddress:    suite.Bob.String(),
 			expectError:     true,
 			errorCode:       tokenization.ErrorCodeInvalidInput,
 		},
@@ -1106,10 +1284,21 @@ func (suite *QueryTestSuite) TestGetVote() {
 			name:            "zero_voter_address",
 			collectionId:    suite.CollectionId.BigInt(),
 			approvalLevel:   "collection",
-			approverAddress: suite.AliceEVM,
+			approverAddress: "",
 			approvalId:      "test-approval",
 			proposalId:      "test-proposal",
-			voterAddress:    common.Address{},
+			voterAddress:    zeroBech32,
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "malformed_voter_address",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "collection",
+			approverAddress: "",
+			approvalId:      "test-approval",
+			proposalId:      "test-proposal",
+			voterAddress:    "not-a-valid-address",
 			expectError:     true,
 			errorCode:       tokenization.ErrorCodeInvalidInput,
 		},
@@ -1117,21 +1306,14 @@ func (suite *QueryTestSuite) TestGetVote() {
 
 	for _, tt := range tests {
 		suite.Run(tt.name, func() {
-			// Convert EVM addresses to Cosmos addresses
-			approverCosmos := ""
-			if tt.approverAddress != (common.Address{}) {
-				approverCosmos = sdk.AccAddress(tt.approverAddress.Bytes()).String()
-			}
-			voterCosmos := sdk.AccAddress(tt.voterAddress.Bytes()).String()
-
 			// Build JSON query
 			queryJson, err := helpers.BuildQueryJSON(map[string]interface{}{
-				"collectionId":  tt.collectionId.String(),
-				"approvalLevel": tt.approvalLevel,
-				"approverAddress": approverCosmos,
-				"approvalId":     tt.approvalId,
-				"proposalId":     tt.proposalId,
-				"voterAddress":   voterCosmos,
+				"collectionId":    tt.collectionId.String(),
+				"approvalLevel":   tt.approvalLevel,
+				"approverAddress": tt.approverAddress,
+				"approvalId":      tt.approvalId,
+				"proposalId":      tt.proposalId,
+				"voterAddress":    tt.voterAddress,
 			})
 			suite.Require().NoError(err)
 
@@ -1148,22 +1330,20 @@ func (suite *QueryTestSuite) TestGetVote() {
 				suite.Require().Error(err)
 				if tt.errorCode != 0 {
 					precompileErr, ok := err.(*tokenization.PrecompileError)
-					if ok {
-						suite.Equal(tt.errorCode, precompileErr.Code)
-					}
+					suite.Require().True(ok, "expected PrecompileError, got %T: %v", err, err)
+					suite.Equal(tt.errorCode, precompileErr.Code)
 				}
 			} else {
-				if err == nil {
-					suite.Require().NotNil(result)
+				suite.Require().NoError(err)
+				suite.Require().NotNil(result)
 
-					// Verify protobuf encoding
-					unpacked, err := method.Outputs.Unpack(result)
-					suite.Require().NoError(err)
-					suite.Require().Len(unpacked, 1)
+				// Verify protobuf encoding
+				unpacked, err := method.Outputs.Unpack(result)
+				suite.Require().NoError(err)
+				suite.Require().Len(unpacked, 1)
 
-					_, ok := unpacked[0].([]byte)
-					suite.Require().True(ok)
-				}
+				_, ok := unpacked[0].([]byte)
+				suite.Require().True(ok)
 			}
 		})
 	}
@@ -1174,30 +1354,61 @@ func (suite *QueryTestSuite) TestGetVotes() {
 	method := suite.Precompile.ABI.Methods["getVotes"]
 	suite.Require().NotNil(method)
 
+	zeroBech32 := sdk.AccAddress(common.Address{}.Bytes()).String()
+
 	tests := []struct {
 		name            string
 		collectionId    *big.Int
 		approvalLevel   string
-		approverAddress common.Address
+		approverAddress string
 		approvalId      string
 		proposalId      string
 		expectError     bool
 		errorCode       tokenization.ErrorCode
 	}{
 		{
-			name:            "success",
+			name:            "success_collection",
 			collectionId:    suite.CollectionId.BigInt(),
 			approvalLevel:   "collection",
-			approverAddress: suite.AliceEVM,
+			approverAddress: "",
 			approvalId:      "test-approval",
 			proposalId:      "test-proposal",
 			expectError:     false,
 		},
 		{
-			name:            "zero_approver_address",
+			name:            "success_incoming",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "incoming",
+			approverAddress: suite.Alice.String(),
+			approvalId:      "test-approval",
+			proposalId:      "test-proposal",
+			expectError:     false,
+		},
+		{
+			name:            "non_empty_approver_on_collection",
 			collectionId:    suite.CollectionId.BigInt(),
 			approvalLevel:   "collection",
-			approverAddress: common.Address{},
+			approverAddress: suite.Alice.String(),
+			approvalId:      "test-approval",
+			proposalId:      "test-proposal",
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "zero_approver_on_incoming",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "incoming",
+			approverAddress: zeroBech32,
+			approvalId:      "test-approval",
+			proposalId:      "test-proposal",
+			expectError:     true,
+			errorCode:       tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:            "empty_approver_on_outgoing",
+			collectionId:    suite.CollectionId.BigInt(),
+			approvalLevel:   "outgoing",
+			approverAddress: "",
 			approvalId:      "test-approval",
 			proposalId:      "test-proposal",
 			expectError:     true,
@@ -1207,19 +1418,13 @@ func (suite *QueryTestSuite) TestGetVotes() {
 
 	for _, tt := range tests {
 		suite.Run(tt.name, func() {
-			// Convert EVM addresses to Cosmos addresses
-			approverCosmos := ""
-			if tt.approverAddress != (common.Address{}) {
-				approverCosmos = sdk.AccAddress(tt.approverAddress.Bytes()).String()
-			}
-
 			// Build JSON query
 			queryJson, err := helpers.BuildQueryJSON(map[string]interface{}{
-				"collectionId":  tt.collectionId.String(),
-				"approvalLevel": tt.approvalLevel,
-				"approverAddress": approverCosmos,
-				"approvalId":     tt.approvalId,
-				"proposalId":     tt.proposalId,
+				"collectionId":    tt.collectionId.String(),
+				"approvalLevel":   tt.approvalLevel,
+				"approverAddress": tt.approverAddress,
+				"approvalId":      tt.approvalId,
+				"proposalId":      tt.proposalId,
 			})
 			suite.Require().NoError(err)
 
@@ -1236,22 +1441,20 @@ func (suite *QueryTestSuite) TestGetVotes() {
 				suite.Require().Error(err)
 				if tt.errorCode != 0 {
 					precompileErr, ok := err.(*tokenization.PrecompileError)
-					if ok {
-						suite.Equal(tt.errorCode, precompileErr.Code)
-					}
+					suite.Require().True(ok, "expected PrecompileError, got %T: %v", err, err)
+					suite.Equal(tt.errorCode, precompileErr.Code)
 				}
 			} else {
-				if err == nil {
-					suite.Require().NotNil(result)
+				suite.Require().NoError(err)
+				suite.Require().NotNil(result)
 
-					// Verify protobuf encoding
-					unpacked, err := method.Outputs.Unpack(result)
-					suite.Require().NoError(err)
-					suite.Require().Len(unpacked, 1)
+				// Verify protobuf encoding
+				unpacked, err := method.Outputs.Unpack(result)
+				suite.Require().NoError(err)
+				suite.Require().Len(unpacked, 1)
 
-					_, ok := unpacked[0].([]byte)
-					suite.Require().True(ok)
-				}
+				_, ok := unpacked[0].([]byte)
+				suite.Require().True(ok)
 			}
 		})
 	}

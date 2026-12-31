@@ -1374,6 +1374,54 @@ func isTypedNil(v interface{}) bool {
 	}
 }
 
+// validateNonZeroBech32Address validates that addr (after EVM-to-bech32 conversion)
+// is a valid, non-empty, non-zero bech32 account address.
+func validateNonZeroBech32Address(addr string, fieldName string) error {
+	if addr == "" {
+		return ErrInvalidInput(fmt.Sprintf("%s cannot be empty or zero address", fieldName))
+	}
+	if addr == "0x0000000000000000000000000000000000000000" ||
+		addr == "0X0000000000000000000000000000000000000000" ||
+		addr == "0000000000000000000000000000000000000000" {
+		return ErrInvalidInput(fmt.Sprintf("%s cannot be zero address", fieldName))
+	}
+	accAddr, err := sdk.AccAddressFromBech32(addr)
+	if err != nil {
+		return ErrInvalidInput(fmt.Sprintf("invalid %s: expected a valid bech32 or 20-byte 0x address", fieldName))
+	}
+	if accAddr.Empty() {
+		return ErrInvalidInput(fmt.Sprintf("%s cannot be zero address", fieldName))
+	}
+	allZero := true
+	for _, b := range accAddr {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return ErrInvalidInput(fmt.Sprintf("%s cannot be zero address", fieldName))
+	}
+	return nil
+}
+
+// validateApprovalLevelAndApprover enforces approval-level-specific approverAddress rules:
+//   - "collection": approverAddress must be empty
+//   - "incoming" or "outgoing": approverAddress must be a valid non-zero bech32 address
+func validateApprovalLevelAndApprover(approvalLevel, approverAddress string) error {
+	switch approvalLevel {
+	case "collection":
+		if approverAddress != "" {
+			return ErrInvalidInput("approver address must be empty for collection approval level")
+		}
+		return nil
+	case "incoming", "outgoing":
+		return validateNonZeroBech32Address(approverAddress, "approver address")
+	default:
+		return ErrInvalidInput(fmt.Sprintf("invalid approval level: %q (expected \"collection\", \"incoming\", or \"outgoing\")", approvalLevel))
+	}
+}
+
 // validateQueryRequest validates query request inputs
 func (p Precompile) validateQueryRequest(queryReq interface{}) error {
 	switch req := queryReq.(type) {
@@ -1401,33 +1449,56 @@ func (p Precompile) validateQueryRequest(queryReq interface{}) error {
 		if collectionId.IsZero() {
 			return ErrInvalidInput("collection ID cannot be zero")
 		}
-		// Validate address
-		if req.Address == "" {
-			return ErrInvalidInput("address cannot be empty")
+		normalizedAddr, isZero, err := normalizeBalanceQueryAddress(req.Address)
+		if err != nil {
+			return err
 		}
-		// Check if address is zero (all zeros)
-		accAddr, err := sdk.AccAddressFromBech32(req.Address)
-		if err == nil {
-			// Check if it's a zero address (all bytes are zero)
-			if accAddr.Empty() {
-				return ErrInvalidInput("address cannot be zero address")
-			}
-			// Check if all bytes are zero
-			allZero := true
-			for _, b := range accAddr {
-				if b != 0 {
-					allZero = false
-					break
-				}
-			}
-			if allZero {
-				return ErrInvalidInput("address cannot be zero address")
-			}
-		}
-		// Also check if it's a hex zero address
-		if req.Address == "0x0000000000000000000000000000000000000000" || req.Address == "0000000000000000000000000000000000000000" {
+		if isZero {
 			return ErrInvalidInput("address cannot be zero address")
 		}
+		req.Address = normalizedAddr
+	case *tokenizationtypes.QueryGetWrappableBalancesRequest:
+		if req.Denom == "" {
+			return ErrInvalidInput("denom cannot be empty")
+		}
+		normalizedAddr, isZero, err := normalizeBalanceQueryAddress(req.Address)
+		if err != nil {
+			return err
+		}
+		if isZero {
+			return ErrInvalidInput("address cannot be zero address")
+		}
+		req.Address = normalizedAddr
+	case *tokenizationtypes.QueryGetBalanceForTokenRequest:
+		if req.CollectionId == "" {
+			return ErrInvalidInput("collection ID cannot be empty")
+		}
+		collectionId, err := sdkmath.ParseUint(req.CollectionId)
+		if err != nil {
+			return ErrInvalidInput(fmt.Sprintf("invalid collection ID: %s", err))
+		}
+		if collectionId.IsZero() {
+			return ErrInvalidInput("collection ID cannot be zero")
+		}
+		if req.TokenId == "" {
+			return ErrInvalidInput("token ID cannot be empty")
+		}
+		if _, err := sdkmath.ParseUint(req.TokenId); err != nil {
+			return ErrInvalidInput(fmt.Sprintf("invalid token ID: %s", err))
+		}
+		if req.Time != "" {
+			if _, err := sdkmath.ParseUint(req.Time); err != nil {
+				return ErrInvalidInput(fmt.Sprintf("invalid time: %s", err))
+			}
+		}
+		normalizedAddr, isZero, err := normalizeBalanceQueryAddress(req.Address)
+		if err != nil {
+			return err
+		}
+		if isZero {
+			return ErrInvalidInput("address cannot be zero address")
+		}
+		req.Address = normalizedAddr
 	case *tokenizationtypes.QueryGetDynamicStoreRequest:
 		// Validate store ID
 		if req.StoreId == "" {
@@ -1452,30 +1523,8 @@ func (p Precompile) validateQueryRequest(queryReq interface{}) error {
 		if storeId.IsZero() {
 			return ErrInvalidInput("store ID cannot be zero")
 		}
-		// Validate address
-		if req.Address == "" {
-			return ErrInvalidInput("address cannot be empty")
-		}
-		// Check if address is zero
-		accAddr, err := sdk.AccAddressFromBech32(req.Address)
-		if err == nil {
-			if accAddr.Empty() {
-				return ErrInvalidInput("address cannot be zero address")
-			}
-			// Check if all bytes are zero
-			allZero := true
-			for _, b := range accAddr {
-				if b != 0 {
-					allZero = false
-					break
-				}
-			}
-			if allZero {
-				return ErrInvalidInput("address cannot be zero address")
-			}
-		}
-		if req.Address == "0x0000000000000000000000000000000000000000" || req.Address == "0000000000000000000000000000000000000000" {
-			return ErrInvalidInput("address cannot be zero address")
+		if err := validateNonZeroBech32Address(req.Address, "address"); err != nil {
+			return err
 		}
 	case *tokenizationtypes.QueryGetApprovalTrackerRequest:
 		// Validate collection ID
@@ -1489,125 +1538,37 @@ func (p Precompile) validateQueryRequest(queryReq interface{}) error {
 		if collectionId.IsZero() {
 			return ErrInvalidInput("collection ID cannot be zero")
 		}
-		// Validate addresses - empty string means zero address, which is invalid
-		if req.ApproverAddress == "" {
-			return ErrInvalidInput("approver address cannot be empty or zero address")
+		if err := validateApprovalLevelAndApprover(req.ApprovalLevel, req.ApproverAddress); err != nil {
+			return err
 		}
-		accAddr, err := sdk.AccAddressFromBech32(req.ApproverAddress)
-		if err == nil {
-			if accAddr.Empty() {
-				return ErrInvalidInput("approver address cannot be zero address")
+		switch req.TrackerType {
+		case "overall":
+			if req.ApprovedAddress != "" {
+				return ErrInvalidInput("approved address must be empty for overall tracker type")
 			}
-			// Check if all bytes are zero
-			allZero := true
-			for _, b := range accAddr {
-				if b != 0 {
-					allZero = false
-					break
+		case "from":
+			if req.ApprovedAddress != tokenizationtypes.MintAddress {
+				if err := validateNonZeroBech32Address(req.ApprovedAddress, "approved address"); err != nil {
+					return err
 				}
 			}
-			if allZero {
-				return ErrInvalidInput("approver address cannot be zero address")
+		case "to", "initiatedBy":
+			if err := validateNonZeroBech32Address(req.ApprovedAddress, "approved address"); err != nil {
+				return err
 			}
-		}
-		if req.ApproverAddress == "0x0000000000000000000000000000000000000000" || req.ApproverAddress == "0000000000000000000000000000000000000000" {
-			return ErrInvalidInput("approver address cannot be zero address")
-		}
-		if req.ApprovedAddress == "" {
-			return ErrInvalidInput("approved address cannot be empty or zero address")
-		}
-		accAddr2, err := sdk.AccAddressFromBech32(req.ApprovedAddress)
-		if err == nil {
-			if accAddr2.Empty() {
-				return ErrInvalidInput("approved address cannot be zero address")
-			}
-			// Check if all bytes are zero
-			allZero := true
-			for _, b := range accAddr2 {
-				if b != 0 {
-					allZero = false
-					break
-				}
-			}
-			if allZero {
-				return ErrInvalidInput("approved address cannot be zero address")
-			}
-		}
-		if req.ApprovedAddress == "0x0000000000000000000000000000000000000000" || req.ApprovedAddress == "0000000000000000000000000000000000000000" {
-			return ErrInvalidInput("approved address cannot be zero address")
+		default:
+			return ErrInvalidInput(fmt.Sprintf("invalid tracker type: %q (expected \"overall\", \"from\", \"to\", or \"initiatedBy\")", req.TrackerType))
 		}
 	case *tokenizationtypes.QueryGetVoteRequest:
-		// Validate addresses - both are required and cannot be zero
-		if req.VoterAddress == "" {
-			return ErrInvalidInput("voter address cannot be empty or zero address")
+		if err := validateApprovalLevelAndApprover(req.ApprovalLevel, req.ApproverAddress); err != nil {
+			return err
 		}
-		accAddr, err := sdk.AccAddressFromBech32(req.VoterAddress)
-		if err == nil {
-			if accAddr.Empty() {
-				return ErrInvalidInput("voter address cannot be zero address")
-			}
-			// Check if all bytes are zero
-			allZero := true
-			for _, b := range accAddr {
-				if b != 0 {
-					allZero = false
-					break
-				}
-			}
-			if allZero {
-				return ErrInvalidInput("voter address cannot be zero address")
-			}
-		}
-		if req.VoterAddress == "0x0000000000000000000000000000000000000000" || req.VoterAddress == "0000000000000000000000000000000000000000" {
-			return ErrInvalidInput("voter address cannot be zero address")
-		}
-		if req.ApproverAddress == "" {
-			return ErrInvalidInput("approver address cannot be empty or zero address")
-		}
-		accAddr2, err := sdk.AccAddressFromBech32(req.ApproverAddress)
-		if err == nil {
-			if accAddr2.Empty() {
-				return ErrInvalidInput("approver address cannot be zero address")
-			}
-			// Check if all bytes are zero
-			allZero := true
-			for _, b := range accAddr2 {
-				if b != 0 {
-					allZero = false
-					break
-				}
-			}
-			if allZero {
-				return ErrInvalidInput("approver address cannot be zero address")
-			}
-		}
-		if req.ApproverAddress == "0x0000000000000000000000000000000000000000" || req.ApproverAddress == "0000000000000000000000000000000000000000" {
-			return ErrInvalidInput("approver address cannot be zero address")
+		if err := validateNonZeroBech32Address(req.VoterAddress, "voter address"); err != nil {
+			return err
 		}
 	case *tokenizationtypes.QueryGetVotesRequest:
-		// Validate approver address - required, cannot be empty or zero
-		if req.ApproverAddress == "" {
-			return ErrInvalidInput("approver address cannot be empty or zero address")
-		}
-		accAddr, err := sdk.AccAddressFromBech32(req.ApproverAddress)
-		if err == nil {
-			if accAddr.Empty() {
-				return ErrInvalidInput("approver address cannot be zero address")
-			}
-			// Check if all bytes are zero
-			allZero := true
-			for _, b := range accAddr {
-				if b != 0 {
-					allZero = false
-					break
-				}
-			}
-			if allZero {
-				return ErrInvalidInput("approver address cannot be zero address")
-			}
-		}
-		if req.ApproverAddress == "0x0000000000000000000000000000000000000000" || req.ApproverAddress == "0000000000000000000000000000000000000000" {
-			return ErrInvalidInput("approver address cannot be zero address")
+		if err := validateApprovalLevelAndApprover(req.ApprovalLevel, req.ApproverAddress); err != nil {
+			return err
 		}
 	case *tokenizationtypes.QueryGetChallengeTrackerRequest:
 		// Validate leaf index (should be non-negative if provided)
@@ -1898,6 +1859,9 @@ func (p Precompile) HandleGetAllReservedProtocolAddresses(ctx sdk.Context, metho
 	if err != nil {
 		return nil, WrapError(err, ErrorCodeQueryFailed, "query failed")
 	}
+	if resp == nil {
+		return nil, WrapError(fmt.Errorf("querier returned nil response"), ErrorCodeInternalError, "invalid response")
+	}
 
 	// Convert 20-byte EVM-representable Cosmos addresses to EVM addresses.
 	// Skip non-20-byte addresses (such as 32-byte module addresses) to avoid lossy truncation.
@@ -1965,6 +1929,9 @@ func (p Precompile) HandleIsAddressReservedProtocol(ctx sdk.Context, method *abi
 	resp, err := p.tokenizationKeeper.IsAddressReservedProtocol(ctx, &req)
 	if err != nil {
 		return nil, WrapError(err, ErrorCodeQueryFailed, "query failed")
+	}
+	if resp == nil {
+		return nil, WrapError(fmt.Errorf("querier returned nil response"), ErrorCodeInternalError, "invalid response")
 	}
 
 	// Return bool according to ABI
@@ -2065,16 +2032,27 @@ func (p Precompile) HandleRangesOverlap(method *abi.Method, args []interface{}) 
 		return nil, ErrInvalidInput("expected uint256 for end2")
 	}
 
+	// Inverted ranges (start > end) are empty and never overlap.
+	if start1.Cmp(end1) > 0 || start2.Cmp(end2) > 0 {
+		return method.Outputs.Pack(false)
+	}
+
 	// Ranges overlap if: start1 <= end2 && start2 <= end1
 	result := start1.Cmp(end2) <= 0 && start2.Cmp(end1) <= 0
 
 	return method.Outputs.Pack(result)
 }
 
-// parseBoundedUint256String parses a decimal string within uint256 bounds and rejects overly long digit strings.
+// parseBoundedUint256String parses an unsigned decimal string within uint256 bounds
+// and rejects signs, non-digit characters, and overly long digit strings.
 func parseBoundedUint256String(s string) (*big.Int, bool) {
 	if len(s) == 0 || len(s) > 78 {
 		return nil, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return nil, false
+		}
 	}
 	n, ok := new(big.Int).SetString(s, 10)
 	if !ok || n.Sign() < 0 || n.Cmp(MaxUint256) > 0 {
@@ -2153,17 +2131,16 @@ func (p Precompile) HandleGetBalanceForIdAndTime(ctx sdk.Context, method *abi.Me
 		return nil, ErrInvalidInput(fmt.Sprintf("invalid balances JSON: %s", err))
 	}
 
-	// Parse JSON array of balances
+	// Parse JSON array of balances (supporting both canonical "tokenIds" and legacy "badgeIds")
+	type jsonUintRange struct {
+		Start string `json:"start"`
+		End   string `json:"end"`
+	}
 	var balances []struct {
-		Amount   string `json:"amount"`
-		BadgeIds []struct {
-			Start string `json:"start"`
-			End   string `json:"end"`
-		} `json:"badgeIds"`
-		OwnershipTimes []struct {
-			Start string `json:"start"`
-			End   string `json:"end"`
-		} `json:"ownershipTimes"`
+		Amount         string          `json:"amount"`
+		TokenIds       []jsonUintRange `json:"tokenIds"`
+		BadgeIds       []jsonUintRange `json:"badgeIds"`
+		OwnershipTimes []jsonUintRange `json:"ownershipTimes"`
 	}
 
 	if err := json.Unmarshal([]byte(balancesJson), &balances); err != nil {
@@ -2173,9 +2150,14 @@ func (p Precompile) HandleGetBalanceForIdAndTime(ctx sdk.Context, method *abi.Me
 	// Sum all matching balances with uint256 overflow protection
 	total := big.NewInt(0)
 	for _, b := range balances {
-		// Check if tokenId is in badgeIds ranges
+		idRanges := b.TokenIds
+		if len(idRanges) == 0 {
+			idRanges = b.BadgeIds
+		}
+
+		// Check if tokenId is in tokenIds (or legacy badgeIds) ranges
 		tokenMatch := false
-		for _, r := range b.BadgeIds {
+		for _, r := range idRanges {
 			start, startOk := parseBoundedUint256String(r.Start)
 			end, endOk := parseBoundedUint256String(r.End)
 			if !startOk || !endOk {

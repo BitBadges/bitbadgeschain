@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	abci "github.com/cometbft/cometbft/abci/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	ethcommon "github.com/ethereum/go-ethereum/common"
 	ethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/stretchr/testify/require"
@@ -163,7 +165,7 @@ func TestPrecompileTokenizationGuardrails(t *testing.T) {
 	smPrecompileAddr := ethcommon.HexToAddress(sendmanagerprecompile.SendManagerPrecompileAddress)
 	gammPrecompileAddr := ethcommon.HexToAddress(gammprecompile.GammPrecompileAddress)
 
-	signAndSend := func(target ethcommon.Address, input []byte) {
+	signAndSend := func(target ethcommon.Address, input []byte) *abci.ExecTxResult {
 		nonce := nonceOf(t, app, from)
 		tx, signErr := ethtypes.SignTx(
 			ethtypes.NewTransaction(nonce, target, big.NewInt(0), maxTestGasLimit, testGasPrice, input),
@@ -171,26 +173,36 @@ func TestPrecompileTokenizationGuardrails(t *testing.T) {
 			key,
 		)
 		require.NoError(t, signErr)
-		deliverBlock(t, app, app.LastBlockHeight()+1, from, tx)
+		results := deliverBlock(t, app, app.LastBlockHeight()+1, from, tx)
+		require.Len(t, results, 1)
+		return results[0]
 	}
 
 	// 1. EVM 0x1003 SendManager precompile: transferring restricted LP shares MUST revert (balance unchanged)!
 	lpSendJSON := fmt.Sprintf(`{"to_address":%q,"amount":[{"denom":%q,"amount":"%s"}]}`, to.Hex(), shareDenom, gammtypes.OneShare.String())
 	lpSendInput, err := sendmanagerprecompile.ABI.Pack(sendmanagerprecompile.SendMethod, lpSendJSON)
 	require.NoError(t, err)
-	signAndSend(smPrecompileAddr, lpSendInput)
+	lpSendRes := signAndSend(smPrecompileAddr, lpSendInput)
+	lpSendEvmResp := extractEthereumTxResponse(t, lpSendRes)
+	require.NotEmpty(t, lpSendEvmResp.VmError, "0x1003 SendManager precompile must revert on restricted LP shares")
 
 	checkCtx := app.NewContext(true)
 	require.True(t, app.BankKeeper.GetBalance(checkCtx, toAcc, shareDenom).IsZero(),
 		"0x1003 SendManager precompile must not transfer restricted gamm/pool/ LP shares")
 
-	// 2. EVM 0x1002 GAMM precompile: dust-rounding exitPool MUST revert (balance unchanged)!
+	// 2. EVM 0x1002 GAMM precompile: dust-rounding exitPool MUST revert via the dust-truncation guardrail!
 	dustShares := gammtypes.InitPoolSharesSupply.QuoRaw(200) // 0.5% of 100 alias tokens -> floor(0.5) = 0
-	dustExitJSON := fmt.Sprintf(`{"pool_id":"%d","share_in_amount":"%s","token_out_mins":[]}`, poolID, dustShares.String())
+	dustExitJSON := fmt.Sprintf(`{"pool_id":%d,"share_in_amount":"%s","token_out_mins":[]}`, poolID, dustShares.String())
 	dustExitInput, err := gammprecompile.ABI.Pack(gammprecompile.ExitPoolMethod, dustExitJSON)
 	require.NoError(t, err)
 	sharesBefore := app.BankKeeper.GetBalance(checkCtx, fromAcc, shareDenom).Amount
-	signAndSend(gammPrecompileAddr, dustExitInput)
+	dustExitRes := signAndSend(gammPrecompileAddr, dustExitInput)
+	dustExitEvmResp := extractEthereumTxResponse(t, dustExitRes)
+	require.NotEmpty(t, dustExitEvmResp.VmError, "0x1002 GAMM precompile must revert on dust-rounding exitPool")
+	revertReason, unpackErr := abi.UnpackRevert(dustExitEvmResp.Ret)
+	require.NoError(t, unpackErr, "dust-rounding exitPool revert payload must decode as Error(string)")
+	require.Contains(t, revertReason, "truncated tokenization asset",
+		"revert reason must come from the dust-truncation guardrail, not JSON decoding")
 
 	checkCtx = app.NewContext(true)
 	require.Equal(t, sharesBefore.String(), app.BankKeeper.GetBalance(checkCtx, fromAcc, shareDenom).Amount.String(),
@@ -200,7 +212,9 @@ func TestPrecompileTokenizationGuardrails(t *testing.T) {
 	wrapSendJSON := fmt.Sprintf(`{"to_address":%q,"amount":[{"denom":%q,"amount":"10"}]}`, to.Hex(), wrapDenom)
 	wrapSendInput, err := sendmanagerprecompile.ABI.Pack(sendmanagerprecompile.SendMethod, wrapSendJSON)
 	require.NoError(t, err)
-	signAndSend(smPrecompileAddr, wrapSendInput)
+	wrapActiveRes := signAndSend(smPrecompileAddr, wrapSendInput)
+	wrapActiveEvmResp := extractEthereumTxResponse(t, wrapActiveRes)
+	require.Empty(t, wrapActiveEvmResp.VmError, "active wrapped coin send should succeed")
 
 	checkCtx = app.NewContext(true)
 	require.Equal(t, sdkmath.NewInt(10), app.BankKeeper.GetBalance(checkCtx, toAcc, wrapDenom).Amount,
@@ -215,7 +229,9 @@ func TestPrecompileTokenizationGuardrails(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	signAndSend(smPrecompileAddr, wrapSendInput)
+	wrapArchivedRes := signAndSend(smPrecompileAddr, wrapSendInput)
+	wrapArchivedEvmResp := extractEthereumTxResponse(t, wrapArchivedRes)
+	require.NotEmpty(t, wrapArchivedEvmResp.VmError, "archived wrapped coin send must revert")
 	checkCtx = app.NewContext(true)
 	require.Equal(t, sdkmath.NewInt(10), app.BankKeeper.GetBalance(checkCtx, toAcc, wrapDenom).Amount,
 		"0x1003 SendManager precompile must reject archived wrapped badges: coins via SendRestrictionFn")
