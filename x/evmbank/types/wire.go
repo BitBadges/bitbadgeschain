@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 
@@ -291,6 +292,9 @@ func (m *GenesisState) GetBalances() FractionalBalances {
 }
 
 func (m *GenesisState) Marshal() ([]byte, error) {
+	if m == nil {
+		return []byte{}, nil
+	}
 	var out []byte
 	for i := range m.Balances {
 		item, err := m.Balances[i].Marshal()
@@ -335,6 +339,9 @@ func (m *GenesisState) Size() int {
 }
 
 func (m *GenesisState) Unmarshal(b []byte) error {
+	if m == nil {
+		return errors.New("cannot unmarshal into nil GenesisState")
+	}
 	for len(b) > 0 {
 		num, typ, n, err := consumeField(b)
 		if err != nil {
@@ -389,6 +396,9 @@ func (*FractionalBalance) ProtoMessage()               {}
 func (*FractionalBalance) Descriptor() ([]byte, []int) { return genesisFileDescriptorGz, []int{1} }
 
 func (m *FractionalBalance) Marshal() ([]byte, error) {
+	if m == nil {
+		return []byte{}, nil
+	}
 	var out []byte
 	if len(m.Address) > 0 {
 		out = protowire.AppendTag(out, 1, protowire.BytesType)
@@ -428,6 +438,9 @@ func (m *FractionalBalance) Size() int {
 }
 
 func (m *FractionalBalance) Unmarshal(b []byte) error {
+	if m == nil {
+		return errors.New("cannot unmarshal into nil FractionalBalance")
+	}
 	for len(b) > 0 {
 		num, typ, n, err := consumeField(b)
 		if err != nil {
@@ -484,7 +497,10 @@ func (*QueryRemainderRequest) MarshalTo(_ []byte) (int, error) {
 func (*QueryRemainderRequest) MarshalToSizedBuffer(_ []byte) (int, error) {
 	return 0, nil
 }
-func (*QueryRemainderRequest) Unmarshal(b []byte) error {
+func (m *QueryRemainderRequest) Unmarshal(b []byte) error {
+	if m == nil {
+		return errors.New("cannot unmarshal into nil QueryRemainderRequest")
+	}
 	for len(b) > 0 {
 		num, typ, n, err := consumeField(b)
 		if err != nil {
@@ -510,6 +526,9 @@ func (*QueryRemainderResponse) ProtoMessage()               {}
 func (*QueryRemainderResponse) Descriptor() ([]byte, []int) { return queryFileDescriptorGz, []int{1} }
 
 func (m *QueryRemainderResponse) Marshal() ([]byte, error) {
+	if m == nil {
+		return []byte{}, nil
+	}
 	return appendCoinField(nil, 1, m.Remainder)
 }
 
@@ -538,6 +557,9 @@ func (m *QueryRemainderResponse) Size() int {
 }
 
 func (m *QueryRemainderResponse) Unmarshal(b []byte) error {
+	if m == nil {
+		return errors.New("cannot unmarshal into nil QueryRemainderResponse")
+	}
 	for len(b) > 0 {
 		num, typ, n, err := consumeField(b)
 		if err != nil {
@@ -578,7 +600,7 @@ func (*QueryFractionalBalanceRequest) ProtoMessage()               {}
 func (*QueryFractionalBalanceRequest) Descriptor() ([]byte, []int) { return queryFileDescriptorGz, []int{2} }
 
 func (m *QueryFractionalBalanceRequest) Marshal() ([]byte, error) {
-	if len(m.Address) == 0 {
+	if m == nil || len(m.Address) == 0 {
 		return []byte{}, nil
 	}
 	out := protowire.AppendTag(nil, 1, protowire.BytesType)
@@ -609,6 +631,9 @@ func (m *QueryFractionalBalanceRequest) Size() int {
 }
 
 func (m *QueryFractionalBalanceRequest) Unmarshal(b []byte) error {
+	if m == nil {
+		return errors.New("cannot unmarshal into nil QueryFractionalBalanceRequest")
+	}
 	for len(b) > 0 {
 		num, typ, n, err := consumeField(b)
 		if err != nil {
@@ -647,6 +672,9 @@ func (*QueryFractionalBalanceResponse) ProtoMessage()               {}
 func (*QueryFractionalBalanceResponse) Descriptor() ([]byte, []int) { return queryFileDescriptorGz, []int{3} }
 
 func (m *QueryFractionalBalanceResponse) Marshal() ([]byte, error) {
+	if m == nil {
+		return []byte{}, nil
+	}
 	return appendCoinField(nil, 1, m.FractionalBalance)
 }
 
@@ -675,6 +703,9 @@ func (m *QueryFractionalBalanceResponse) Size() int {
 }
 
 func (m *QueryFractionalBalanceResponse) Unmarshal(b []byte) error {
+	if m == nil {
+		return errors.New("cannot unmarshal into nil QueryFractionalBalanceResponse")
+	}
 	for len(b) > 0 {
 		num, typ, n, err := consumeField(b)
 		if err != nil {

@@ -10,7 +10,6 @@ import (
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
-	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
 	"github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 )
 
@@ -46,16 +45,15 @@ func (k Keeper) MintCoins(goCtx context.Context, moduleName string, amt sdk.Coin
 	}
 
 	if !passthrough.Empty() && extAmt.IsPositive() {
-		atomic := evmcompat.NewAtomicContext(ctx)
-		defer atomic.Rollback()
+		cacheCtx, writeCache := ctx.CacheContext()
 
-		if err := k.bk.MintCoins(atomic.Ctx(), moduleName, passthrough); err != nil {
+		if err := k.bk.MintCoins(cacheCtx, moduleName, passthrough); err != nil {
 			return err
 		}
-		if err := k.mintExtendedCoin(atomic.Ctx(), moduleName, extAmt); err != nil {
+		if err := k.mintExtendedCoin(cacheCtx, moduleName, extAmt); err != nil {
 			return err
 		}
-		atomic.Commit()
+		writeCache()
 		return nil
 	}
 
@@ -85,17 +83,24 @@ func (k Keeper) mintExtendedCoin(ctx sdk.Context, moduleName string, amt sdkmath
 		intMint = intMint.AddRaw(1)
 	}
 
+	needsTwoBankOps := intMint.IsPositive() && (carry != needReserveTopup)
+	execCtx := ctx
+	var writeCache func()
+	if needsTwoBankOps {
+		execCtx, writeCache = ctx.CacheContext()
+	}
+
 	// Case 3 (carry && !needReserveTopup): remainder covers fracMint; release 1
-	// integer coin from reserve -> moduleName.
+	// integer coin from reserve -> moduleName. Reserve must always cover this.
 	if carry && !needReserveTopup {
 		carryCoin := sdk.NewCoins(sdk.NewCoin(intDenom, sdkmath.OneInt()))
-		if err := k.bk.SendCoinsFromModuleToModule(ctx, types.ModuleName, moduleName, carryCoin); err != nil {
-			return fmt.Errorf("transfer reserve carry to %s: %w", moduleName, err)
+		if err := k.bk.SendCoinsFromModuleToModule(withInternalReserveOp(execCtx), types.ModuleName, moduleName, carryCoin); err != nil {
+			panic(fmt.Errorf("reserve insolvent while transferring carry to %s: %w", moduleName, err))
 		}
 	}
 
 	if intMint.IsPositive() {
-		if err := k.bk.MintCoins(ctx, moduleName, sdk.NewCoins(sdk.NewCoin(intDenom, intMint))); err != nil {
+		if err := k.bk.MintCoins(execCtx, moduleName, sdk.NewCoins(sdk.NewCoin(intDenom, intMint))); err != nil {
 			return err
 		}
 	}
@@ -104,17 +109,20 @@ func (k Keeper) mintExtendedCoin(ctx sdk.Context, moduleName string, amt sdkmath
 	// back the additional fractional balance.
 	if !carry && needReserveTopup {
 		reserveCoin := sdk.NewCoins(sdk.NewCoin(intDenom, sdkmath.OneInt()))
-		if err := k.bk.MintCoins(ctx, types.ModuleName, reserveCoin); err != nil {
+		if err := k.bk.MintCoins(execCtx, types.ModuleName, reserveCoin); err != nil {
 			return fmt.Errorf("mint %s for reserve: %w", reserveCoin, err)
 		}
 	}
 
 	if !newFrac.Equal(prevFrac) {
-		k.SetFractionalBalance(ctx, moduleAddr, newFrac)
-		types.EmitEventFractionalBalanceChange(ctx, moduleAddr, prevFrac, newFrac)
+		k.SetFractionalBalance(execCtx, moduleAddr, newFrac)
+		types.EmitEventFractionalBalanceChange(execCtx, moduleAddr, prevFrac, newFrac)
 	}
 	if !newRem.Equal(prevRem) {
-		k.SetRemainderAmount(ctx, newRem)
+		k.SetRemainderAmount(execCtx, newRem)
+	}
+	if writeCache != nil {
+		writeCache()
 	}
 	return nil
 }
@@ -151,16 +159,15 @@ func (k Keeper) BurnCoins(goCtx context.Context, moduleName string, amt sdk.Coin
 	}
 
 	if !passthrough.Empty() && extAmt.IsPositive() {
-		atomic := evmcompat.NewAtomicContext(ctx)
-		defer atomic.Rollback()
+		cacheCtx, writeCache := ctx.CacheContext()
 
-		if err := k.bk.BurnCoins(atomic.Ctx(), moduleName, passthrough); err != nil {
+		if err := k.bk.BurnCoins(cacheCtx, moduleName, passthrough); err != nil {
 			return err
 		}
-		if err := k.burnExtendedCoin(atomic.Ctx(), moduleName, extAmt); err != nil {
+		if err := k.burnExtendedCoin(cacheCtx, moduleName, extAmt); err != nil {
 			return err
 		}
-		atomic.Commit()
+		writeCache()
 		return nil
 	}
 
@@ -199,9 +206,16 @@ func (k Keeper) burnExtendedCoin(ctx sdk.Context, moduleName string, amt sdkmath
 		intBurn = intBurn.AddRaw(1)
 	}
 
+	needsTwoBankOps := intBurn.IsPositive() && (needsBorrow != overflowingRem)
+	execCtx := ctx
+	var writeCache func()
+	if needsTwoBankOps {
+		execCtx, writeCache = ctx.CacheContext()
+	}
+
 	// Burn module's integer coins first so any error aborts before touching reserve.
 	if intBurn.IsPositive() {
-		if err := k.bk.BurnCoins(ctx, moduleName, sdk.NewCoins(sdk.NewCoin(intDenom, intBurn))); err != nil {
+		if err := k.bk.BurnCoins(execCtx, moduleName, sdk.NewCoins(sdk.NewCoin(intDenom, intBurn))); err != nil {
 			return k.rewriteInsufficientFunds(ctx, moduleAddr, amt, err)
 		}
 	}
@@ -210,26 +224,29 @@ func (k Keeper) burnExtendedCoin(ctx sdk.Context, moduleName string, amt sdkmath
 	// moduleName -> reserve to back the borrowed fractional balance.
 	if needsBorrow && !overflowingRem {
 		borrow := sdk.NewCoins(sdk.NewCoin(intDenom, sdkmath.OneInt()))
-		if err := k.bk.SendCoinsFromModuleToModule(ctx, moduleName, types.ModuleName, borrow); err != nil {
+		if err := k.bk.SendCoinsFromModuleToModule(withInternalReserveOp(execCtx), moduleName, types.ModuleName, borrow); err != nil {
 			return k.rewriteInsufficientFunds(ctx, moduleAddr, amt, err)
 		}
 	}
 
 	// Case 3 (!needsBorrow && overflowingRem): remainder reached 1 integer coin,
-	// burn 1 integer coin from reserve.
+	// burn 1 integer coin from reserve. Reserve must always cover this.
 	if !needsBorrow && overflowingRem {
 		reserveBurn := sdk.NewCoins(sdk.NewCoin(intDenom, sdkmath.OneInt()))
-		if err := k.bk.BurnCoins(ctx, types.ModuleName, reserveBurn); err != nil {
-			return fmt.Errorf("burn %s from reserve: %w", reserveBurn, err)
+		if err := k.bk.BurnCoins(execCtx, types.ModuleName, reserveBurn); err != nil {
+			panic(fmt.Errorf("reserve insolvent while burning %s from reserve: %w", reserveBurn, err))
 		}
 	}
 
 	if !newFrac.Equal(prevFrac) {
-		k.SetFractionalBalance(ctx, moduleAddr, newFrac)
-		types.EmitEventFractionalBalanceChange(ctx, moduleAddr, prevFrac, newFrac)
+		k.SetFractionalBalance(execCtx, moduleAddr, newFrac)
+		types.EmitEventFractionalBalanceChange(execCtx, moduleAddr, prevFrac, newFrac)
 	}
 	if !newRem.Equal(prevRem) {
-		k.SetRemainderAmount(ctx, newRem)
+		k.SetRemainderAmount(execCtx, newRem)
+	}
+	if writeCache != nil {
+		writeCache()
 	}
 	return nil
 }

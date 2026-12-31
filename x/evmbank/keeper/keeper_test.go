@@ -28,6 +28,7 @@ import (
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	"github.com/cosmos/evm/x/vm/store/snapshotmulti"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 	gogoproto "github.com/cosmos/gogoproto/proto"
 	"github.com/grpc-ecosystem/grpc-gateway/runtime"
@@ -108,11 +109,16 @@ func (m *mockAccountKeeper) GetSequence(_ context.Context, _ sdk.AccAddress) (ui
 // kvMockBankKeeper stores balances, supply, and locks inside a real KVStore so
 // CacheContext rollbacks behave identically to x/bank in production.
 type kvMockBankKeeper struct {
-	storeKey     storetypes.StoreKey
-	ak           *mockAccountKeeper
-	blocked      map[string]bool
-	sendDisabled map[string]bool
-	metadata     map[string]banktypes.Metadata
+	storeKey        storetypes.StoreKey
+	ak              *mockAccountKeeper
+	blocked         map[string]bool
+	sendDisabled    map[string]bool
+	metadata        map[string]banktypes.Metadata
+	sendRestriction func(ctx context.Context, fromAddr, toAddr sdk.AccAddress, amt sdk.Coins) (sdk.AccAddress, error)
+	failNextMint    bool
+	failMintCount   int
+	failNextBurn    bool
+	failBurnCount   int
 }
 
 func newKVMockBankKeeper(storeKey storetypes.StoreKey, ak *mockAccountKeeper) *kvMockBankKeeper {
@@ -248,6 +254,13 @@ func (b *kvMockBankKeeper) SendCoins(goCtx context.Context, from, to sdk.AccAddr
 	if !amt.IsValid() {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, amt.String())
 	}
+	if b.sendRestriction != nil {
+		newTo, err := b.sendRestriction(goCtx, from, to, amt)
+		if err != nil {
+			return err
+		}
+		to = newTo
+	}
 	ctx := sdk.UnwrapSDKContext(goCtx)
 	store := ctx.KVStore(b.storeKey)
 	for _, c := range amt {
@@ -311,6 +324,13 @@ func (b *kvMockBankKeeper) UncheckedSetBalance(goCtx context.Context, addr sdk.A
 }
 
 func (b *kvMockBankKeeper) MintCoins(goCtx context.Context, mod string, amt sdk.Coins) error {
+	if b.failNextMint {
+		b.failMintCount--
+		if b.failMintCount <= 0 {
+			b.failNextMint = false
+			return errors.New("injected mint failure")
+		}
+	}
 	acc := b.ak.GetModuleAccount(goCtx, mod)
 	if acc == nil {
 		panic(fmt.Sprintf("module %s does not exist", mod))
@@ -330,6 +350,13 @@ func (b *kvMockBankKeeper) MintCoins(goCtx context.Context, mod string, amt sdk.
 }
 
 func (b *kvMockBankKeeper) BurnCoins(goCtx context.Context, mod string, amt sdk.Coins) error {
+	if b.failNextBurn {
+		b.failBurnCount--
+		if b.failBurnCount <= 0 {
+			b.failNextBurn = false
+			return errors.New("injected burn failure")
+		}
+	}
 	acc := b.ak.GetModuleAccount(goCtx, mod)
 	if acc == nil {
 		panic(fmt.Sprintf("module %s does not exist", mod))
@@ -435,6 +462,7 @@ func setupEnv(t *testing.T) *testEnv {
 	ak := newMockAccountKeeper()
 	bk := newKVMockBankKeeper(bankKey, ak)
 	k := keeper.NewKeeper(cdc, storeKey, bk, ak)
+	bk.sendRestriction = k.SendRestrictionFn
 	ctx := sdk.NewContext(cms, cmtproto.Header{Height: 1}, false, log.NewNopLogger())
 
 	return &testEnv{
@@ -1253,4 +1281,176 @@ func TestStatefulPropertyAudit12kOps(t *testing.T) {
 		rawKeys[i] = string(sdk.MustAccAddressFromBech32(b.Address))
 	}
 	require.True(t, sort.StringsAreSorted(rawKeys), "exported fractional balances must be strictly sorted by address bytes")
+}
+
+// ----------------------------------------------------------------------------
+// 7. Audit Hardening Tests: SendRestriction, Virtual Unsorted Guard, Nil/Empty
+//    Guards, 2-Op Mint/Burn Atomic Rollback, and O(1) Snapshot Stack Depth
+// ----------------------------------------------------------------------------
+
+func TestSendRestrictionFnBlocksReserveAndRawExtendedDenom(t *testing.T) {
+	env := setupEnv(t)
+	alice := testAddr(0x51)
+	bob := testAddr(0x52)
+	reserveAddr := env.ak.GetModuleAddress(types.ModuleName)
+
+	// Fund Alice with 5 ubadge and reserve with 1 ubadge (direct mint bypasses SendCoins).
+	require.NoError(t, env.bk.MintCoins(env.ctx, "mint", sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 5))))
+	require.NoError(t, env.bk.SendCoinsFromModuleToAccount(env.ctx, "mint", alice, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 5))))
+	require.NoError(t, env.bk.MintCoins(env.ctx, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1))))
+
+	// Direct x/bank SendCoins to or from reserve MUST fail (unauthorized).
+	err := env.bk.SendCoins(env.ctx, alice, reserveAddr, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1)))
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	err = env.bk.SendCoins(env.ctx, reserveAddr, alice, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1)))
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	err = env.bk.SendCoinsFromAccountToModule(env.ctx, alice, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1)))
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+	err = env.bk.SendCoinsFromModuleToModule(env.ctx, "mint", types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1)))
+	require.ErrorIs(t, err, sdkerrors.ErrUnauthorized)
+
+	// Direct SendRestrictionFn unconditionally rejects raw extended denom (even unsorted).
+	unsorted := sdk.Coins{
+		sdk.NewInt64Coin(testIntDenom, 1),
+		sdk.NewInt64Coin(testExtDenom, 1),
+	}
+	_, err = env.k.SendRestrictionFn(env.ctx, alice, bob, unsorted)
+	require.ErrorIs(t, err, sdkerrors.ErrInvalidCoins)
+
+	// Normal x/evmbank fractional send (which internally borrows from Alice into reserve) succeeds!
+	// Drain the manually seeded reserve first so invariants hold cleanly.
+	require.NoError(t, env.bk.BurnCoins(env.ctx, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1))))
+	require.NoError(t, env.k.SendCoins(env.ctx, alice, bob, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 500_000_000))))
+	assertInvariants(t, env, env.ctx)
+}
+
+func TestVirtualSendRejectsUnsortedExtendedDenom(t *testing.T) {
+	env := setupEnv(t)
+	alice := testAddr(0x55)
+
+	// Unsorted coins: "ubadge" before "abadge" would evade binary search in AmountOf
+	// if amt.IsValid() were not checked first.
+	unsorted := sdk.Coins{
+		sdk.NewInt64Coin(testIntDenom, 1),
+		sdk.NewInt64Coin(testExtDenom, 1),
+	}
+	require.False(t, unsorted.IsValid())
+
+	require.ErrorIs(t, env.k.SendCoinsFromModuleToAccountVirtual(env.ctx, "mint", alice, unsorted), sdkerrors.ErrInvalidCoins)
+	require.ErrorIs(t, env.k.SendCoinsFromAccountToModuleVirtual(env.ctx, alice, "mint", unsorted), sdkerrors.ErrInvalidCoins)
+}
+
+func TestInputNilEmptyAndStrictGenesisGuards(t *testing.T) {
+	env := setupEnv(t)
+	alice := testAddr(0x61)
+	reserveAddr := env.ak.GetModuleAddress(types.ModuleName)
+
+	// UncheckedSetBalance nil/negative/empty guards return error (no panic).
+	require.ErrorIs(t, env.k.UncheckedSetBalance(env.ctx, nil, sdk.NewInt64Coin(testExtDenom, 1)), sdkerrors.ErrInvalidAddress)
+	require.Error(t, env.k.UncheckedSetBalance(env.ctx, alice, sdk.Coin{Denom: testExtDenom}))
+	require.Error(t, env.k.UncheckedSetBalance(env.ctx, alice, sdk.Coin{Denom: testExtDenom, Amount: sdkmath.NewInt(-1)}))
+
+	// IsSendEnabledCoin must never panic on nil or negative coin amount.
+	require.NotPanics(t, func() {
+		require.True(t, env.k.IsSendEnabledCoin(env.ctx, sdk.Coin{Denom: testExtDenom}))
+		require.True(t, env.k.IsSendEnabledCoin(env.ctx, sdk.Coin{Denom: testExtDenom, Amount: sdkmath.NewInt(-5)}))
+	})
+
+	// SendCoins rejects empty sender/recipient with ErrInvalidAddress.
+	require.ErrorIs(t, env.k.SendCoins(env.ctx, nil, alice, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 1))), sdkerrors.ErrInvalidAddress)
+	require.ErrorIs(t, env.k.SendCoins(env.ctx, alice, nil, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 1))), sdkerrors.ErrInvalidAddress)
+
+	// Get/Delete fractional balance handle empty address safely.
+	require.True(t, env.k.GetFractionalBalance(env.ctx, nil).IsZero())
+	require.NotPanics(t, func() { env.k.DeleteFractionalBalance(env.ctx, nil) })
+
+	// SetFractionalBalance panics on reserve address or nil Int; SetRemainderAmount panics on nil Int.
+	require.Panics(t, func() { env.k.SetFractionalBalance(env.ctx, reserveAddr, sdkmath.NewInt(1)) })
+	require.Panics(t, func() { env.k.SetFractionalBalance(env.ctx, alice, sdkmath.Int{}) })
+	require.Panics(t, func() { env.k.SetRemainderAmount(env.ctx, sdkmath.Int{}) })
+
+	// Strict InitGenesis checks:
+	// 1. Nil genesis panics.
+	require.Panics(t, func() { evmbank.InitGenesis(env.ctx, env.k, env.ak, env.bk, nil) })
+	// 2. Empty default genesis with non-zero reserve panics (strict solvency!).
+	require.NoError(t, env.bk.MintCoins(env.ctx, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1))))
+	require.Panics(t, func() { evmbank.InitGenesis(env.ctx, env.k, env.ak, env.bk, types.DefaultGenesisState()) })
+	// 3. Reserve address in genesis balances panics.
+	badGen := types.NewGenesisState(
+		types.FractionalBalances{types.NewFractionalBalance(reserveAddr.String(), sdkmath.NewInt(500_000_000))},
+		sdkmath.NewInt(500_000_000),
+	)
+	require.Panics(t, func() { evmbank.InitGenesis(env.ctx, env.k, env.ak, env.bk, badGen) })
+}
+
+func TestMintAndBurnTwoOpAtomicRollbackAndInsolvencyPanic(t *testing.T) {
+	// 1. MintCoins 2-op atomic rollback: intMint > 0 && !carry && needReserveTopup.
+	// First bank op mints intMint to evm; second bank op mints 1 to reserve (fails).
+	// CacheContext MUST roll back the first mint so evm balance and reserve stay untouched!
+	env := setupEnv(t)
+	evmAddr := env.ak.GetModuleAddress(evmtypes.ModuleName)
+	env.bk.failNextMint = true
+	env.bk.failMintCount = 2 // let 1st mint succeed, fail 2nd (reserve top-up)
+	err := env.k.MintCoins(env.ctx, evmtypes.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 2*testFactor+300_000_000)))
+	require.Error(t, err)
+	require.True(t, env.bk.GetBalance(env.ctx, evmAddr, testIntDenom).Amount.IsZero(),
+		"1st integer mint must be rolled back when 2nd reserve mint fails")
+	assertInvariants(t, env, env.ctx)
+
+	// 2. MintCoins Case 3 reserve insolvency panics loudly.
+	require.NoError(t, env.k.MintCoins(env.ctx, evmtypes.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 600_000_000))))
+	// Corrupt reserve by burning its 1 ubadge directly.
+	require.NoError(t, env.bk.BurnCoins(env.ctx, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1))))
+	// Now frac=600M, rem=400M; minting 400M hits Case 3 (carry && !needReserveTopup) and must panic!
+	require.Panics(t, func() {
+		_ = env.k.MintCoins(env.ctx, evmtypes.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 400_000_000)))
+	})
+
+	// 3. BurnCoins Case 3 reserve insolvency panics loudly.
+	env2 := setupEnv(t)
+	require.NoError(t, env2.k.MintCoins(env2.ctx, evmtypes.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 2*testFactor+300_000_000))))
+	// frac=300M, rem=700M, reserve=1. Corrupt reserve to 0.
+	require.NoError(t, env2.bk.BurnCoins(env2.ctx, types.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testIntDenom, 1))))
+	// Burning 300M hits Case 3 (!needsBorrow && overflowingRem) -> reserve burn fails -> must panic!
+	require.Panics(t, func() {
+		_ = env2.k.BurnCoins(env2.ctx, evmtypes.ModuleName, sdk.NewCoins(sdk.NewInt64Coin(testExtDenom, 300_000_000)))
+	})
+}
+
+func TestUncheckedSetBalanceSnapshotDepthIsO1(t *testing.T) {
+	env := setupEnv(t)
+
+	// Wrap the real MultiStore inside cosmos/evm's snapshotmulti.Store,
+	// replicating EVM StateDB.Commit execution.
+	keys := map[string]storetypes.StoreKey{
+		env.storeKey.Name(): env.storeKey,
+		env.bankKey.Name():  env.bankKey,
+	}
+	snapStore := snapshotmulti.NewStore(env.ctx.MultiStore().CacheMultiStore(), keys)
+	snapCtx := env.ctx.WithMultiStore(snapStore)
+
+	outerSnap := snapStore.Snapshot()
+	depthAfterOuter := snapStore.LatestVersion()
+
+	const numAccounts = 2000
+	for i := 0; i < numAccounts; i++ {
+		addr := make([]byte, 20)
+		addr[0] = 0xAA
+		addr[18] = byte(i >> 8)
+		addr[19] = byte(i)
+		amt := int64(i%5)*testFactor + int64(i+1)
+		require.NoError(t, env.k.UncheckedSetBalance(snapCtx, sdk.AccAddress(addr), sdk.NewInt64Coin(testExtDenom, amt)))
+	}
+
+	// Snapshot stack depth MUST stay O(1) — zero extra Snapshot() frames pushed!
+	require.Equal(t, depthAfterOuter, snapStore.LatestVersion(),
+		"UncheckedSetBalance must not push snapshotmulti.Store frames (O(N^2) regression)")
+	assertInvariants(t, env, snapCtx)
+
+	// Reverting the outer EVM snapshot MUST cleanly roll back all 2,000 mutations!
+	snapStore.RevertToSnapshot(outerSnap)
+	assertInvariants(t, env, snapCtx)
+	require.True(t, env.k.GetTotalSumFractionalBalances(snapCtx).IsZero())
+	require.True(t, env.k.GetRemainderAmount(snapCtx).IsZero())
+	require.True(t, env.bk.GetSupply(snapCtx, testIntDenom).Amount.IsZero())
 }

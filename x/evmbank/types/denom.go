@@ -30,6 +30,18 @@ func IsExtendedDenomSameAsIntegerDenom() bool {
 	return IntegerCoinDenom() == ExtendedCoinDenom()
 }
 
+// TryDenomPair returns (integerDenom, extendedDenom, true) when the process
+// EVM coin configuration has been initialized, or ("", "", false) if called
+// before x/vm InitGenesis / HydrateGlobals has installed it.
+func TryDenomPair() (intDenom, extDenom string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			intDenom, extDenom, ok = "", "", false
+		}
+	}()
+	return IntegerCoinDenom(), ExtendedCoinDenom(), true
+}
+
 // ValidateFractionalAmount verifies that amt is strictly within (0, ConversionFactor()).
 func ValidateFractionalAmount(amt sdkmath.Int) error {
 	if amt.IsNil() {

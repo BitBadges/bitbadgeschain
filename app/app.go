@@ -398,6 +398,7 @@ func New(
 	app.TokenizationKeeper.SetStoreKey(app.GetKey(types.StoreKey))
 	app.TokenizationKeeper.SetGammKeeper(&app.GammKeeper)
 	app.BankKeeper.AppendSendRestriction(app.GammKeeper.SendRestrictionFn)
+	app.BankKeeper.AppendSendRestriction(app.PreciseBankKeeper.SendRestrictionFn)
 	if app.EVMKeeper != nil {
 		app.TokenizationKeeper.SetEVMKeeper(app.EVMKeeper)
 	}

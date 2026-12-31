@@ -11,7 +11,6 @@ import (
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 
-	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
 	"github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 )
 
@@ -27,19 +26,22 @@ func (k Keeper) IsSendEnabledCoins(ctx context.Context, coins ...sdk.Coin) error
 }
 
 // IsSendEnabledCoin checks x/bank's send-enabled policy, mapping the extended
-// denom onto the base integer denom.
+// denom onto the base integer denom without reading coin.Amount (nil/negative safe).
 func (k Keeper) IsSendEnabledCoin(ctx context.Context, coin sdk.Coin) bool {
 	if !types.IsExtendedDenomSameAsIntegerDenom() && coin.Denom == types.ExtendedCoinDenom() {
-		return k.bk.IsSendEnabledCoin(ctx, sdk.NewCoin(types.IntegerCoinDenom(), coin.Amount.Quo(types.ConversionFactor())))
+		return k.bk.IsSendEnabledCoin(ctx, sdk.Coin{Denom: types.IntegerCoinDenom(), Amount: sdkmath.ZeroInt()})
 	}
 	return k.bk.IsSendEnabledCoin(ctx, coin)
 }
 
 // SendCoins transfers amt from fromAddr to toAddr. Any extended-denom component
 // is routed through the fractional reserve layer; all other denoms pass through
-// to x/bank. Mixed multi-denom sends execute inside an EVM-safe atomic boundary
-// so a failure in one component rolls back the other cleanly.
+// to x/bank. Mixed multi-denom sends execute inside a CacheContext branch so a
+// failure in one component rolls back the other cleanly in O(1) snapshot depth.
 func (k Keeper) SendCoins(goCtx context.Context, from, to sdk.AccAddress, amt sdk.Coins) error {
+	if from.Empty() || to.Empty() {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidAddress, "sender and recipient addresses cannot be empty")
+	}
 	if !amt.IsValid() {
 		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, amt.String())
 	}
@@ -63,16 +65,15 @@ func (k Keeper) SendCoins(goCtx context.Context, from, to sdk.AccAddress, amt sd
 	}
 
 	if !passthrough.Empty() && extAmt.IsPositive() {
-		atomic := evmcompat.NewAtomicContext(ctx)
-		defer atomic.Rollback()
+		cacheCtx, writeCache := ctx.CacheContext()
 
-		if err := k.bk.SendCoins(atomic.Ctx(), from, to, passthrough); err != nil {
+		if err := k.bk.SendCoins(cacheCtx, from, to, passthrough); err != nil {
 			return err
 		}
-		if err := k.sendExtendedCoins(atomic.Ctx(), from, to, extAmt); err != nil {
+		if err := k.sendExtendedCoins(cacheCtx, from, to, extAmt); err != nil {
 			return err
 		}
-		atomic.Commit()
+		writeCache()
 		return nil
 	}
 
@@ -129,11 +130,9 @@ func (k Keeper) sendExtendedCoins(ctx sdk.Context, from, to sdk.AccAddress, amt 
 
 	needsTwoBankOps := integerAmt.IsPositive() && (needsBorrow != needsCarry)
 	execCtx := ctx
-	var atomic *evmcompat.AtomicContext
+	var writeCache func()
 	if needsTwoBankOps {
-		atomic = evmcompat.NewAtomicContext(ctx)
-		defer atomic.Rollback()
-		execCtx = atomic.Ctx()
+		execCtx, writeCache = ctx.CacheContext()
 	}
 
 	if integerAmt.IsPositive() {
@@ -147,7 +146,7 @@ func (k Keeper) sendExtendedCoins(ctx sdk.Context, from, to sdk.AccAddress, amt 
 	// coin into the reserve to back the newly created fractional balance.
 	if needsBorrow && !needsCarry {
 		borrow := sdk.NewCoins(sdk.NewCoin(intDenom, sdkmath.OneInt()))
-		if err := k.bk.SendCoinsFromAccountToModule(execCtx, from, types.ModuleName, borrow); err != nil {
+		if err := k.bk.SendCoinsFromAccountToModule(withInternalReserveOp(execCtx), from, types.ModuleName, borrow); err != nil {
 			return k.rewriteInsufficientFunds(ctx, from, amt, err)
 		}
 	}
@@ -157,7 +156,7 @@ func (k Keeper) sendExtendedCoins(ctx sdk.Context, from, to sdk.AccAddress, amt 
 	// do not apply BlockedAddr checks to legitimate module recipients.
 	if !needsBorrow && needsCarry {
 		carry := sdk.NewCoins(sdk.NewCoin(intDenom, sdkmath.OneInt()))
-		if err := k.bk.SendCoins(execCtx, k.reserveAddress(), to, carry); err != nil {
+		if err := k.bk.SendCoins(withInternalReserveOp(execCtx), k.reserveAddress(), to, carry); err != nil {
 			panic(fmt.Errorf("reserve insolvent while carrying fractional coin to %s: %w", to, err))
 		}
 	}
@@ -171,8 +170,8 @@ func (k Keeper) sendExtendedCoins(ctx sdk.Context, from, to sdk.AccAddress, amt 
 		types.EmitEventFractionalBalanceChange(execCtx, to, recipientFrac, recipientNewFrac)
 	}
 
-	if atomic != nil {
-		atomic.Commit()
+	if writeCache != nil {
+		writeCache()
 	}
 	return nil
 }

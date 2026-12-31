@@ -10,7 +10,6 @@ import (
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 
-	"github.com/bitbadges/bitbadgeschain/pkg/evmcompat"
 	"github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 )
 
@@ -76,8 +75,11 @@ func (k Keeper) LockedCoins(goCtx context.Context, addr sdk.AccAddress) sdk.Coin
 // applied atomically as a delta minted or burned through evmtypes.ModuleName so
 // x/bank integer coins plus the fractional store stay the sole source of truth.
 func (k Keeper) UncheckedSetBalance(goCtx context.Context, addr sdk.AccAddress, amt sdk.Coin) error {
-	if amt.Amount.IsNegative() {
-		return fmt.Errorf("cannot set negative balance %s for %s", amt, addr)
+	if addr.Empty() {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidAddress, "address cannot be empty")
+	}
+	if amt.Amount.IsNil() || amt.Amount.IsNegative() {
+		return fmt.Errorf("cannot set nil or negative balance %s for %s", amt, addr)
 	}
 	if k.isReserveAddress(addr) {
 		return errorsmod.Wrapf(sdkerrors.ErrUnauthorized, "module account %s balance cannot be set directly", types.ModuleName)
@@ -93,11 +95,10 @@ func (k Keeper) UncheckedSetBalance(goCtx context.Context, addr sdk.AccAddress, 
 		return nil
 	}
 
-	// Wrap mint+transfer or transfer+burn in an EVM-safe atomic boundary so a
-	// blocked recipient or locked vesting balance can never leave orphaned
-	// coins in the evm module account.
-	atomic := evmcompat.NewAtomicContext(ctx)
-	defer atomic.Rollback()
+	// Branch with CacheContext so failures discard cleanly without leaking
+	// minted coins into evm, while commits write directly into the current
+	// snapshotmulti layer in O(1) depth (still revertible by outer EVM snapshots).
+	cacheCtx, writeCache := ctx.CacheContext()
 
 	evmAddr := k.ak.GetModuleAddress(evmtypes.ModuleName)
 	isEVMModule := len(evmAddr) > 0 && addr.Equals(evmAddr)
@@ -105,26 +106,26 @@ func (k Keeper) UncheckedSetBalance(goCtx context.Context, addr sdk.AccAddress, 
 	switch delta.Sign() {
 	case 1:
 		coins := sdk.NewCoins(sdk.NewCoin(amt.Denom, delta))
-		if err := k.MintCoins(atomic.Ctx(), evmtypes.ModuleName, coins); err != nil {
+		if err := k.MintCoins(cacheCtx, evmtypes.ModuleName, coins); err != nil {
 			return err
 		}
 		if !isEVMModule {
-			if err := k.SendCoinsFromModuleToAccount(atomic.Ctx(), evmtypes.ModuleName, addr, coins); err != nil {
+			if err := k.SendCoinsFromModuleToAccount(cacheCtx, evmtypes.ModuleName, addr, coins); err != nil {
 				return err
 			}
 		}
 	case -1:
 		coins := sdk.NewCoins(sdk.NewCoin(amt.Denom, delta.Neg()))
 		if !isEVMModule {
-			if err := k.SendCoinsFromAccountToModule(atomic.Ctx(), addr, evmtypes.ModuleName, coins); err != nil {
+			if err := k.SendCoinsFromAccountToModule(cacheCtx, addr, evmtypes.ModuleName, coins); err != nil {
 				return err
 			}
 		}
-		if err := k.BurnCoins(atomic.Ctx(), evmtypes.ModuleName, coins); err != nil {
+		if err := k.BurnCoins(cacheCtx, evmtypes.ModuleName, coins); err != nil {
 			return err
 		}
 	}
 
-	atomic.Commit()
+	writeCache()
 	return nil
 }

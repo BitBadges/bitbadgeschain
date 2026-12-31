@@ -202,7 +202,10 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 		),
 	))
 
-	// Create ERC20 keeper (v0.6.0: now uses ibc-go transfer keeper directly)
+	// Create ERC20 keeper (v0.6.0: now uses ibc-go transfer keeper directly).
+	// NOTE: Native WERC20 precompiles must remain disabled while the chain runs
+	// on a non-18-decimal base denom (ubadge != abadge), since WERC20 assumes
+	// native EVM balances and ERC20 bank balances share identical decimals.
 	app.ERC20Keeper = erc20keeper.NewKeeper(
 		erc20Key,
 		app.appCodec,

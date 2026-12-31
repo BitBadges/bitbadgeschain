@@ -18,6 +18,9 @@ func InitGenesis(
 	bk types.BankKeeper,
 	gs *types.GenesisState,
 ) {
+	if gs == nil {
+		panic(fmt.Sprintf("nil %s genesis state", types.ModuleName))
+	}
 	if err := gs.Validate(); err != nil {
 		panic(fmt.Sprintf("invalid %s genesis state: %s", types.ModuleName, err))
 	}
@@ -32,25 +35,20 @@ func InitGenesis(
 	reserveExtended := reserveCoin.Amount.Mul(types.ConversionFactor())
 
 	if !totalExpected.Equal(reserveExtended) {
-		if len(gs.Balances) == 0 && gs.Remainder.IsZero() {
-			ctx.Logger().Warn(
-				"precisebank reserve balance differs from empty default genesis",
-				"reserve", reserveCoin.String(),
-				"expected", totalExpected.String(),
-			)
-		} else {
-			panic(fmt.Sprintf(
-				"%s reserve balance %s (%s %s) does not match genesis total %s %s",
-				types.ModuleName,
-				reserveCoin,
-				reserveExtended, types.ExtendedCoinDenom(),
-				totalExpected, types.ExtendedCoinDenom(),
-			))
-		}
+		panic(fmt.Sprintf(
+			"%s reserve balance %s (%s %s) does not match genesis total %s %s",
+			types.ModuleName,
+			reserveCoin,
+			reserveExtended, types.ExtendedCoinDenom(),
+			totalExpected, types.ExtendedCoinDenom(),
+		))
 	}
 
 	for _, bal := range gs.Balances {
 		addr := sdk.MustAccAddressFromBech32(bal.Address)
+		if addr.Equals(reserveAddr) {
+			panic(fmt.Sprintf("%s genesis fractional balance cannot target reserve module account %s", types.ModuleName, addr))
+		}
 		k.SetFractionalBalance(ctx, addr, bal.Amount)
 	}
 	k.SetRemainderAmount(ctx, gs.Remainder)

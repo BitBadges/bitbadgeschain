@@ -76,8 +76,11 @@ func (k Keeper) isReserveAddress(addr sdk.AccAddress) bool {
 // ----------------------------------------------------------------------------
 
 // GetFractionalBalance returns the stored sub-integer balance for addr, or 0
-// when no entry is present.
+// when addr is empty or no entry is present.
 func (k Keeper) GetFractionalBalance(ctx sdk.Context, addr sdk.AccAddress) sdkmath.Int {
+	if addr.Empty() {
+		return sdkmath.ZeroInt()
+	}
 	store := prefix.NewStore(ctx.KVStore(k.storeKey), types.FractionalBalancePrefix)
 	bz := store.Get(types.FractionalBalanceKey(addr))
 	if bz == nil {
@@ -96,6 +99,12 @@ func (k Keeper) SetFractionalBalance(ctx sdk.Context, addr sdk.AccAddress, amoun
 	if addr.Empty() {
 		panic(errors.New("address cannot be empty"))
 	}
+	if k.isReserveAddress(addr) {
+		panic(fmt.Errorf("cannot set fractional balance for %s reserve module account", types.ModuleName))
+	}
+	if amount.IsNil() {
+		panic(errors.New("fractional balance cannot be nil"))
+	}
 	if amount.IsZero() {
 		k.DeleteFractionalBalance(ctx, addr)
 		return
@@ -113,6 +122,9 @@ func (k Keeper) SetFractionalBalance(ctx sdk.Context, addr sdk.AccAddress, amoun
 
 // DeleteFractionalBalance removes addr's fractional balance entry.
 func (k Keeper) DeleteFractionalBalance(ctx sdk.Context, addr sdk.AccAddress) {
+	if addr.Empty() {
+		return
+	}
 	store := prefix.NewStore(ctx.KVStore(k.storeKey), types.FractionalBalancePrefix)
 	store.Delete(types.FractionalBalanceKey(addr))
 }
@@ -166,6 +178,9 @@ func (k Keeper) GetRemainderAmount(ctx sdk.Context) sdkmath.Int {
 // SetRemainderAmount writes the unassigned reserve remainder, deleting the key
 // when amount is zero.
 func (k Keeper) SetRemainderAmount(ctx sdk.Context, amount sdkmath.Int) {
+	if amount.IsNil() {
+		panic(errors.New("remainder amount cannot be nil"))
+	}
 	if amount.IsZero() {
 		k.DeleteRemainderAmount(ctx)
 		return
@@ -227,6 +242,9 @@ func (k Keeper) SendCoinsFromModuleToAccountVirtual(
 	recipientAddr sdk.AccAddress,
 	amt sdk.Coins,
 ) error {
+	if !amt.IsValid() {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, amt.String())
+	}
 	if senderModule == types.ModuleName || k.isReserveAddress(recipientAddr) {
 		return errorsmod.Wrapf(sdkerrors.ErrUnauthorized, "module account %s cannot participate in virtual transfers", types.ModuleName)
 	}
@@ -244,6 +262,9 @@ func (k Keeper) SendCoinsFromAccountToModuleVirtual(
 	recipientModule string,
 	amt sdk.Coins,
 ) error {
+	if !amt.IsValid() {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidCoins, amt.String())
+	}
 	if recipientModule == types.ModuleName || k.isReserveAddress(senderAddr) {
 		return errorsmod.Wrapf(sdkerrors.ErrUnauthorized, "module account %s cannot participate in virtual transfers", types.ModuleName)
 	}
