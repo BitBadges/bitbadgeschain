@@ -230,6 +230,9 @@ func (im IBCModule) handleOwnershipQuery(
 			errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "ownership query cannot be nil"),
 		)
 	}
+	if err := query.ValidateBasic(); err != nil {
+		return channeltypes.NewErrorAcknowledgement(err)
+	}
 
 	// Emit event for the incoming query
 	im.keeper.EmitICQRequestEvent(ctx, query)
@@ -300,6 +303,9 @@ func (im IBCModule) handleFullBalanceQuery(
 		return channeltypes.NewErrorAcknowledgement(
 			errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "full balance query cannot be nil"),
 		)
+	}
+	if err := query.ValidateBasic(); err != nil {
+		return channeltypes.NewErrorAcknowledgement(err)
 	}
 
 	// Emit event for the incoming query

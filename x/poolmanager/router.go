@@ -853,7 +853,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactBalancerPool(
 		}
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-	if tokenOut.IsZero() {
+	if tokenOut.Amount.IsNil() || !tokenOut.Amount.IsPositive() {
 		return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 			InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 			OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
@@ -919,7 +919,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactBalancerPool(
 			}
 			return nil, status.Error(codes.Internal, err.Error())
 		}
-		if tokenOut.IsZero() {
+		if tokenOut.Amount.IsNil() || !tokenOut.Amount.IsPositive() {
 			return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 				InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 				OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
@@ -992,7 +992,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 			OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
 		}, nil
 	} else if err == nil {
-		if tokenOut.IsZero() {
+		if tokenOut.Amount.IsNil() || !tokenOut.Amount.IsPositive() {
 			return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 				InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 				OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
@@ -1003,10 +1003,19 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 		// the result.
 		priceDeviation := calculatePriceDeviation(req.FromCoin, tokenOut, spotPrice)
 		if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
-			tokenOut, err = swapModule.CalcOutAmtGivenIn(
-				ctx, poolI, req.FromCoin, req.ToCoinDenom, poolI.GetSpreadFactor(ctx),
-			)
+			err = osmoutils.ApplyFuncIfNoError(ctx, func(ctx sdk.Context) error {
+				tokenOut, err = swapModule.CalcOutAmtGivenIn(
+					ctx, poolI, req.FromCoin, req.ToCoinDenom, poolI.GetSpreadFactor(ctx),
+				)
+				return err
+			})
 			if err != nil {
+				if strings.Contains(err.Error(), "panic") {
+					return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
+						InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
+						OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
+					}, nil
+				}
 				return nil, status.Error(codes.Internal, err.Error())
 			}
 
@@ -1021,6 +1030,8 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 	lowAmount := osmomath.OneInt()
 	highAmount := req.FromCoin.Amount
 	currFromCoin := req.FromCoin
+	var lastNonPanickingCoin sdk.Coin
+	hasNonPanickingTrade := false
 
 	// Repeat the above process using the binary search algorithm which iteratively narrows down the optimal trade
 	// amount within a given maximum price impact range.
@@ -1059,12 +1070,15 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 			// and we should continue halving.
 			highAmount = midAmount.Sub(osmomath.OneInt())
 		} else {
-			if tokenOut.IsZero() {
+			if tokenOut.Amount.IsNil() || !tokenOut.Amount.IsPositive() {
 				return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 					InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 					OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
 				}, nil
 			}
+
+			lastNonPanickingCoin = currFromCoin
+			hasNonPanickingTrade = true
 
 			priceDeviation := calculatePriceDeviation(currFromCoin, tokenOut, spotPrice)
 			if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
@@ -1075,24 +1089,32 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 		}
 	}
 
-	// highAmount is 0 it means the loop has iterated to the end without finding a viable trade that respects
-	// the price impact.
-	if highAmount.IsZero() {
+	// highAmount is 0 or no non-panicking trade was found within the price impact bound.
+	if highAmount.IsZero() || !hasNonPanickingTrade {
 		return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 			InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 			OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
 		}, nil
 	}
 
-	tokenOut, err = swapModule.CalcOutAmtGivenIn(
-		ctx, poolI, currFromCoin, req.ToCoinDenom, poolI.GetSpreadFactor(ctx),
-	)
+	err = osmoutils.ApplyFuncIfNoError(ctx, func(ctx sdk.Context) error {
+		tokenOut, err = swapModule.CalcOutAmtGivenIn(
+			ctx, poolI, lastNonPanickingCoin, req.ToCoinDenom, poolI.GetSpreadFactor(ctx),
+		)
+		return err
+	})
 	if err != nil {
+		if strings.Contains(err.Error(), "panic") {
+			return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
+				InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
+				OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
+			}, nil
+		}
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
 	return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
-		InputCoin:  currFromCoin,
+		InputCoin:  lastNonPanickingCoin,
 		OutputCoin: tokenOut,
 	}, nil
 }
@@ -1122,7 +1144,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactConcentratedLiquidity(
 	if err == nil {
 		// If the tokenOut was returned to be zero it means the amount being traded is too small. We ignore the
 		// error output here as it could mean that the input is too large.
-		if tokenOut.IsZero() {
+		if tokenOut.Amount.IsNil() || !tokenOut.Amount.IsPositive() {
 			return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 				InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 				OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
@@ -1173,7 +1195,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactConcentratedLiquidity(
 		if err == nil {
 			// If the tokenOut was returned to be zero it means the amount being traded is too small. We ignore the
 			// error output here as it could mean that the input is too large.
-			if tokenOut.IsZero() {
+			if tokenOut.Amount.IsNil() || !tokenOut.Amount.IsPositive() {
 				return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 					InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 					OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),

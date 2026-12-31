@@ -8,6 +8,8 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	bitbadgesapp "github.com/bitbadges/bitbadgeschain/app"
 	"github.com/bitbadges/bitbadgeschain/x/managersplitter/types"
@@ -134,4 +136,17 @@ func TestAllManagerSplitters_PaginationCap(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page2.ManagerSplitters, 5)
 	require.Empty(t, page2.Pagination.NextKey)
+
+	// Offset > 1000 rejected with InvalidArgument while small offset succeeds.
+	for _, offset := range []uint64{1001, math.MaxUint64} {
+		_, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{
+			Pagination: &query.PageRequest{Offset: offset, Limit: 10},
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	}
+	smallOffsetRes, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{
+		Pagination: &query.PageRequest{Offset: 2, Limit: 5},
+	})
+	require.NoError(t, err)
+	require.Len(t, smallOffsetRes.ManagerSplitters, 5)
 }

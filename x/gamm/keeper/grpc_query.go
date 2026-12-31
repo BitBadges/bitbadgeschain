@@ -85,19 +85,25 @@ func (q Querier) Pool(
 	return &types.QueryPoolResponse{Pool: any}, nil
 }
 
-const maxQueryPageLimit uint64 = 100
+const (
+	maxQueryPageLimit  uint64 = 100
+	maxQueryPageOffset uint64 = 1000
+)
 
-func sanitizePageRequest(pageReq *query.PageRequest) *query.PageRequest {
+func sanitizePageRequest(pageReq *query.PageRequest) (*query.PageRequest, error) {
 	if pageReq == nil {
 		return &query.PageRequest{
 			Limit: maxQueryPageLimit,
-		}
+		}, nil
+	}
+	if pageReq.Offset > maxQueryPageOffset {
+		return nil, status.Error(codes.InvalidArgument, "pagination offset exceeds maximum; use key-based pagination")
 	}
 	sanitized := *pageReq
 	if sanitized.Limit == 0 || sanitized.Limit > maxQueryPageLimit {
 		sanitized.Limit = maxQueryPageLimit
 	}
-	return &sanitized
+	return &sanitized, nil
 }
 
 // Pools checks existence of multiple pools and their poolWeights
@@ -108,13 +114,17 @@ func (q Querier) Pools(
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "empty request")
 	}
+	pageReq, err := sanitizePageRequest(req.Pagination)
+	if err != nil {
+		return nil, err
+	}
 
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	store := sdkCtx.KVStore(q.Keeper.storeKey)
 	poolStore := prefix.NewStore(store, types.KeyPrefixPools)
 
 	var anys []*codectypes.Any
-	pageRes, err := query.Paginate(poolStore, sanitizePageRequest(req.Pagination), func(_, value []byte) error {
+	pageRes, err := query.Paginate(poolStore, pageReq, func(_, value []byte) error {
 		poolI, err := q.Keeper.UnmarshalPool(value)
 		if err != nil {
 			return err
@@ -218,6 +228,10 @@ func (q Querier) PoolsWithFilter(ctx context.Context, req *types.QueryPoolsWithF
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "empty request")
 	}
+	pageReq, err := sanitizePageRequest(req.Pagination)
+	if err != nil {
+		return nil, err
+	}
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	store := sdkCtx.KVStore(q.Keeper.storeKey)
 	poolStore := prefix.NewStore(store, types.KeyPrefixPools)
@@ -227,7 +241,7 @@ func (q Querier) PoolsWithFilter(ctx context.Context, req *types.QueryPoolsWithF
 	}
 
 	response := []*codectypes.Any{}
-	pageRes, err := query.FilteredPaginate(poolStore, sanitizePageRequest(req.Pagination), func(_, value []byte, accumulate bool) (bool, error) {
+	pageRes, err := query.FilteredPaginate(poolStore, pageReq, func(_, value []byte, accumulate bool) (bool, error) {
 		pool, err := q.Keeper.UnmarshalPool(value)
 		if err != nil {
 			return false, err

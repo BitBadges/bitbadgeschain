@@ -123,6 +123,34 @@ func TestIBCModule_NilQueriesAndElementsEmitZeroEventsWithoutPanic(t *testing.T)
 		})
 	})
 
+	t.Run("invalid ownership query emits zero events", func(t *testing.T) {
+		ctx := baseCtx.WithEventManager(sdk.NewEventManager())
+		invalidQuery := types.NewOwnershipQueryPacket(
+			"q-bad",
+			"bb1qypqxpq9qcrsszg2pvxq6rs0zqg3yyc5lzv7xu",
+			"not-a-uint",
+			"1",
+			"100",
+		)
+		recvPkt := channeltypes.Packet{Data: invalidQuery.GetBytes()}
+		ack := im.OnRecvPacket(ctx, "channel-0", recvPkt, nil)
+		require.False(t, ack.Success())
+		require.Empty(t, ctx.EventManager().Events())
+	})
+
+	t.Run("invalid full balance query emits zero events", func(t *testing.T) {
+		ctx := baseCtx.WithEventManager(sdk.NewEventManager())
+		invalidQuery := types.NewFullBalanceQueryPacket(
+			"fb-bad",
+			"",
+			"1",
+		)
+		recvPkt := channeltypes.Packet{Data: invalidQuery.GetBytes()}
+		ack := im.OnRecvPacket(ctx, "channel-0", recvPkt, nil)
+		require.False(t, ack.Success())
+		require.Empty(t, ctx.EventManager().Events())
+	})
+
 	t.Run("valid bulk query still succeeds and emits events", func(t *testing.T) {
 		ctx := baseCtx.WithEventManager(sdk.NewEventManager())
 		validQuery := types.NewOwnershipQueryPacket(

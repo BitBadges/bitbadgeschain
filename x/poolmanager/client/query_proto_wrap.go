@@ -413,6 +413,13 @@ func (q Querier) EstimateTradeBasedOnPriceImpact(
 		}
 	}
 
+	if adjustedMaxPriceImpact.IsNegative() {
+		return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
+			InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
+			OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
+		}, nil
+	}
+
 	// Process the estimates according to the pool type.
 	switch poolI.GetType() {
 	case types.Balancer:

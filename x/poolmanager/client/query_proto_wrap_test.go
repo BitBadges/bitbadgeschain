@@ -305,6 +305,65 @@ func TestEstimateTradeBasedOnPriceImpactStableSwapZeroOut(t *testing.T) {
 		require.True(t, resp.OutputCoin.Amount.IsZero())
 		require.GreaterOrEqual(t, calls, 2)
 	})
+
+	// Stableswap binary search boundary: CalcOutAmtGivenIn succeeds for amount <= 5 and panics for amount >= 6.
+	// With FromCoin.Amount = 10 and MaxPriceImpact = 10, the loop probes 5 (valid), 8 (panic), 6 (panic)
+	// and exits with currFromCoin=6; final fee calculation must use lastValidCoin=5 without panicking.
+	stubPanicAboveFive := &stubSwapModule{
+		pool:      stablePool,
+		spotPrice: osmomath.OneBigDec(),
+		calcOutFn: func(tokenIn sdk.Coin) (sdk.Coin, error) {
+			if tokenIn.Amount.GT(osmomath.NewInt(5)) {
+				panic("input exceeds pool liquidity")
+			}
+			return sdk.NewCoin("uosmo", tokenIn.Amount), nil
+		},
+	}
+	require.NotPanics(t, func() {
+		resp, err := s.App.PoolManagerKeeper.EstimateTradeBasedOnPriceImpactStableSwapPool(
+			s.Ctx,
+			types.EstimateTradeBasedOnPriceImpactRequest{
+				PoolId:         stablePoolId,
+				FromCoin:       sdk.NewInt64Coin("uatom", 10),
+				ToCoinDenom:    "uosmo",
+				MaxPriceImpact: osmomath.NewDec(10),
+			},
+			osmomath.OneDec(),
+			osmomath.NewDec(10),
+			stubPanicAboveFive,
+			stablePool,
+		)
+		require.NoError(t, err)
+		require.Equal(t, osmomath.NewInt(5), resp.InputCoin.Amount)
+		require.Equal(t, osmomath.NewInt(5), resp.OutputCoin.Amount)
+	})
+
+	// Nil tokenOut.Amount must return zero trade cleanly without panicking.
+	stubNilOut := &stubSwapModule{
+		pool:      stablePool,
+		spotPrice: osmomath.OneBigDec(),
+		calcOutFn: func(tokenIn sdk.Coin) (sdk.Coin, error) {
+			return sdk.Coin{Denom: "uosmo"}, nil
+		},
+	}
+	require.NotPanics(t, func() {
+		resp, err := s.App.PoolManagerKeeper.EstimateTradeBasedOnPriceImpactStableSwapPool(
+			s.Ctx,
+			types.EstimateTradeBasedOnPriceImpactRequest{
+				PoolId:         stablePoolId,
+				FromCoin:       sdk.NewInt64Coin("uatom", 100),
+				ToCoinDenom:    "uosmo",
+				MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+			},
+			osmomath.OneDec(),
+			osmomath.MustNewDecFromStr("0.05"),
+			stubNilOut,
+			stablePool,
+		)
+		require.NoError(t, err)
+		require.True(t, resp.InputCoin.Amount.IsZero())
+		require.True(t, resp.OutputCoin.Amount.IsZero())
+	})
 }
 
 func TestTotalPoolLiquidityAndPoolListQueries(t *testing.T) {

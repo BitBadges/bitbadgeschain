@@ -141,4 +141,24 @@ func (s *KeeperTestSuite) TestPoolsPaginationLimitCapped() {
 		s.Require().NotEmpty(res.Pagination.NextKey)
 		s.Require().Equal(limit, pageReq.Limit, "caller PageRequest must not be mutated")
 	}
+
+	// Offset > 1000 rejected with InvalidArgument on both Pools and PoolsWithFilter; small offset succeeds.
+	for _, offset := range []uint64{1001, math.MaxUint64} {
+		_, err := q.Pools(s.Ctx, &types.QueryPoolsRequest{
+			Pagination: &query.PageRequest{Offset: offset, Limit: 10},
+		})
+		s.Require().Equal(codes.InvalidArgument, status.Code(err))
+
+		_, err = q.PoolsWithFilter(s.Ctx, &types.QueryPoolsWithFilterRequest{
+			PoolType:   "Balancer",
+			Pagination: &query.PageRequest{Offset: offset, Limit: 10},
+		})
+		s.Require().Equal(codes.InvalidArgument, status.Code(err))
+	}
+
+	smallOffsetPools, err := q.Pools(s.Ctx, &types.QueryPoolsRequest{
+		Pagination: &query.PageRequest{Offset: 2, Limit: 5},
+	})
+	s.Require().NoError(err)
+	s.Require().Len(smallOffsetPools.Pools, 5)
 }
