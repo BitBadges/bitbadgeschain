@@ -9,6 +9,7 @@ import (
 )
 
 func (k Keeper) applyJoinPoolStateChange(ctx sdk.Context, pool poolmanagertypes.PoolI, joiner sdk.AccAddress, numShares osmomath.Int, joinCoins sdk.Coins) error {
+	ctx = types.WithPoolSettlementInProgress(ctx)
 	poolAddress := pool.GetAddress()
 
 	err := k.SendCoinsToPoolWithAliasRouting(ctx, joiner, poolAddress, joinCoins)
@@ -38,6 +39,7 @@ func (k Keeper) applyJoinPoolStateChange(ctx sdk.Context, pool poolmanagertypes.
 }
 
 func (k Keeper) applyExitPoolStateChange(ctx sdk.Context, pool poolmanagertypes.PoolI, exiter sdk.AccAddress, numShares osmomath.Int, exitCoins sdk.Coins) error {
+	ctx = types.WithPoolSettlementInProgress(ctx)
 	poolAddress := pool.GetAddress()
 
 	err := k.SendCoinsFromPoolWithAliasRouting(ctx, poolAddress, exiter, exitCoins)

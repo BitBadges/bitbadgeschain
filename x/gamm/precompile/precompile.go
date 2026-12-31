@@ -456,6 +456,14 @@ func (p Precompile) HandleTransaction(ctx sdk.Context, method *abi.Method, jsonS
 
 // HandleQuery handles a query by unmarshaling JSON and executing via keeper
 func (p Precompile) HandleQuery(ctx sdk.Context, method *abi.Method, jsonStr string) ([]byte, error) {
+	if gammtypes.IsPoolSettlementInProgress(ctx) {
+		return nil, NewPrecompileError(
+			ErrorCodeQueryFailed,
+			"gamm pool queries are unavailable while pool settlement is in progress",
+			"",
+		)
+	}
+
 	// Unmarshal JSON to QueryRequest
 	queryReq, err := p.unmarshalQueryFromJSON(ctx, method.Name, jsonStr)
 	if err != nil {

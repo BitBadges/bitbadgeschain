@@ -54,6 +54,51 @@ func TestCustomPrecompilesRejectNonZeroMsgValue(t *testing.T) {
 			addr:     ethcommon.HexToAddress(sendmanagerprecompile.SendManagerPrecompileAddress),
 			calldata: sendManagerCalldata,
 		},
+		{
+			name:     "tokenization 0x1001 empty calldata",
+			addr:     ethcommon.HexToAddress(tokenizationprecompile.TokenizationPrecompileAddress),
+			calldata: []byte{},
+		},
+		{
+			name:     "tokenization 0x1001 short calldata",
+			addr:     ethcommon.HexToAddress(tokenizationprecompile.TokenizationPrecompileAddress),
+			calldata: []byte{0xde, 0xad},
+		},
+		{
+			name:     "tokenization 0x1001 unknown selector",
+			addr:     ethcommon.HexToAddress(tokenizationprecompile.TokenizationPrecompileAddress),
+			calldata: []byte{0xde, 0xad, 0xbe, 0xef},
+		},
+		{
+			name:     "gamm 0x1002 empty calldata",
+			addr:     ethcommon.HexToAddress(gammprecompile.GammPrecompileAddress),
+			calldata: []byte{},
+		},
+		{
+			name:     "gamm 0x1002 short calldata",
+			addr:     ethcommon.HexToAddress(gammprecompile.GammPrecompileAddress),
+			calldata: []byte{0xde, 0xad},
+		},
+		{
+			name:     "gamm 0x1002 unknown selector",
+			addr:     ethcommon.HexToAddress(gammprecompile.GammPrecompileAddress),
+			calldata: []byte{0xde, 0xad, 0xbe, 0xef},
+		},
+		{
+			name:     "sendmanager 0x1003 empty calldata",
+			addr:     ethcommon.HexToAddress(sendmanagerprecompile.SendManagerPrecompileAddress),
+			calldata: []byte{},
+		},
+		{
+			name:     "sendmanager 0x1003 short calldata",
+			addr:     ethcommon.HexToAddress(sendmanagerprecompile.SendManagerPrecompileAddress),
+			calldata: []byte{0xde, 0xad},
+		},
+		{
+			name:     "sendmanager 0x1003 unknown selector",
+			addr:     ethcommon.HexToAddress(sendmanagerprecompile.SendManagerPrecompileAddress),
+			calldata: []byte{0xde, 0xad, 0xbe, 0xef},
+		},
 	}
 
 	app := Setup(false)

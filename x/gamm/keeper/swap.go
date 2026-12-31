@@ -319,6 +319,7 @@ func (k Keeper) updatePoolForSwap(
 	affiliates []poolmanagertypes.Affiliate,
 	tokenOutMinAmount osmomath.Int,
 ) error {
+	ctx = types.WithPoolSettlementInProgress(ctx)
 	tokensIn := sdk.Coins{tokenIn}
 	poolAddress := pool.GetAddress()
 
