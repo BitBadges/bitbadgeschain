@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"runtime"
 
-	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	"github.com/cosmos/cosmos-sdk/baseapp/txnrunner"
 	servertypes "github.com/cosmos/cosmos-sdk/server/types"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	vmrunner "github.com/cosmos/evm/x/vm/runner"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 )
@@ -47,10 +47,11 @@ const EVMParallelExecutionFlag = "evm.parallel-execution"
 //     set per-node in production: two validators disagreeing on this flag is a
 //     chain halt. It exists so the option can be measured on an isolated
 //     devnet, not so operators can tune it.
-//   - Adopting block-STM permanently forecloses re-enabling the block gas
-//     meter: baseapp's SetBlockSTMTxRunner panics when handed an *STMRunner
-//     while the meter is on. configureTxRunner sets disableBlockGasMeter
-//     explicitly rather than relying on the implicit SDK default.
+//   - Adopting block-STM forecloses enabling the block gas meter: baseapp's
+//     SetBlockSTMTxRunner panics when handed an *STMRunner while the meter is
+//     on. configureTxRunner keeps the block gas meter enabled for the default
+//     sequential DefaultRunner and disables it only in the opt-in block-STM
+//     branch.
 func (app *App) configureTxRunner(appOpts servertypes.AppOptions) error {
 	txDecoder := app.txConfig.TxDecoder()
 
@@ -60,14 +61,17 @@ func (app *App) configureTxRunner(appOpts servertypes.AppOptions) error {
 	}
 	app.stmStoreKeys = stmKeys
 
-	// Explicitly disable the block gas meter instead of relying on the implicit
-	// SDK default so BaseApp's runner invariants are self-contained and clear.
-	app.BaseApp.SetDisableBlockGasMeter(true)
-
 	if !parallelExecutionEnabled(appOpts) {
+		// Explicitly enable the cumulative block gas meter for the default
+		// sequential runner so FinalizeBlock enforces ConsensusParams.Block.MaxGas.
+		app.BaseApp.SetDisableBlockGasMeter(false)
 		vmrunner.SetRunner(app.BaseApp, txnrunner.NewDefaultRunner(txDecoder))
 		return nil
 	}
+
+	// Parallel block-STM execution cannot share a mutable block gas meter;
+	// disable it explicitly before installing STMRunner.
+	app.BaseApp.SetDisableBlockGasMeter(true)
 
 	if len(app.stmStoreKeys) == 0 {
 		return fmt.Errorf(

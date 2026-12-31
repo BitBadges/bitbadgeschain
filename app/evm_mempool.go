@@ -1,10 +1,12 @@
 package app
 
 import (
+	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/log/v2"
 	"github.com/cosmos/cosmos-sdk/baseapp"
 	servertypes "github.com/cosmos/cosmos-sdk/server/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
 	evmmempool "github.com/cosmos/evm/mempool"
 	"github.com/cosmos/evm/server"
@@ -73,11 +75,16 @@ func (app *App) configureEVMMempool(appOpts servertypes.AppOptions, logger log.L
 	)
 	app.EVMMempool = mempool
 
-	abciProposalHandler := baseapp.NewDefaultProposalHandler(mempool, app)
+	safeTxDecoder := safeEVMMempoolTxDecoder(app.TxDecode)
+	abciProposalHandler := baseapp.NewDefaultProposalHandler(mempool, safeProposalTxVerifier{
+		ProposalTxVerifier: app,
+		txDecoder:          safeTxDecoder,
+	})
 	app.SetPrepareProposal(abciProposalHandler.PrepareProposalHandler())
-	app.SetInsertTxHandler(mempool.NewInsertTxHandler(app.TxDecode))
+	app.SetProcessProposal(abciProposalHandler.ProcessProposalHandler())
+	app.SetInsertTxHandler(mempool.NewInsertTxHandler(safeTxDecoder))
 	app.SetReapTxsHandler(mempool.NewReapTxsHandler())
-	app.SetCheckTxHandler(mempool.NewCheckTxHandler(app.TxDecode, checkTxTimeout))
+	app.SetCheckTxHandler(mempool.NewCheckTxHandler(safeTxDecoder, checkTxTimeout))
 	app.SetMempool(mempool)
 
 	// v0.7 removed the VM keeper's end-blocker notification; the mempool is
@@ -88,6 +95,58 @@ func (app *App) configureEVMMempool(appOpts servertypes.AppOptions, logger log.L
 		}
 	})
 
+	return nil
+}
+
+// safeProposalTxVerifier wraps a ProposalTxVerifier with safeTxDecoder so
+// proposal decoding and verification reject empty MsgEthereumTx payloads early.
+type safeProposalTxVerifier struct {
+	baseapp.ProposalTxVerifier
+	txDecoder sdk.TxDecoder
+}
+
+func (v safeProposalTxVerifier) TxDecode(txBz []byte) (sdk.Tx, error) {
+	return v.txDecoder(txBz)
+}
+
+func (v safeProposalTxVerifier) ProcessProposalVerifyTx(txBz []byte) (sdk.Tx, uint64, error) {
+	if _, err := v.txDecoder(txBz); err != nil {
+		return nil, 0, err
+	}
+	return v.ProposalTxVerifier.ProcessProposalVerifyTx(txBz)
+}
+
+// safeEVMMempoolTxDecoder wraps txDecoder to reject any decoded transaction
+// containing a MsgEthereumTx with an empty raw Ethereum payload before the
+// mempool or ante handlers inspect the transaction.
+func safeEVMMempoolTxDecoder(txDecoder sdk.TxDecoder) sdk.TxDecoder {
+	return func(txBytes []byte) (sdk.Tx, error) {
+		tx, err := txDecoder(txBytes)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateEthTxPayloads(tx); err != nil {
+			return nil, err
+		}
+		return tx, nil
+	}
+}
+
+// validateEthTxPayloads verifies that every MsgEthereumTx in tx carries a
+// non-nil raw Ethereum transaction payload.
+func validateEthTxPayloads(tx sdk.Tx) error {
+	if tx == nil {
+		return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "nil transaction")
+	}
+	for _, msg := range tx.GetMsgs() {
+		ethMsg, ok := msg.(*evmtypes.MsgEthereumTx)
+		if !ok {
+			continue
+		}
+		if ethMsg == nil || ethMsg.Raw.Transaction == nil || ethMsg.AsTransaction() == nil {
+			return errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "empty ethereum transaction payload")
+		}
+	}
 	return nil
 }
 

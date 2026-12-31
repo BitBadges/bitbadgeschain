@@ -6,7 +6,6 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
-	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -66,6 +65,10 @@ func NewBitBadgesAnteHandler(options evmante.HandlerOptions) sdk.AnteHandler {
 	extensionOptionsDynamicFeeTx := "/" + proto.MessageName(&antetypes.ExtensionOptionDynamicFeeTx{})
 
 	return func(ctx sdk.Context, tx sdk.Tx, sim bool) (sdk.Context, error) {
+		if err := validateEthTxPayloads(tx); err != nil {
+			return ctx, err
+		}
+
 		if txWithExtensions, ok := tx.(authante.HasExtensionOptionsTx); ok {
 			if opts := txWithExtensions.GetExtensionOptions(); len(opts) > 0 {
 				switch opts[0].GetTypeUrl() {
@@ -119,10 +122,12 @@ func newBitBadgesCosmosAnteHandler(ctx sdk.Context, options evmante.HandlerOptio
 	)
 }
 
-// ValidatePubKeyDecorator performs lightweight structural validation on all
-// non-nil public keys attached to a transaction prior to SetPubKeyDecorator so
-// malformed keys (e.g. wrong-length ML-DSA-65 keys or nil/malformed multisig
-// subkeys) return ErrInvalidPubKey cleanly instead of panicking in Address().
+// ValidatePubKeyDecorator enforces the chain's supported account public key
+// allowlist (ml_dsa_65, eth_secp256k1, secp256k1, and multisigs composed
+// recursively of those types) and performs lightweight structural validation
+// on all non-nil public keys attached to a transaction prior to
+// SetPubKeyDecorator so unsupported or malformed keys return ErrInvalidPubKey
+// cleanly instead of panicking in Address().
 type ValidatePubKeyDecorator struct{}
 
 func NewValidatePubKeyDecorator() ValidatePubKeyDecorator {
@@ -176,12 +181,6 @@ func validateAntePubKey(pk cryptotypes.PubKey, depth int) error {
 		}
 		return nil
 
-	case *ed25519.PubKey:
-		if len(k.Key) != ed25519.PubKeySize {
-			return fmt.Errorf("invalid ed25519 pubkey length: got %d, expected %d", len(k.Key), ed25519.PubKeySize)
-		}
-		return nil
-
 	case multisig.PubKey:
 		nextDepth := depth + 1
 		if nextDepth > maxMultisigDepth {
@@ -220,7 +219,7 @@ func validateAntePubKey(pk cryptotypes.PubKey, depth int) error {
 		return nil
 
 	default:
-		return nil
+		return fmt.Errorf("unsupported pubkey type: %T", pk)
 	}
 }
 
