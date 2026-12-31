@@ -79,9 +79,9 @@ import (
 	erc20keeper "github.com/cosmos/evm/x/erc20/keeper"
 	feemarketkeeper "github.com/cosmos/evm/x/feemarket/keeper"
 	transferkeeper "github.com/lfdt-ibc/ibc-go/v11/modules/apps/transfer/keeper"
-	precisebank "github.com/cosmos/evm/contrib/x/precisebank"
-	precisebankkeeper "github.com/cosmos/evm/contrib/x/precisebank/keeper"
-	precisebanktypes "github.com/cosmos/evm/contrib/x/precisebank/types"
+	evmbank "github.com/bitbadges/bitbadgeschain/x/evmbank"
+	evmbankkeeper "github.com/bitbadges/bitbadgeschain/x/evmbank/keeper"
+	evmbanktypes "github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 	evmmodule "github.com/cosmos/evm/x/vm"
 	evmkeeper "github.com/cosmos/evm/x/vm/keeper"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
@@ -131,7 +131,7 @@ type App struct {
 	// keepers
 	AccountKeeper         authkeeper.AccountKeeper
 	BankKeeper            bankkeeper.Keeper
-	PreciseBankKeeper     precisebankkeeper.Keeper
+	PreciseBankKeeper     evmbankkeeper.Keeper
 	StakingKeeper         *stakingkeeper.Keeper
 	DistrKeeper           distrkeeper.Keeper
 	ConsensusParamsKeeper consensuskeeper.Keeper
@@ -362,19 +362,18 @@ func New(
 	// EVM value transfer and gas payment are dead. Verified on a live node
 	// before this was restored.
 	//
-	// x/precisebank is the bridge: every abadge is backed 1:1 by a ubadge in
-	// x/bank, so EVM and Cosmos see the same money at different precision.
-	// Upstream's own migration guide names pinning contrib/x/precisebank as the
-	// supported option for non-18-decimal chains, the alternative being a
-	// decimals migration.
+	// x/evmbank (mounted under StoreKey/ModuleName "precisebank") is the bridge:
+	// every abadge is backed 1:1 by a ubadge in x/bank, so EVM and Cosmos see
+	// the same money at different precision with zero state migration from
+	// existing mainnet precisebank state.
 	//
 	// Virtual fee collection is deliberately NOT enabled: EnableVirtualFeeCollection
 	// panics unless the display unit is 18 decimals.
-	precisebankKey := storetypes.NewKVStoreKey(precisebanktypes.StoreKey)
+	precisebankKey := storetypes.NewKVStoreKey(evmbanktypes.StoreKey)
 	if err := app.RegisterStores(precisebankKey); err != nil {
 		return nil, fmt.Errorf("failed to register precisebank store: %w", err)
 	}
-	app.PreciseBankKeeper = precisebankkeeper.NewKeeper(
+	app.PreciseBankKeeper = evmbankkeeper.NewKeeper(
 		app.appCodec,
 		precisebankKey,
 		app.BankKeeper,
@@ -386,7 +385,7 @@ func New(
 		return nil, err
 	}
 
-	precisebankModule := precisebank.NewAppModule(
+	precisebankModule := evmbank.NewAppModule(
 		app.PreciseBankKeeper,
 		app.BankKeeper,
 		app.AccountKeeper,

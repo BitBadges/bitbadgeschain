@@ -6,7 +6,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 	v35 "github.com/bitbadges/bitbadgeschain/app/upgrades/v35"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
-	precisebanktypes "github.com/cosmos/evm/contrib/x/precisebank/types"
+	precisebanktypes "github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 	"github.com/stretchr/testify/require"
 )
 
