@@ -70,6 +70,8 @@ func (app *App) RegisterUpgradeHandlers() {
 			app.Configurator(),
 			v37.Keepers{
 				Account:      app.AccountKeeper,
+				EVM:          app.EVMKeeper,
+				FeeMarket:    app.FeeMarketKeeper,
 				Tokenization: app.TokenizationKeeper,
 			},
 		),
