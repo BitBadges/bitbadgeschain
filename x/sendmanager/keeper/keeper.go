@@ -329,6 +329,10 @@ func (k Keeper) GetBalanceWithAliasRouting(ctx sdk.Context, address sdk.AccAddre
 		return router.GetBalanceWithAliasRouting(ctx, address, denom)
 	}
 
+	if err := sdk.ValidateDenom(denom); err != nil {
+		return sdk.Coin{}, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid denom %q: %s", denom, err)
+	}
+
 	return k.bankKeeper.GetBalance(ctx, address, denom), nil
 }
 

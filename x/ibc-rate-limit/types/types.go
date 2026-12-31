@@ -109,6 +109,9 @@ func (c RateLimitConfig) Validate() error {
 
 // Validate validates a timeframe limit
 func (t TimeframeLimit) Validate() error {
+	if t.MaxAmount.IsNil() {
+		return fmt.Errorf("max_amount cannot be nil")
+	}
 	if t.MaxAmount.IsNegative() {
 		return fmt.Errorf("max_amount cannot be negative: %s", t.MaxAmount)
 	}
@@ -127,6 +130,9 @@ func (u UniqueSenderLimit) Validate() error {
 func (a AddressLimit) Validate() error {
 	if a.MaxTransfers < 0 {
 		return fmt.Errorf("max_transfers cannot be negative: %d", a.MaxTransfers)
+	}
+	if a.MaxAmount.IsNil() {
+		return fmt.Errorf("max_amount cannot be nil")
 	}
 	if a.MaxAmount.IsNegative() {
 		return fmt.Errorf("max_amount cannot be negative: %s", a.MaxAmount)

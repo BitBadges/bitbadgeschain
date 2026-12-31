@@ -135,7 +135,7 @@ func (k Keeper) GetRegisteredAlloyedPoolFromPoolId(ctx sdk.Context, poolId uint6
 }
 
 func CalculatePriceDeviation(currFromCoin, tokenOut sdk.Coin, spotPrice osmomath.Dec) osmomath.Dec {
-	return calculatePriceDeviation(currFromCoin, tokenOut, spotPrice)
+	return calculatePriceDeviation(currFromCoin, tokenOut, spotPrice).Dec()
 }
 
 // nolint: unused

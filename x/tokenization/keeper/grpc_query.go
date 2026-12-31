@@ -240,7 +240,12 @@ func (q Querier) GetWrappableBalances(goCtx context.Context, req *types.QueryGet
 		return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "wrapper path not found for denom: %s", req.Denom)
 	}
 
-	balances := q.getBalancesSliceReadOnly(ctx, collection, req.Address)
+	address, err := normalizeQueryAddress(req.Address)
+	if err != nil {
+		return nil, err
+	}
+
+	balances := q.getBalancesSliceReadOnly(ctx, collection, address)
 	maxWrappableAmount, err := q.calculateMaxWrappableAmountFast(ctx, balances, path)
 	if err != nil {
 		return nil, sdkerrors.Wrapf(err, "error calculating max wrappable amount")

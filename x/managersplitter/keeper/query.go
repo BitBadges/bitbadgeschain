@@ -43,9 +43,34 @@ func (k Keeper) ManagerSplitter(c context.Context, req *types.QueryGetManagerSpl
 	return &types.QueryGetManagerSplitterResponse{ManagerSplitter: managerSplitter}, nil
 }
 
+const (
+	maxQueryPageLimit  uint64 = 100
+	maxQueryPageOffset uint64 = 1000
+)
+
+func sanitizePageRequest(pageReq *query.PageRequest) (*query.PageRequest, error) {
+	if pageReq == nil {
+		return &query.PageRequest{
+			Limit: maxQueryPageLimit,
+		}, nil
+	}
+	if pageReq.Offset > maxQueryPageOffset {
+		return nil, status.Error(codes.InvalidArgument, "pagination offset exceeds maximum; use key-based pagination")
+	}
+	sanitized := *pageReq
+	if sanitized.Limit == 0 || sanitized.Limit > maxQueryPageLimit {
+		sanitized.Limit = maxQueryPageLimit
+	}
+	return &sanitized, nil
+}
+
 func (k Keeper) AllManagerSplitters(c context.Context, req *types.QueryAllManagerSplittersRequest) (*types.QueryAllManagerSplittersResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	}
+	pageReq, err := sanitizePageRequest(req.Pagination)
+	if err != nil {
+		return nil, err
 	}
 
 	ctx := sdk.UnwrapSDKContext(c)
@@ -54,7 +79,7 @@ func (k Keeper) AllManagerSplitters(c context.Context, req *types.QueryAllManage
 	msStore := prefix.NewStore(storeAdapter, ManagerSplitterKey)
 
 	var managerSplitters []*types.ManagerSplitter
-	pageRes, err := query.Paginate(msStore, req.Pagination, func(_ []byte, value []byte) error {
+	pageRes, err := query.Paginate(msStore, pageReq, func(_ []byte, value []byte) error {
 		var ms types.ManagerSplitter
 		if err := k.cdc.Unmarshal(value, &ms); err != nil {
 			return err

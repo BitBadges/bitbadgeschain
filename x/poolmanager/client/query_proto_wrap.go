@@ -373,31 +373,51 @@ func (q Querier) EstimateTradeBasedOnPriceImpact(
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
-	if req.MaxPriceImpact.IsNil() {
+	if req.MaxPriceImpact.IsNil() || !req.MaxPriceImpact.IsInValidRange() {
 		return nil, status.Error(codes.InvalidArgument, "invalid max price impact")
 	}
-	if !req.ExternalPrice.IsNil() && req.ExternalPrice.IsNegative() {
+	if !req.ExternalPrice.IsNil() && (req.ExternalPrice.IsNegative() || !req.ExternalPrice.IsInValidRange()) {
 		return nil, status.Error(codes.InvalidArgument, "invalid external price")
 	}
+	if spotPriceBigDec.IsNil() || !spotPriceBigDec.IsPositive() {
+		return nil, status.Error(codes.InvalidArgument, "invalid spot price")
+	}
 
-	// Convert to normal Dec
+	// Convert to normal Dec and ensure positive, in-range value (rejects truncation to zero).
 	spotPrice := spotPriceBigDec.Dec()
+	if spotPrice.IsNil() || !spotPrice.IsPositive() || !spotPrice.IsInValidRange() {
+		return nil, status.Error(codes.InvalidArgument, "invalid spot price")
+	}
 
 	// If ExternalPrice is specified we need to adjust the maxPriceImpact based on the deviation between spot and
-	// external price.
+	// external price. Perform arithmetic in BigDec to avoid LegacyDec overflow on extreme values.
 	adjustedMaxPriceImpact := req.MaxPriceImpact
 	if !req.ExternalPrice.IsNil() && !req.ExternalPrice.IsZero() {
-		priceDeviation := spotPrice.Sub(req.ExternalPrice).Quo(req.ExternalPrice)
-		adjustedMaxPriceImpact = adjustedMaxPriceImpact.Sub(priceDeviation)
+		spotPriceBig := osmomath.BigDecFromDec(spotPrice)
+		externalPriceBig := osmomath.BigDecFromDec(req.ExternalPrice)
+		priceDeviationBig := spotPriceBig.Sub(externalPriceBig).Quo(externalPriceBig)
+		adjustedMaxPriceImpactBig := osmomath.BigDecFromDec(adjustedMaxPriceImpact).Sub(priceDeviationBig)
 
 		// If the adjusted max price impact is negative or zero it means the difference between spot and external
 		// already exceeds the max price impact.
-		if adjustedMaxPriceImpact.IsZero() || adjustedMaxPriceImpact.IsNegative() {
+		if adjustedMaxPriceImpactBig.IsZero() || adjustedMaxPriceImpactBig.IsNegative() {
 			return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
 				InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
 				OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
 			}, nil
 		}
+
+		adjustedMaxPriceImpact = adjustedMaxPriceImpactBig.Dec()
+		if !adjustedMaxPriceImpact.IsInValidRange() {
+			return nil, status.Error(codes.InvalidArgument, "adjusted max price impact out of range")
+		}
+	}
+
+	if adjustedMaxPriceImpact.IsNegative() {
+		return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
+			InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
+			OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
+		}, nil
 	}
 
 	// Process the estimates according to the pool type.
