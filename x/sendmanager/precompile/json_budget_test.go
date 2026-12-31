@@ -33,6 +33,11 @@ func TestSendManagerJSONBudgetBounds(t *testing.T) {
 	// Trailing garbage rejected
 	_, err = p.unmarshalMsgFromJSON(ctx, SendMethod, `{} {}`, contract)
 	require.Error(t, err)
+
+	// Leading-zero non-zero recipient address passes unmarshal validation
+	validLeadingZero := `{"to_address":"0x0000000000000000000000000000000000000001","amount":[{"denom":"ubadge","amount":"1"}]}`
+	_, err = p.unmarshalMsgFromJSON(ctx, SendMethod, validLeadingZero, contract)
+	require.NoError(t, err, "leading-zero non-zero address 0x...0001 must not be treated as zero address")
 }
 
 func TestSendManagerPrecompileRejectsNonZeroValue(t *testing.T) {

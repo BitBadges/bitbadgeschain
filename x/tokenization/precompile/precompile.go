@@ -1405,6 +1405,23 @@ func validateNonZeroBech32Address(addr string, fieldName string) error {
 	return nil
 }
 
+// validateApprovalLevelAndApprover enforces approval-level-specific approverAddress rules:
+//   - "collection": approverAddress must be empty
+//   - "incoming" or "outgoing": approverAddress must be a valid non-zero bech32 address
+func validateApprovalLevelAndApprover(approvalLevel, approverAddress string) error {
+	switch approvalLevel {
+	case "collection":
+		if approverAddress != "" {
+			return ErrInvalidInput("approver address must be empty for collection approval level")
+		}
+		return nil
+	case "incoming", "outgoing":
+		return validateNonZeroBech32Address(approverAddress, "approver address")
+	default:
+		return ErrInvalidInput(fmt.Sprintf("invalid approval level: %q (expected \"collection\", \"incoming\", or \"outgoing\")", approvalLevel))
+	}
+}
+
 // validateQueryRequest validates query request inputs
 func (p Precompile) validateQueryRequest(queryReq interface{}) error {
 	switch req := queryReq.(type) {
@@ -1521,21 +1538,36 @@ func (p Precompile) validateQueryRequest(queryReq interface{}) error {
 		if collectionId.IsZero() {
 			return ErrInvalidInput("collection ID cannot be zero")
 		}
-		if err := validateNonZeroBech32Address(req.ApproverAddress, "approver address"); err != nil {
+		if err := validateApprovalLevelAndApprover(req.ApprovalLevel, req.ApproverAddress); err != nil {
 			return err
 		}
-		if err := validateNonZeroBech32Address(req.ApprovedAddress, "approved address"); err != nil {
-			return err
+		switch req.TrackerType {
+		case "overall":
+			if req.ApprovedAddress != "" {
+				return ErrInvalidInput("approved address must be empty for overall tracker type")
+			}
+		case "from":
+			if req.ApprovedAddress != tokenizationtypes.MintAddress {
+				if err := validateNonZeroBech32Address(req.ApprovedAddress, "approved address"); err != nil {
+					return err
+				}
+			}
+		case "to", "initiatedBy":
+			if err := validateNonZeroBech32Address(req.ApprovedAddress, "approved address"); err != nil {
+				return err
+			}
+		default:
+			return ErrInvalidInput(fmt.Sprintf("invalid tracker type: %q (expected \"overall\", \"from\", \"to\", or \"initiatedBy\")", req.TrackerType))
 		}
 	case *tokenizationtypes.QueryGetVoteRequest:
+		if err := validateApprovalLevelAndApprover(req.ApprovalLevel, req.ApproverAddress); err != nil {
+			return err
+		}
 		if err := validateNonZeroBech32Address(req.VoterAddress, "voter address"); err != nil {
 			return err
 		}
-		if err := validateNonZeroBech32Address(req.ApproverAddress, "approver address"); err != nil {
-			return err
-		}
 	case *tokenizationtypes.QueryGetVotesRequest:
-		if err := validateNonZeroBech32Address(req.ApproverAddress, "approver address"); err != nil {
+		if err := validateApprovalLevelAndApprover(req.ApprovalLevel, req.ApproverAddress); err != nil {
 			return err
 		}
 	case *tokenizationtypes.QueryGetChallengeTrackerRequest:

@@ -176,5 +176,28 @@ func (suite *ValidationTestSuite) TestSend_ZeroToAddressRejected() {
 			suite.Contains(err.Error(), "zero address")
 		})
 	}
+
+	// Positive control: leading-zero non-zero address (0x...0001) must not be rejected as a zero address.
+	suite.Run("leading_zero_non_zero_address_allowed_by_validation", func() {
+		jsonMsg, err := helpers.BuildSendJSON(
+			suite.TestSuite.Alice.String(),
+			"0x0000000000000000000000000000000000000001",
+			"1000",
+			"stake",
+		)
+		suite.Require().NoError(err)
+
+		input, err := helpers.PackMethodCall(&method, jsonMsg)
+		suite.Require().NoError(err)
+
+		contract := suite.TestSuite.CreateMockContract(caller, input)
+		_, err = suite.Precompile.Execute(suite.TestSuite.Ctx, contract, false)
+		if err != nil {
+			suite.NotContains(err.Error(), "zero address", "0x...0001 must not fail zero-address validation")
+			if precompileErr, ok := err.(*sendmanager.PrecompileError); ok {
+				suite.NotEqual(sendmanager.ErrorCodeInvalidInput, precompileErr.Code, "0x...0001 must pass input validation")
+			}
+		}
+	})
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 
+	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
 )
 
@@ -24,11 +25,12 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 	bobEVM := common.HexToAddress("0x2222222222222222222222222222222222222222")
 	charlieEVM := common.HexToAddress("0x3333333333333333333333333333333333333333")
 	aliceBech32 := sdk.AccAddress(aliceEVM.Bytes()).String()
+	bobBech32 := sdk.AccAddress(bobEVM.Bytes()).String()
 
 	colID, storeID := seedRichState(t, env, aliceEVM, bobEVM)
 
 	// Configure non-zero DefaultBalances on the collection so any address that
-	// bypasses validation would otherwise return 9 instead of failing.
+	// skips validation would otherwise return 9 instead of failing.
 	col, found := env.keeper.GetCollectionFromStore(env.ctx, colID)
 	require.True(t, found)
 	col.DefaultBalances.Balances = []*tokenizationtypes.Balance{{
@@ -44,6 +46,20 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 	require.True(t, found)
 	store.DefaultValue = true
 	require.NoError(t, env.keeper.SetDynamicStoreInStore(env.ctx, store))
+
+	// Seed approval trackers and votes for positive level/tracker-aware query checks.
+	tracker := tokenizationtypes.ApprovalTracker{NumTransfers: sdkmath.NewUint(3)}
+	require.NoError(t, env.keeper.SetApprovalTrackerInStore(env.ctx, colID, "", "mint-all", "t-overall", tracker, "collection", "overall", ""))
+	require.NoError(t, env.keeper.SetApprovalTrackerInStore(env.ctx, colID, "", "mint-all", "t-mint", tracker, "collection", "from", tokenizationtypes.MintAddress))
+	require.NoError(t, env.keeper.SetApprovalTrackerInStore(env.ctx, colID, aliceBech32, "user-app", "t-to", tracker, "incoming", "to", bobBech32))
+
+	voteKey := tokenizationkeeper.ConstructVotingTrackerKey(colID, "", "collection", "mint-all", "p1", bobBech32)
+	require.NoError(t, env.keeper.SetVoteInStore(env.ctx, voteKey, &tokenizationtypes.VoteProof{
+		ProposalId: "p1",
+		Voter:      bobBech32,
+		YesWeight:  sdkmath.NewUint(100),
+		VotedAt:    sdkmath.NewUint(1),
+	}))
 
 	aliasDenom := fmt.Sprintf("badgeslp:%s:lpone", colID.String())
 	zeroBech32 := sdk.AccAddress(make([]byte, 20)).String()
@@ -65,7 +81,7 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 
 	beforeEntries, beforeHash := snapshotKVStore(env.ctx, env.storeKey)
 
-	// 1. Queries that must reject both malformed and zero addresses with ErrorCodeInvalidInput.
+	// 1. Queries that must reject malformed, empty, and zero addresses with ErrorCodeInvalidInput.
 	type queryCase struct {
 		method  string
 		payload func(addr string) map[string]string
@@ -101,11 +117,11 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 				return map[string]string{
 					"collectionId":    colID.String(),
 					"approverAddress": addr,
-					"approvalId":      "mint-all",
-					"amountTrackerId": "t1",
-					"approvalLevel":   "collection",
-					"trackerType":     "overall",
-					"approvedAddress": aliceBech32,
+					"approvalId":      "user-app",
+					"amountTrackerId": "t-to",
+					"approvalLevel":   "incoming",
+					"trackerType":     "to",
+					"approvedAddress": bobBech32,
 				}
 			},
 		},
@@ -114,11 +130,39 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 			payload: func(addr string) map[string]string {
 				return map[string]string{
 					"collectionId":    colID.String(),
-					"approverAddress": aliceBech32,
-					"approvalId":      "mint-all",
-					"amountTrackerId": "t1",
-					"approvalLevel":   "collection",
+					"approverAddress": addr,
+					"approvalId":      "user-app",
+					"amountTrackerId": "t-overall",
+					"approvalLevel":   "outgoing",
 					"trackerType":     "overall",
+					"approvedAddress": "",
+				}
+			},
+		},
+		{
+			method: GetApprovalTrackerMethod,
+			payload: func(addr string) map[string]string {
+				return map[string]string{
+					"collectionId":    colID.String(),
+					"approverAddress": "",
+					"approvalId":      "mint-all",
+					"amountTrackerId": "t-to",
+					"approvalLevel":   "collection",
+					"trackerType":     "to",
+					"approvedAddress": addr,
+				}
+			},
+		},
+		{
+			method: GetApprovalTrackerMethod,
+			payload: func(addr string) map[string]string {
+				return map[string]string{
+					"collectionId":    colID.String(),
+					"approverAddress": "",
+					"approvalId":      "mint-all",
+					"amountTrackerId": "t-from",
+					"approvalLevel":   "collection",
+					"trackerType":     "from",
 					"approvedAddress": addr,
 				}
 			},
@@ -129,8 +173,8 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 				return map[string]string{
 					"collectionId":    colID.String(),
 					"approverAddress": addr,
-					"approvalLevel":   "collection",
-					"approvalId":      "mint-all",
+					"approvalLevel":   "incoming",
+					"approvalId":      "user-app",
 					"proposalId":      "p1",
 					"voterAddress":    aliceBech32,
 				}
@@ -141,7 +185,7 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 			payload: func(addr string) map[string]string {
 				return map[string]string{
 					"collectionId":    colID.String(),
-					"approverAddress": aliceBech32,
+					"approverAddress": "",
 					"approvalLevel":   "collection",
 					"approvalId":      "mint-all",
 					"proposalId":      "p1",
@@ -155,26 +199,166 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 				return map[string]string{
 					"collectionId":    colID.String(),
 					"approverAddress": addr,
-					"approvalLevel":   "collection",
-					"approvalId":      "mint-all",
+					"approvalLevel":   "outgoing",
+					"approvalId":      "user-app",
 					"proposalId":      "p1",
 				}
 			},
 		},
 	}
 
+	assertInvalidInput := func(label, method string, payload map[string]string) {
+		in, _ := packJSONCall(t, env.precompile, method, payload)
+		_, err := env.precompile.Execute(env.ctx, newPrecompileContract(aliceEVM, in, 2_000_000), true)
+		require.Error(t, err, "%s (%s) must error", label, method)
+		precompileErr, ok := err.(*PrecompileError)
+		require.True(t, ok, "%s (%s) should return *PrecompileError, got %T: %v", label, method, err, err)
+		require.Equal(t, ErrorCodeInvalidInput, precompileErr.Code, "%s (%s) must return ErrorCodeInvalidInput", label, method)
+	}
+
 	for idx, qc := range rejectCases {
 		for _, addr := range allRejectedAddrs {
-			in, _ := packJSONCall(t, env.precompile, qc.method, qc.payload(addr))
-			_, err := env.precompile.Execute(env.ctx, newPrecompileContract(aliceEVM, in, 2_000_000), true)
-			require.Error(t, err, "case %d (%s) must reject edge address %q", idx, qc.method, addr)
-			precompileErr, ok := err.(*PrecompileError)
-			require.True(t, ok, "case %d (%s) address %q should return *PrecompileError, got %T: %v", idx, qc.method, addr, err, err)
-			require.Equal(t, ErrorCodeInvalidInput, precompileErr.Code, "case %d (%s) address %q must return ErrorCodeInvalidInput", idx, qc.method, addr)
+			assertInvalidInput(fmt.Sprintf("case %d addr=%q", idx, addr), qc.method, qc.payload(addr))
 		}
 	}
 
-	// 2. Direct keeper GetWrappableBalances normalizes 0x addresses and rejects malformed/empty addresses.
+	// 2. Level/tracker-aware structural rejections:
+	//    - non-empty approverAddress under "collection"
+	//    - non-empty approvedAddress under "overall"
+	//    - unknown approvalLevel / trackerType
+	assertInvalidInput("collection_non_empty_approver_tracker", GetApprovalTrackerMethod, map[string]string{
+		"collectionId":    colID.String(),
+		"approverAddress": aliceBech32,
+		"approvalId":      "mint-all",
+		"amountTrackerId": "t-overall",
+		"approvalLevel":   "collection",
+		"trackerType":     "overall",
+		"approvedAddress": "",
+	})
+	assertInvalidInput("overall_non_empty_approved_tracker", GetApprovalTrackerMethod, map[string]string{
+		"collectionId":    colID.String(),
+		"approverAddress": "",
+		"approvalId":      "mint-all",
+		"amountTrackerId": "t-overall",
+		"approvalLevel":   "collection",
+		"trackerType":     "overall",
+		"approvedAddress": bobBech32,
+	})
+	assertInvalidInput("invalid_approval_level_tracker", GetApprovalTrackerMethod, map[string]string{
+		"collectionId":    colID.String(),
+		"approverAddress": "",
+		"approvalId":      "mint-all",
+		"amountTrackerId": "t-overall",
+		"approvalLevel":   "unknown",
+		"trackerType":     "overall",
+		"approvedAddress": "",
+	})
+	assertInvalidInput("invalid_tracker_type", GetApprovalTrackerMethod, map[string]string{
+		"collectionId":    colID.String(),
+		"approverAddress": "",
+		"approvalId":      "mint-all",
+		"amountTrackerId": "t-overall",
+		"approvalLevel":   "collection",
+		"trackerType":     "unknown",
+		"approvedAddress": "",
+	})
+	assertInvalidInput("collection_non_empty_approver_vote", GetVoteMethod, map[string]string{
+		"collectionId":    colID.String(),
+		"approverAddress": aliceBech32,
+		"approvalLevel":   "collection",
+		"approvalId":      "mint-all",
+		"proposalId":      "p1",
+		"voterAddress":    bobBech32,
+	})
+	assertInvalidInput("collection_non_empty_approver_votes", GetVotesMethod, map[string]string{
+		"collectionId":    colID.String(),
+		"approverAddress": aliceBech32,
+		"approvalLevel":   "collection",
+		"approvalId":      "mint-all",
+		"proposalId":      "p1",
+	})
+
+	// 3. Positive level/tracker-aware queries succeed cleanly:
+	//    - collection + approverAddress="" + overall + approvedAddress=""
+	//    - collection + approverAddress="" + from + approvedAddress="Mint"
+	//    - incoming + approverAddress=alice + to + approvedAddress=bob
+	//    - getVote / getVotes with collection + approverAddress=""
+	positiveCases := []struct {
+		name    string
+		method  string
+		payload map[string]string
+	}{
+		{
+			name:   "tracker_collection_overall_empty_addrs",
+			method: GetApprovalTrackerMethod,
+			payload: map[string]string{
+				"collectionId":    colID.String(),
+				"approverAddress": "",
+				"approvalId":      "mint-all",
+				"amountTrackerId": "t-overall",
+				"approvalLevel":   "collection",
+				"trackerType":     "overall",
+				"approvedAddress": "",
+			},
+		},
+		{
+			name:   "tracker_collection_from_mint",
+			method: GetApprovalTrackerMethod,
+			payload: map[string]string{
+				"collectionId":    colID.String(),
+				"approverAddress": "",
+				"approvalId":      "mint-all",
+				"amountTrackerId": "t-mint",
+				"approvalLevel":   "collection",
+				"trackerType":     "from",
+				"approvedAddress": tokenizationtypes.MintAddress,
+			},
+		},
+		{
+			name:   "tracker_incoming_to_valid_addrs",
+			method: GetApprovalTrackerMethod,
+			payload: map[string]string{
+				"collectionId":    colID.String(),
+				"approverAddress": aliceEVM.Hex(),
+				"approvalId":      "user-app",
+				"amountTrackerId": "t-to",
+				"approvalLevel":   "incoming",
+				"trackerType":     "to",
+				"approvedAddress": bobEVM.Hex(),
+			},
+		},
+		{
+			name:   "vote_collection_empty_approver",
+			method: GetVoteMethod,
+			payload: map[string]string{
+				"collectionId":    colID.String(),
+				"approverAddress": "",
+				"approvalLevel":   "collection",
+				"approvalId":      "mint-all",
+				"proposalId":      "p1",
+				"voterAddress":    bobEVM.Hex(),
+			},
+		},
+		{
+			name:   "votes_collection_empty_approver",
+			method: GetVotesMethod,
+			payload: map[string]string{
+				"collectionId":    colID.String(),
+				"approverAddress": "",
+				"approvalLevel":   "collection",
+				"approvalId":      "mint-all",
+				"proposalId":      "p1",
+			},
+		},
+	}
+	for _, pc := range positiveCases {
+		in, _ := packJSONCall(t, env.precompile, pc.method, pc.payload)
+		out, err := env.precompile.Execute(env.ctx, newPrecompileContract(aliceEVM, in, 2_000_000), true)
+		require.NoError(t, err, "positive case %s must succeed", pc.name)
+		require.NotEmpty(t, out, "positive case %s must return output", pc.name)
+	}
+
+	// 4. Direct keeper GetWrappableBalances normalizes 0x addresses and rejects malformed/empty addresses.
 	for _, bad := range malformedAddrs {
 		_, err := env.keeper.GetWrappableBalances(env.ctx, &tokenizationtypes.QueryGetWrappableBalancesRequest{
 			Denom:   aliasDenom,
@@ -189,7 +373,7 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, sdkmath.NewUint(9), hexWrapResp.Amount, "keeper.GetWrappableBalances must normalize 0x address to bech32")
 
-	// 3. Valid non-zero 0x address still works cleanly across getBalanceForToken, getWrappableBalances, and getDynamicStoreValue.
+	// 5. Valid non-zero 0x address still works cleanly across getBalanceForToken and getWrappableBalances.
 	inTok, mTok := packJSONCall(t, env.precompile, GetBalanceForTokenMethod, map[string]string{
 		"collectionId": colID.String(),
 		"address":      charlieEVM.Hex(),
@@ -212,7 +396,7 @@ func TestEdgeAddressQueryValidationMatrix(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "9", unpackedWrap[0].(*big.Int).String())
 
-	// 4. Confirm zero KV mutations occurred across the entire read matrix.
+	// 6. Confirm zero KV mutations occurred across the entire read matrix.
 	assertKVSnapshotUnchanged(t, "edge-address query matrix", beforeEntries, beforeHash, env.ctx, env.storeKey)
 }
 
