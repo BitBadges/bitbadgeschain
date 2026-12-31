@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"cosmossdk.io/log/v2"
 	sdkmath "cosmossdk.io/math"
@@ -832,22 +831,9 @@ func (k Keeper) SendCoinsFromIntermediateAddress(ctx sdk.Context, from sdk.AccAd
 // setAutoApproveForIntermediateAddress sets auto-approve flags for an intermediate address
 // This is similar to how it's done for pool addresses in gamm keeper
 func (k Keeper) setAutoApproveForIntermediateAddress(ctx sdk.Context, intermediateAddress string, denom string) ibcexported.Acknowledgement {
-	// Parse collection ID from denom (format: badges:COLL_ID:* or badgeslp:COLL_ID:*)
-	parts := strings.Split(denom, ":")
-	if len(parts) < 3 {
-		return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid denom format: %s", denom))
-	}
-
-	collectionIdStr := parts[1]
-	collectionId, err := strconv.ParseUint(collectionIdStr, 10, 64)
+	collection, err := k.tokenizationKeeper.ParseCollectionFromDenom(ctx, denom)
 	if err != nil {
-		return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid collection ID in denom: %s", collectionIdStr))
-	}
-
-	// Get collection
-	collection, found := k.tokenizationKeeper.GetCollectionFromStore(ctx, sdkmath.NewUint(collectionId))
-	if !found {
-		return types.NewCustomErrorAcknowledgement(fmt.Sprintf("collection not found: %s", collectionIdStr))
+		return types.NewCustomErrorAcknowledgement(fmt.Sprintf("invalid tokenization denom %s: %v", denom, err))
 	}
 
 	// Get current balance or apply default

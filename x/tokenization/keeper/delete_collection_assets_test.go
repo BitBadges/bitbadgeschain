@@ -122,6 +122,7 @@ func TestParseDenomCollectionIdCanonical(t *testing.T) {
 		{denom: "badgeslp:1:foo", want: 1},
 		{denom: "badges:1:foo", want: 1},
 		{denom: "badges:0:foo", want: 0},
+		{denom: "badgeslp:0:foo", want: 0},
 		{denom: "badgeslp:42:a:b", want: 42},
 		{denom: "badges:18446744073709551615:max", want: 18446744073709551615},
 	}
@@ -140,15 +141,20 @@ func TestParseDenomCollectionIdCanonical(t *testing.T) {
 		lenientWant uint64
 		lenientOK   bool
 	}{
+		{denom: "", lenientOK: false},
+		{denom: "badges:01", lenientOK: false},
+		{denom: "badges::foo", lenientOK: false},
 		{denom: "badgeslp:01:foo", lenientWant: 1, lenientOK: true},
 		{denom: "badgeslp:001:foo", lenientWant: 1, lenientOK: true},
 		{denom: "badges:01:foo", lenientWant: 1, lenientOK: true},
 		{denom: "badges:001:foo", lenientWant: 1, lenientOK: true},
 		{denom: "badges:00:foo", lenientWant: 0, lenientOK: true},
+		{denom: "badgeslp:00:foo", lenientWant: 0, lenientOK: true},
 		{denom: "badgeslp:+1:foo", lenientOK: false},
 		{denom: "badgeslp: 1:foo", lenientOK: false},
 		{denom: "badges:1 :foo", lenientOK: false},
 		{denom: "badgeslp:-1:foo", lenientOK: false},
+		{denom: "badgeslp:18446744073709551616:foo", lenientOK: false},
 	}
 	for _, tc := range nonCanonicalCases {
 		_, err := keeper.ParseDenomCollectionId(tc.denom)

@@ -38,6 +38,7 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 
 	// Escrowed supply stays redeemable only through this collection, so it must be
 	// fully unwound before the collection can go away.
+	colIDIsUint64 := collection.CollectionId.BigInt().IsUint64()
 	for _, path := range collection.CosmosCoinWrapperPaths {
 		escrow, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, path.Address)
 		if err != nil {
@@ -46,7 +47,7 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 		if hasNonZeroBalance(escrow) {
 			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "wrapper path %s still escrows tokens for outstanding %s coins", path.Denom, WrappedDenomPrefix+collection.CollectionId.String()+":"+path.Denom)
 		}
-		if k.gammKeeper != nil {
+		if k.gammKeeper != nil && !colIDIsUint64 {
 			for _, prefix := range []string{WrappedDenomPrefix, AliasDenomPrefix} {
 				denom := prefix + collection.CollectionId.String() + ":" + path.Denom
 				var used bool
@@ -80,7 +81,7 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 		if k.bankKeeper.GetSupply(ctx, denom).IsPositive() {
 			return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "alias %s still has bank coins in circulation", denom)
 		}
-		if k.gammKeeper != nil {
+		if k.gammKeeper != nil && !colIDIsUint64 {
 			for _, prefix := range []string{AliasDenomPrefix, WrappedDenomPrefix} {
 				checkDenom := prefix + collection.CollectionId.String() + ":" + path.Denom
 				used, err := k.gammKeeper.HasPoolForDenom(ctx, checkDenom)
@@ -102,7 +103,7 @@ func (k msgServer) DeleteCollection(goCtx context.Context, msg *types.MsgDeleteC
 			return nil, sdkerrors.Wrap(types.ErrInvalidRequest, "mint escrow still holds bank coins")
 		}
 	}
-	if k.gammKeeper != nil && collection.CollectionId.BigInt().IsUint64() {
+	if k.gammKeeper != nil && colIDIsUint64 {
 		used, err := k.gammKeeper.HasPoolForCollectionDenom(ctx, collection.CollectionId.Uint64())
 		if err != nil {
 			return nil, err
