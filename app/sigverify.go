@@ -6,7 +6,6 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
-	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/mldsa65"
 	kmultisig "github.com/cosmos/cosmos-sdk/crypto/keys/multisig"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -66,6 +65,10 @@ func NewBitBadgesAnteHandler(options evmante.HandlerOptions) sdk.AnteHandler {
 	extensionOptionsDynamicFeeTx := "/" + proto.MessageName(&antetypes.ExtensionOptionDynamicFeeTx{})
 
 	return func(ctx sdk.Context, tx sdk.Tx, sim bool) (sdk.Context, error) {
+		if err := validateEthTxPayloads(tx); err != nil {
+			return ctx, err
+		}
+
 		if txWithExtensions, ok := tx.(authante.HasExtensionOptionsTx); ok {
 			if opts := txWithExtensions.GetExtensionOptions(); len(opts) > 0 {
 				switch opts[0].GetTypeUrl() {
@@ -119,10 +122,12 @@ func newBitBadgesCosmosAnteHandler(ctx sdk.Context, options evmante.HandlerOptio
 	)
 }
 
-// ValidatePubKeyDecorator performs lightweight structural validation on all
-// non-nil public keys attached to a transaction prior to SetPubKeyDecorator so
-// malformed keys (e.g. wrong-length ML-DSA-65 keys or nil/malformed multisig
-// subkeys) return ErrInvalidPubKey cleanly instead of panicking in Address().
+// ValidatePubKeyDecorator enforces the chain's supported account public key
+// allowlist (ml_dsa_65, eth_secp256k1, secp256k1, and multisigs composed
+// recursively of those types) and performs lightweight structural validation
+// on all non-nil public keys attached to a transaction prior to
+// SetPubKeyDecorator so unsupported or malformed keys return ErrInvalidPubKey
+// cleanly instead of panicking in Address().
 type ValidatePubKeyDecorator struct{}
 
 func NewValidatePubKeyDecorator() ValidatePubKeyDecorator {
@@ -130,14 +135,31 @@ func NewValidatePubKeyDecorator() ValidatePubKeyDecorator {
 }
 
 func (ValidatePubKeyDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bool, next sdk.AnteHandler) (sdk.Context, error) {
+	if _, ok := tx.(authsigning.SigVerifiableTx); !ok {
+		return ctx, errorsmod.Wrap(errortypes.ErrTxDecode, "invalid tx type")
+	}
+
+	if err := validateTxPubKeys(tx); err != nil {
+		return ctx, err
+	}
+
+	return next(ctx, tx, simulate)
+}
+
+// validateTxPubKeys validates all non-nil public keys attached to a
+// SigVerifiableTx against the chain's supported account pubkey allowlist and
+// length invariants. Non-SigVerifiableTx transactions and nil pubkeys (such as
+// EVM transactions or repeat Cosmos transactions without inline pubkeys) are
+// skipped.
+func validateTxPubKeys(tx sdk.Tx) error {
 	sigTx, ok := tx.(authsigning.SigVerifiableTx)
 	if !ok {
-		return ctx, errorsmod.Wrap(errortypes.ErrTxDecode, "invalid tx type")
+		return nil
 	}
 
 	pubkeys, err := sigTx.GetPubKeys()
 	if err != nil {
-		return ctx, err
+		return err
 	}
 
 	for i, pk := range pubkeys {
@@ -145,11 +167,11 @@ func (ValidatePubKeyDecorator) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate b
 			continue
 		}
 		if err := validateAntePubKey(pk, 0); err != nil {
-			return ctx, errorsmod.Wrapf(errortypes.ErrInvalidPubKey, "signer %d: %s", i, err.Error())
+			return errorsmod.Wrapf(errortypes.ErrInvalidPubKey, "signer %d: %s", i, err.Error())
 		}
 	}
 
-	return next(ctx, tx, simulate)
+	return nil
 }
 
 func validateAntePubKey(pk cryptotypes.PubKey, depth int) error {
@@ -173,12 +195,6 @@ func validateAntePubKey(pk cryptotypes.PubKey, depth int) error {
 	case *secp256k1.PubKey:
 		if len(k.Key) != secp256k1.PubKeySize {
 			return fmt.Errorf("invalid secp256k1 pubkey length: got %d, expected %d", len(k.Key), secp256k1.PubKeySize)
-		}
-		return nil
-
-	case *ed25519.PubKey:
-		if len(k.Key) != ed25519.PubKeySize {
-			return fmt.Errorf("invalid ed25519 pubkey length: got %d, expected %d", len(k.Key), ed25519.PubKeySize)
 		}
 		return nil
 
@@ -220,7 +236,7 @@ func validateAntePubKey(pk cryptotypes.PubKey, depth int) error {
 		return nil
 
 	default:
-		return nil
+		return fmt.Errorf("unsupported pubkey type: %T", pk)
 	}
 }
 

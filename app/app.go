@@ -10,9 +10,9 @@ import (
 	clienthelpers "cosmossdk.io/client/v2/helpers"
 	"cosmossdk.io/depinject"
 	"cosmossdk.io/log/v2"
-	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	_ "github.com/cosmos/cosmos-sdk/contrib/x/circuit" // import for side-effects
 	circuitkeeper "github.com/cosmos/cosmos-sdk/contrib/x/circuit/keeper"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	_ "github.com/cosmos/cosmos-sdk/x/evidence" // import for side-effects
 	evidencekeeper "github.com/cosmos/cosmos-sdk/x/evidence/keeper"
 	feegrantkeeper "github.com/cosmos/cosmos-sdk/x/feegrant/keeper"
@@ -20,7 +20,6 @@ import (
 	txsigning "github.com/cosmos/cosmos-sdk/x/tx/signing"
 	_ "github.com/cosmos/cosmos-sdk/x/upgrade" // import for side-effects
 
-	upgradekeeper "github.com/cosmos/cosmos-sdk/x/upgrade/keeper"
 	abci "github.com/cometbft/cometbft/abci/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
@@ -49,6 +48,7 @@ import (
 	consensuskeeper "github.com/cosmos/cosmos-sdk/x/consensus/keeper"
 	_ "github.com/cosmos/cosmos-sdk/x/distribution" // import for side-effects
 	distrkeeper "github.com/cosmos/cosmos-sdk/x/distribution/keeper"
+	upgradekeeper "github.com/cosmos/cosmos-sdk/x/upgrade/keeper"
 
 	"github.com/cosmos/cosmos-sdk/x/genutil"
 	genutiltypes "github.com/cosmos/cosmos-sdk/x/genutil/types"
@@ -56,36 +56,36 @@ import (
 	govclient "github.com/cosmos/cosmos-sdk/x/gov/client"
 	govkeeper "github.com/cosmos/cosmos-sdk/x/gov/keeper"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
-// x/group removed in v0.54 (moved to Cosmos Enterprise)
-	_ "github.com/cosmos/cosmos-sdk/x/mint"         // import for side-effects
+	// x/group removed in v0.54 (moved to Cosmos Enterprise)
+	_ "github.com/cosmos/cosmos-sdk/x/mint" // import for side-effects
 	mintkeeper "github.com/cosmos/cosmos-sdk/x/mint/keeper"
 
 	_ "github.com/cosmos/cosmos-sdk/x/slashing" // import for side-effects
 	slashingkeeper "github.com/cosmos/cosmos-sdk/x/slashing/keeper"
 	_ "github.com/cosmos/cosmos-sdk/x/staking" // import for side-effects
 	stakingkeeper "github.com/cosmos/cosmos-sdk/x/staking/keeper"
-	packetforward "github.com/lfdt-ibc/ibc-go/v11/modules/apps/packet-forward-middleware"
-	packetforwardkeeper "github.com/lfdt-ibc/ibc-go/v11/modules/apps/packet-forward-middleware/keeper"
-	packetforwardtypes "github.com/lfdt-ibc/ibc-go/v11/modules/apps/packet-forward-middleware/types"
 	_ "github.com/lfdt-ibc/ibc-go/v11/modules/apps/27-interchain-accounts" // import for side-effects
 	icacontrollerkeeper "github.com/lfdt-ibc/ibc-go/v11/modules/apps/27-interchain-accounts/controller/keeper"
 	icahostkeeper "github.com/lfdt-ibc/ibc-go/v11/modules/apps/27-interchain-accounts/host/keeper"
+	packetforward "github.com/lfdt-ibc/ibc-go/v11/modules/apps/packet-forward-middleware"
+	packetforwardkeeper "github.com/lfdt-ibc/ibc-go/v11/modules/apps/packet-forward-middleware/keeper"
+	packetforwardtypes "github.com/lfdt-ibc/ibc-go/v11/modules/apps/packet-forward-middleware/types"
 	porttypes "github.com/lfdt-ibc/ibc-go/v11/modules/core/05-port/types"
 	ibckeeper "github.com/lfdt-ibc/ibc-go/v11/modules/core/keeper"
 
+	evmbank "github.com/bitbadges/bitbadgeschain/x/evmbank"
+	evmbankkeeper "github.com/bitbadges/bitbadgeschain/x/evmbank/keeper"
+	evmbanktypes "github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 	sdkmempool "github.com/cosmos/cosmos-sdk/types/mempool"
 	evmante "github.com/cosmos/evm/ante"
 	antetypes "github.com/cosmos/evm/ante/types"
 	erc20keeper "github.com/cosmos/evm/x/erc20/keeper"
 	feemarketkeeper "github.com/cosmos/evm/x/feemarket/keeper"
-	transferkeeper "github.com/lfdt-ibc/ibc-go/v11/modules/apps/transfer/keeper"
-	evmbank "github.com/bitbadges/bitbadgeschain/x/evmbank"
-	evmbankkeeper "github.com/bitbadges/bitbadgeschain/x/evmbank/keeper"
-	evmbanktypes "github.com/bitbadges/bitbadgeschain/x/evmbank/types"
 	evmmodule "github.com/cosmos/evm/x/vm"
 	evmkeeper "github.com/cosmos/evm/x/vm/keeper"
 	evmtypes "github.com/cosmos/evm/x/vm/types"
 	"github.com/ethereum/go-ethereum/common"
+	transferkeeper "github.com/lfdt-ibc/ibc-go/v11/modules/apps/transfer/keeper"
 
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager"
 	sendmanagermodulekeeper "github.com/bitbadges/bitbadgeschain/x/sendmanager/keeper"
@@ -136,15 +136,15 @@ type App struct {
 	DistrKeeper           distrkeeper.Keeper
 	ConsensusParamsKeeper consensuskeeper.Keeper
 
-	SlashingKeeper       slashingkeeper.Keeper
-	MintKeeper           mintkeeper.Keeper
-	GovKeeper            *govkeeper.Keeper
+	SlashingKeeper slashingkeeper.Keeper
+	MintKeeper     mintkeeper.Keeper
+	GovKeeper      *govkeeper.Keeper
 	// CrisisKeeper removed in v0.54 (moved to contrib)
-	UpgradeKeeper        *upgradekeeper.Keeper
-	AuthzKeeper          authzkeeper.Keeper
-	EvidenceKeeper       evidencekeeper.Keeper
-	FeeGrantKeeper       feegrantkeeper.Keeper
-	
+	UpgradeKeeper  *upgradekeeper.Keeper
+	AuthzKeeper    authzkeeper.Keeper
+	EvidenceKeeper evidencekeeper.Keeper
+	FeeGrantKeeper feegrantkeeper.Keeper
+
 	CircuitBreakerKeeper circuitkeeper.Keeper
 
 	// IBC
@@ -173,8 +173,8 @@ type App struct {
 	// this line is used by starport scaffolding # stargate/app/keeperDeclaration
 
 	// EVM mempool and pending tx listeners for JSON-RPC support
-	EVMMempool         sdkmempool.ExtMempool
-	evmModule          evmmodule.AppModule
+	EVMMempool sdkmempool.ExtMempool
+	evmModule  evmmodule.AppModule
 	// evmNonTransientKeys is the KV + object store surface strictly for the EVM
 	// snapshotter (transient stores are excluded because snapshotmulti.Store does
 	// not support them).
@@ -290,7 +290,7 @@ func New(
 		&app.AuthzKeeper,
 		&app.EvidenceKeeper,
 		&app.FeeGrantKeeper,
-		
+
 		&app.CircuitBreakerKeeper,
 		&app.TokenizationKeeper,
 		&app.ManagerSplitterKeeper,
@@ -472,6 +472,11 @@ func New(
 		panic(fmt.Sprintf("failed to validate EVM ante handler options: %s", err))
 	}
 	app.SetAnteHandler(NewBitBadgesAnteHandler(evmAnteOptions))
+
+	// Always wire a validating ProcessProposal handler regardless of whether
+	// the app-side EVM mempool is enabled so all validators enforce identical
+	// proposal validation and ConsensusParams.Block.MaxGas checks.
+	app.SetProcessProposal(app.newProcessProposalHandler())
 
 	// Configure the EVM mempool. A failure here is fatal, not advisory:
 	// configureEVMMempool documents the silent failure a swallowed error
