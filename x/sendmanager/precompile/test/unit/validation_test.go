@@ -3,6 +3,8 @@ package sendmanager_test
 import (
 	"testing"
 
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
@@ -138,5 +140,41 @@ func (suite *ValidationTestSuite) TestSend_NegativeAmount() {
 	result, err := suite.Precompile.Execute(suite.TestSuite.Ctx, contract, false)
 	suite.Error(err)
 	suite.Nil(result)
+}
+
+func (suite *ValidationTestSuite) TestSend_ZeroToAddressRejected() {
+	caller := suite.TestSuite.AliceEVM
+
+	method := suite.Precompile.ABI.Methods["send"]
+	require.NotNil(suite.T(), method)
+
+	zeroBech32 := sdk.AccAddress(common.Address{}.Bytes()).String()
+	zeroRecipients := []string{
+		"0x0000000000000000000000000000000000000000",
+		"0X0000000000000000000000000000000000000000",
+		"0000000000000000000000000000000000000000",
+		zeroBech32,
+	}
+
+	for _, toAddr := range zeroRecipients {
+		suite.Run(toAddr, func() {
+			jsonMsg, err := helpers.BuildSendJSON(
+				suite.TestSuite.Alice.String(),
+				toAddr,
+				"1000",
+				"stake",
+			)
+			suite.Require().NoError(err)
+
+			input, err := helpers.PackMethodCall(&method, jsonMsg)
+			suite.Require().NoError(err)
+
+			contract := suite.TestSuite.CreateMockContract(caller, input)
+			result, err := suite.Precompile.Execute(suite.TestSuite.Ctx, contract, false)
+			suite.Require().Error(err, "zero to_address %q must be rejected", toAddr)
+			suite.Nil(result)
+			suite.Contains(err.Error(), "zero address")
+		})
+	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/vm"
 
 	eip712 "github.com/cosmos/evm/ethereum/eip712"
 	precompiletypes "github.com/cosmos/evm/precompiles/types"
@@ -167,6 +168,24 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 		app.AccountKeeper.GetModulePermissions(),
 	)
 
+	defaultStaticPrecompiles := precompiletypes.DefaultStaticPrecompiles(
+		*app.StakingKeeper,
+		app.DistrKeeper,
+		precompileBankKeeper,
+		&app.ERC20Keeper,
+		app.TransferKeeper,
+		app.IBCKeeper.ChannelKeeper,
+		app.IBCKeeper.ClientKeeper,
+		app.IBCKeeper.ClientV2Keeper,
+		*app.GovKeeper,
+		app.SlashingKeeper,
+		app.appCodec,
+	)
+	app.registeredStaticPrecompiles = make(map[common.Address]struct{}, len(defaultStaticPrecompiles))
+	for addr := range defaultStaticPrecompiles {
+		app.registeredStaticPrecompiles[addr] = struct{}{}
+	}
+
 	// Create EVM keeper first with pointer to ERC20 keeper (ERC20 keeper not yet initialized)
 	// This follows the EVMD pattern: we pass &app.ERC20Keeper even though it's not initialized yet
 	// The EVM keeper will hold a reference to the ERC20 keeper, which will be initialized below
@@ -186,21 +205,7 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 		&app.ERC20Keeper, // Pass pointer to ERC20 keeper (not yet initialized, but that's ok)
 		evmChainIDUint64,
 		"", // tracer - empty for now
-	).WithStaticPrecompiles(
-		precompiletypes.DefaultStaticPrecompiles(
-			*app.StakingKeeper,
-			app.DistrKeeper,
-			precompileBankKeeper,
-			&app.ERC20Keeper,
-			app.TransferKeeper,
-			app.IBCKeeper.ChannelKeeper,
-			app.IBCKeeper.ClientKeeper,
-			app.IBCKeeper.ClientV2Keeper,
-			*app.GovKeeper,
-			app.SlashingKeeper,
-			app.appCodec,
-		),
-	))
+	).WithStaticPrecompiles(defaultStaticPrecompiles))
 
 	// Create ERC20 keeper (v0.6.0: now uses ibc-go transfer keeper directly).
 	// NOTE: Native WERC20 precompiles must remain disabled while the chain runs
@@ -255,6 +260,16 @@ func (app *App) registerEVMModules(appOpts servertypes.AppOptions) error {
 	return nil
 }
 
+// registerStaticPrecompile registers a static precompile on EVMKeeper and records
+// it in the app's registered static precompile set.
+func (app *App) registerStaticPrecompile(addr common.Address, precompile vm.PrecompiledContract) {
+	app.EVMKeeper.RegisterStaticPrecompile(addr, precompile)
+	if app.registeredStaticPrecompiles == nil {
+		app.registeredStaticPrecompiles = make(map[common.Address]struct{})
+	}
+	app.registeredStaticPrecompiles[addr] = struct{}{}
+}
+
 // registerCustomPrecompiles registers all custom BitBadges precompiles
 // This ensures all custom precompiles are registered and prevents address collisions
 func (app *App) registerCustomPrecompiles() {
@@ -266,37 +281,66 @@ func (app *App) registerCustomPrecompiles() {
 	// Register tokenization precompile
 	tokenizationPrecompile := tokenizationprecompile.NewPrecompile(app.TokenizationKeeper, precompileBankKeeper)
 	tokenizationPrecompileAddr := common.HexToAddress(tokenizationprecompile.TokenizationPrecompileAddress)
-	app.EVMKeeper.RegisterStaticPrecompile(tokenizationPrecompileAddr, tokenizationPrecompile)
+	app.registerStaticPrecompile(tokenizationPrecompileAddr, tokenizationPrecompile)
 
 	// Register gamm precompile
 	gammPrecompile := gammprecompile.NewPrecompile(app.GammKeeper, precompileBankKeeper)
 	gammPrecompileAddr := common.HexToAddress(gammprecompile.GammPrecompileAddress)
-	app.EVMKeeper.RegisterStaticPrecompile(gammPrecompileAddr, gammPrecompile)
+	app.registerStaticPrecompile(gammPrecompileAddr, gammPrecompile)
 
 	// Register sendmanager precompile
 	sendManagerPrecompile := sendmanagerprecompile.NewPrecompile(app.SendmanagerKeeper, precompileBankKeeper)
 	sendManagerPrecompileAddr := common.HexToAddress(sendmanagerprecompile.SendManagerPrecompileAddress)
-	app.EVMKeeper.RegisterStaticPrecompile(sendManagerPrecompileAddr, sendManagerPrecompile)
+	app.registerStaticPrecompile(sendManagerPrecompileAddr, sendManagerPrecompile)
 
 	// Add additional custom precompiles here as needed
 	// Next available address: 0x0000000000000000000000000000000000001004
 }
 
-// GetDefaultCosmosPrecompileAddresses returns all default Cosmos precompile addresses
-// These are the standard precompiles provided by cosmos/evm (staking, distribution, bank, etc.)
-// Addresses from cosmos/evm/x/vm/types/precompiles.go
+// GetDefaultCosmosPrecompileAddresses returns the default Cosmos precompile addresses
+// that are registered by precompiletypes.DefaultStaticPrecompiles.
+// Note: 0x0803 (vesting) is not registered by DefaultStaticPrecompiles and is excluded
+// from this list while remaining in GetBlockedPrecompileAddresses() via
+// evmtypes.AvailableStaticPrecompiles.
 func GetDefaultCosmosPrecompileAddresses() []common.Address {
-	// Default Cosmos precompiles from cosmos/evm/x/vm/types/precompiles.go
-	// These are the actual addresses used by the cosmos/evm module
 	return []common.Address{
 		common.HexToAddress("0x0000000000000000000000000000000000000800"), // Staking precompile
 		common.HexToAddress("0x0000000000000000000000000000000000000801"), // Distribution precompile
 		common.HexToAddress("0x0000000000000000000000000000000000000802"), // ICS20 (IBC) precompile
-		common.HexToAddress("0x0000000000000000000000000000000000000803"), // Vesting precompile
 		common.HexToAddress("0x0000000000000000000000000000000000000804"), // Bank precompile
 		common.HexToAddress("0x0000000000000000000000000000000000000805"), // Governance precompile
 		common.HexToAddress("0x0000000000000000000000000000000000000806"), // Slashing precompile
 	}
+}
+
+// hasRegisteredStaticPrecompile reports whether evmKeeper has a static precompile
+// instance registered in memory for addr.
+func hasRegisteredStaticPrecompile(evmKeeper *evmkeeper.Keeper, addr common.Address) (registered bool) {
+	if evmKeeper == nil {
+		return false
+	}
+	defer func() {
+		if recover() != nil {
+			registered = false
+		}
+	}()
+	probeParams := evmtypes.Params{
+		ActiveStaticPrecompiles: []string{addr.Hex()},
+	}
+	instance, found, err := evmKeeper.GetStaticPrecompileInstance(&probeParams, addr)
+	return err == nil && found && instance != nil
+}
+
+// filterRegisteredStaticPrecompiles returns only addresses that have a registered
+// static precompile instance on EVMKeeper.
+func (app *App) filterRegisteredStaticPrecompiles(addresses []common.Address) []common.Address {
+	filtered := make([]common.Address, 0, len(addresses))
+	for _, addr := range addresses {
+		if _, ok := app.registeredStaticPrecompiles[addr]; ok && hasRegisteredStaticPrecompile(app.EVMKeeper, addr) {
+			filtered = append(filtered, addr)
+		}
+	}
+	return filtered
 }
 
 // GetAllPrecompileAddresses returns all precompile addresses (both default Cosmos and custom BitBadges)
@@ -316,13 +360,29 @@ func (app *App) GetAllPrecompileAddresses() []common.Address {
 	return addresses
 }
 
-// EnableAllPrecompiles enables all registered precompiles (both default Cosmos and custom BitBadges)
-// This should be called during genesis initialization or upgrade handlers
-// It's safe to call multiple times (idempotent)
+// EnableAllPrecompiles enables all registered precompiles (both default Cosmos and custom BitBadges).
+// Candidate addresses are filtered against the static precompile instances registered on EVMKeeper
+// so unregistered addresses are never written into ActiveStaticPrecompiles.
+// This should be called during genesis initialization or upgrade handlers.
+// It's safe to call multiple times (idempotent).
 func (app *App) EnableAllPrecompiles(ctx sdk.Context) error {
-	// Enable all precompiles (both default Cosmos and custom BitBadges)
-	allAddresses := app.GetAllPrecompileAddresses()
-	for _, addr := range allAddresses {
+	return app.enableRegisteredStaticPrecompiles(ctx, app.GetAllPrecompileAddresses()...)
+}
+
+// enableRegisteredStaticPrecompiles enables only addresses that have a registered
+// static precompile instance on EVMKeeper.
+func (app *App) enableRegisteredStaticPrecompiles(ctx sdk.Context, addresses ...common.Address) error {
+	registered := app.filterRegisteredStaticPrecompiles(addresses)
+	registeredSet := make(map[common.Address]struct{}, len(registered))
+	for _, addr := range registered {
+		registeredSet[addr] = struct{}{}
+	}
+
+	for _, addr := range addresses {
+		if _, ok := registeredSet[addr]; !ok {
+			ctx.Logger().Warn("Skipping unregistered static precompile address", "address", addr.Hex())
+			continue
+		}
 		if err := app.EVMKeeper.EnableStaticPrecompiles(ctx, addr); err != nil {
 			// Log error but don't fail if precompile is already enabled (idempotent)
 			// This allows the function to be called multiple times safely

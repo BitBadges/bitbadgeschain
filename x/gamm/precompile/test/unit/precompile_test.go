@@ -26,12 +26,14 @@ func (suite *PrecompileTestSuite) SetupTest() {
 func (suite *PrecompileTestSuite) TestPrecompile_RequiredGas() {
 	precompile := gamm.NewPrecompile(suite.App.GammKeeper, suite.App.PreciseBankKeeper)
 
-	// Test with valid method ID - get the method selector manually
-	// Transaction methods add a 200k buffer to base gas for Cosmos SDK operations
-	const txBuffer = 200_000
+	// Test with valid method ID
 	methodID := precompile.ABI.Methods["joinPool"].ID
 	gas := precompile.RequiredGas(methodID[:])
-	suite.Equal(uint64(gamm.GasJoinPoolBase+txBuffer), gas)
+	suite.Equal(uint64(gamm.GasJoinPoolBase), gas)
+
+	// Test with unknown 4-byte method selector (should charge minimum floor)
+	gas = precompile.RequiredGas([]byte{0xde, 0xad, 0xbe, 0xef})
+	suite.Equal(uint64(gamm.GasUnknownMethodBase), gas)
 
 	// Test with invalid input (too short)
 	gas = precompile.RequiredGas([]byte{0x12, 0x34})

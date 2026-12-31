@@ -36,6 +36,29 @@ func convertEVMAddressToBech32(addr string) string {
 	return addr
 }
 
+// isZeroAddressString reports whether addr represents the canonical zero address
+// in hex (0x000...000 / 000...000) or all-zero bech32 form.
+func isZeroAddressString(addr string) bool {
+	if addr == "0x0000000000000000000000000000000000000000" ||
+		addr == "0X0000000000000000000000000000000000000000" ||
+		addr == "0000000000000000000000000000000000000000" {
+		return true
+	}
+	accAddr, err := sdk.AccAddressFromBech32(addr)
+	if err != nil {
+		return false
+	}
+	if accAddr.Empty() {
+		return true
+	}
+	for _, b := range accAddr {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // VerifyCaller verifies that the caller address is valid
 func VerifyCaller(caller common.Address) error {
 	if caller == (common.Address{}) {
@@ -80,9 +103,15 @@ func (p Precompile) unmarshalMsgFromJSON(ctx sdk.Context, methodName string, jso
 	switch m := msg.(type) {
 	case *sendmanagertypes.MsgSendWithAliasRouting:
 		m.FromAddress = senderCosmosAddr
-		// Convert ToAddress from EVM to bech32 format
+		// Convert ToAddress from EVM to bech32 format and reject zero recipients
 		if m.ToAddress != "" {
+			if isZeroAddressString(m.ToAddress) {
+				return nil, ErrInvalidInput("to_address cannot be zero address")
+			}
 			m.ToAddress = convertEVMAddressToBech32(m.ToAddress)
+			if isZeroAddressString(m.ToAddress) {
+				return nil, ErrInvalidInput("to_address cannot be zero address")
+			}
 		}
 	}
 

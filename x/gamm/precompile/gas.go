@@ -26,9 +26,10 @@ const (
 	// Gas costs per element for dynamic calculations
 	GasPerRoute      = 5_000
 	GasPerCoin       = 2_000
-	GasPerAffiliate  = 3_000
-	GasPerMemoByte   = 10
-	GasPerInputChunk = 100 // Gas per 32-byte chunk of input, for JSON parsing
+	GasPerAffiliate      = 3_000
+	GasPerMemoByte       = 10
+	GasPerInputChunk     = 100   // Gas per 32-byte chunk of input, for JSON parsing
+	GasUnknownMethodBase = 2_000 // Minimum base gas floor for unknown 4-byte selectors
 
 	// Gas costs for queries (lower since they're read-only)
 	GasGetPoolBase                     = 3_000

@@ -50,8 +50,14 @@ func (k Keeper) GetWrappableBalances(goCtx context.Context, req *types.QueryGetW
 		return nil, sdkerrors.Wrapf(types.ErrInvalidRequest, "wrapper path not found for denom: %s", req.Denom)
 	}
 
+	// Normalize and validate address before fetching balances
+	address, err := normalizeQueryAddress(req.Address)
+	if err != nil {
+		return nil, err
+	}
+
 	// Get user's native balances (non-wrapped)
-	userBalances, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, req.Address)
+	userBalances, _, err := k.GetBalanceOrApplyDefaultReadOnly(ctx, collection, address)
 	if err != nil {
 		return nil, err
 	}

@@ -49,18 +49,16 @@ func TestGasConstants(t *testing.T) {
 func (suite *GasTestSuite) TestGasCosts_TransactionMethods() {
 	precompile := gamm.NewPrecompile(suite.App.GammKeeper, suite.App.PreciseBankKeeper)
 
-	// Transaction methods add a 200k buffer to base gas for Cosmos SDK operations
-	const txBuffer = 200_000
-
 	testCases := []struct {
 		name     string
 		method   string
 		expected uint64
 	}{
-		{"joinPool", "joinPool", gamm.GasJoinPoolBase + txBuffer},
-		{"exitPool", "exitPool", gamm.GasExitPoolBase + txBuffer},
-		{"swapExactAmountIn", "swapExactAmountIn", gamm.GasSwapExactAmountInBase + txBuffer},
-		{"swapExactAmountInWithIBCTransfer", "swapExactAmountInWithIBCTransfer", gamm.GasSwapExactAmountInWithIBCTransferBase + txBuffer},
+		{"joinPool", "joinPool", gamm.GasJoinPoolBase},
+		{"exitPool", "exitPool", gamm.GasExitPoolBase},
+		{"swapExactAmountIn", "swapExactAmountIn", gamm.GasSwapExactAmountInBase},
+		{"swapExactAmountInWithIBCTransfer", "swapExactAmountInWithIBCTransfer", gamm.GasSwapExactAmountInWithIBCTransferBase},
+		{"createPool", "createPool", gamm.GasCreatePoolBase},
 	}
 
 	for _, tc := range testCases {
@@ -73,7 +71,7 @@ func (suite *GasTestSuite) TestGasCosts_TransactionMethods() {
 
 			// Verify gas is reasonable
 			suite.Greater(gas, uint64(0), "Gas should be greater than 0")
-			suite.Less(gas, uint64(1000000), "Gas should be less than 1M for %s", tc.name)
+			suite.Less(gas, uint64(100000), "Base entry gas should be calibrated below 100K for %s", tc.name)
 		})
 	}
 }
@@ -81,23 +79,20 @@ func (suite *GasTestSuite) TestGasCosts_TransactionMethods() {
 func (suite *GasTestSuite) TestGasCosts_QueryMethods() {
 	precompile := gamm.NewPrecompile(suite.App.GammKeeper, suite.App.PreciseBankKeeper)
 
-	// Query methods add a 50k buffer to base gas for state reads
-	const queryBuffer = 50_000
-
 	testCases := []struct {
 		name     string
 		method   string
 		expected uint64
 	}{
-		{"getPool", "getPool", gamm.GasGetPoolBase + queryBuffer},
-		{"getPools", "getPools", gamm.GasGetPoolsBase + queryBuffer},
-		{"getPoolType", "getPoolType", gamm.GasGetPoolTypeBase + queryBuffer},
-		{"calcJoinPoolNoSwapShares", "calcJoinPoolNoSwapShares", gamm.GasCalcJoinPoolNoSwapSharesBase + queryBuffer},
-		{"calcExitPoolCoinsFromShares", "calcExitPoolCoinsFromShares", gamm.GasCalcExitPoolCoinsFromSharesBase + queryBuffer},
-		{"calcJoinPoolShares", "calcJoinPoolShares", gamm.GasCalcJoinPoolSharesBase + queryBuffer},
-		{"getPoolParams", "getPoolParams", gamm.GasGetPoolParamsBase + queryBuffer},
-		{"getTotalShares", "getTotalShares", gamm.GasGetTotalSharesBase + queryBuffer},
-		{"getTotalLiquidity", "getTotalLiquidity", gamm.GasGetTotalLiquidityBase + queryBuffer},
+		{"getPool", "getPool", gamm.GasGetPoolBase},
+		{"getPools", "getPools", gamm.GasGetPoolsBase},
+		{"getPoolType", "getPoolType", gamm.GasGetPoolTypeBase},
+		{"calcJoinPoolNoSwapShares", "calcJoinPoolNoSwapShares", gamm.GasCalcJoinPoolNoSwapSharesBase},
+		{"calcExitPoolCoinsFromShares", "calcExitPoolCoinsFromShares", gamm.GasCalcExitPoolCoinsFromSharesBase},
+		{"calcJoinPoolShares", "calcJoinPoolShares", gamm.GasCalcJoinPoolSharesBase},
+		{"getPoolParams", "getPoolParams", gamm.GasGetPoolParamsBase},
+		{"getTotalShares", "getTotalShares", gamm.GasGetTotalSharesBase},
+		{"getTotalLiquidity", "getTotalLiquidity", gamm.GasGetTotalLiquidityBase},
 	}
 
 	for _, tc := range testCases {
@@ -108,10 +103,22 @@ func (suite *GasTestSuite) TestGasCosts_QueryMethods() {
 			gas := precompile.RequiredGas(method.ID[:])
 			suite.Equal(tc.expected, gas, "Gas cost for %s should match expected", tc.name)
 
-			// Query methods should have reasonable gas costs (base + 50k buffer)
-			suite.Less(gas, uint64(100000), "Query gas should be less than 100K for %s", tc.name)
+			suite.Less(gas, uint64(50000), "Query base gas should be less than 50K for %s", tc.name)
 		})
 	}
+}
+
+func (suite *GasTestSuite) TestGasCosts_UnknownSelectorFloor() {
+	precompile := gamm.NewPrecompile(suite.App.GammKeeper, suite.App.PreciseBankKeeper)
+
+	unknownShort := []byte{0xde, 0xad, 0xbe, 0xef}
+	suite.Equal(uint64(gamm.GasUnknownMethodBase), precompile.RequiredGas(unknownShort))
+
+	unknownLarge := make([]byte, 4+32*5)
+	copy(unknownLarge[:4], unknownShort)
+	expectedLarge := uint64(gamm.GasUnknownMethodBase) + uint64(len(unknownLarge)/32)*gamm.GasPerInputChunk
+	suite.Equal(expectedLarge, precompile.RequiredGas(unknownLarge))
+	suite.Greater(precompile.RequiredGas(unknownLarge), precompile.RequiredGas(unknownShort))
 }
 
 func (suite *GasTestSuite) TestGasCosts_CompareTransactionVsQuery() {

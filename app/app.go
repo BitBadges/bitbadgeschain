@@ -173,8 +173,9 @@ type App struct {
 	// this line is used by starport scaffolding # stargate/app/keeperDeclaration
 
 	// EVM mempool and pending tx listeners for JSON-RPC support
-	EVMMempool         sdkmempool.ExtMempool
-	evmModule          evmmodule.AppModule
+	EVMMempool                  sdkmempool.ExtMempool
+	evmModule                   evmmodule.AppModule
+	registeredStaticPrecompiles map[common.Address]struct{}
 	// evmNonTransientKeys is the KV + object store surface strictly for the EVM
 	// snapshotter (transient stores are excluded because snapshotmulti.Store does
 	// not support them).

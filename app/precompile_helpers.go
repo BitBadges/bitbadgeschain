@@ -61,6 +61,10 @@ func RegisterAndEnableAllPrecompiles(
 	allAddresses = append(allAddresses, GetAllCustomPrecompileAddresses()...)
 
 	for _, addr := range allAddresses {
+		if !hasRegisteredStaticPrecompile(evmKeeper, addr) {
+			ctx.Logger().Warn("Skipping unregistered static precompile in test", "address", addr.Hex())
+			continue
+		}
 		if err := evmKeeper.EnableStaticPrecompiles(ctx, addr); err != nil {
 			// Log error but don't fail if precompile is already enabled (idempotent)
 			ctx.Logger().Info("Precompile enable attempt in test", "error", err, "address", addr.Hex())

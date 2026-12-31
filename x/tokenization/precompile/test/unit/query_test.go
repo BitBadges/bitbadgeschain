@@ -895,23 +895,91 @@ func (suite *QueryTestSuite) TestGetWrappableBalances() {
 	method := suite.Precompile.ABI.Methods["getWrappableBalances"]
 	suite.Require().NotNil(method)
 
+	// Attach a real wrapper path (badges:<id>:wraptest) and alias path (badgeslp:<id>:aliastest)
+	// to the test collection so queries exercise real wrappable balance calculation.
+	collection, found := suite.TokenizationKeeper.GetCollectionFromStore(suite.Ctx, suite.CollectionId)
+	suite.Require().True(found)
+	fullRange := []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(math.MaxUint64)}}
+	oneRange := []*tokenizationtypes.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+	collection.CosmosCoinWrapperPaths = []*tokenizationtypes.CosmosCoinWrapperPath{
+		{
+			Denom:  "wraptest",
+			Symbol: "WRP",
+			Conversion: &tokenizationtypes.ConversionWithoutDenom{
+				SideA: &tokenizationtypes.ConversionSideA{Amount: sdkmath.NewUint(1)},
+				SideB: []*tokenizationtypes.Balance{{Amount: sdkmath.NewUint(1), TokenIds: oneRange, OwnershipTimes: fullRange}},
+			},
+		},
+	}
+	collection.AliasPaths = []*tokenizationtypes.AliasPath{
+		{
+			Denom:  "aliastest",
+			Symbol: "ALP",
+			Conversion: &tokenizationtypes.ConversionWithoutDenom{
+				SideA: &tokenizationtypes.ConversionSideA{Amount: sdkmath.NewUint(1)},
+				SideB: []*tokenizationtypes.Balance{{Amount: sdkmath.NewUint(1), TokenIds: oneRange, OwnershipTimes: fullRange}},
+			},
+		},
+	}
+	suite.Require().NoError(suite.TokenizationKeeper.SetCollectionInStore(suite.Ctx, collection, false))
+
+	wrapDenom := "badges:" + suite.CollectionId.String() + ":aliastest"
+	aliasDenom := "badgeslp:" + suite.CollectionId.String() + ":aliastest"
+
 	tests := []struct {
-		name        string
-		denom       string
-		userAddress common.Address
-		expectError bool
-		errorCode   tokenization.ErrorCode
+		name           string
+		denom          string
+		address        string
+		expectError    bool
+		errorCode      tokenization.ErrorCode
+		expectedAmount *big.Int
 	}{
 		{
-			name:        "success",
-			denom:       "stake",
-			userAddress: suite.AliceEVM,
-			expectError: false,
+			name:           "success_wrapper_denom_bech32",
+			denom:          wrapDenom,
+			address:        suite.Alice.String(),
+			expectError:    false,
+			expectedAmount: big.NewInt(10),
 		},
 		{
-			name:        "zero_address",
+			name:           "success_alias_denom_evm_hex",
+			denom:          aliasDenom,
+			address:        suite.AliceEVM.Hex(),
+			expectError:    false,
+			expectedAmount: big.NewInt(10),
+		},
+		{
+			name:        "zero_address_bech32_valid_wrapper_denom",
+			denom:       wrapDenom,
+			address:     sdk.AccAddress(common.Address{}.Bytes()).String(),
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "zero_address_hex_valid_alias_denom",
+			denom:       aliasDenom,
+			address:     common.Address{}.Hex(),
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "empty_address_valid_wrapper_denom",
+			denom:       wrapDenom,
+			address:     "",
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "malformed_address_valid_wrapper_denom",
+			denom:       wrapDenom,
+			address:     "not-a-valid-address",
+			expectError: true,
+			errorCode:   tokenization.ErrorCodeInvalidInput,
+		},
+		{
+			name:        "zero_address_invalid_denom",
 			denom:       "stake",
-			userAddress: common.Address{},
+			address:     sdk.AccAddress(common.Address{}.Bytes()).String(),
 			expectError: true,
 			errorCode:   tokenization.ErrorCodeInvalidInput,
 		},
@@ -919,13 +987,10 @@ func (suite *QueryTestSuite) TestGetWrappableBalances() {
 
 	for _, tt := range tests {
 		suite.Run(tt.name, func() {
-			// Convert EVM address to Cosmos address
-			addressCosmos := sdk.AccAddress(tt.userAddress.Bytes()).String()
-
 			// Build JSON query
 			queryJson, err := helpers.BuildQueryJSON(map[string]interface{}{
 				"denom":   tt.denom,
-				"address": addressCosmos,
+				"address": tt.address,
 			})
 			suite.Require().NoError(err)
 
@@ -942,22 +1007,23 @@ func (suite *QueryTestSuite) TestGetWrappableBalances() {
 				suite.Require().Error(err)
 				if tt.errorCode != 0 {
 					precompileErr, ok := err.(*tokenization.PrecompileError)
-					if ok {
-						suite.Equal(tt.errorCode, precompileErr.Code)
-					}
+					suite.Require().True(ok, "expected PrecompileError, got %T: %v", err, err)
+					suite.Equal(tt.errorCode, precompileErr.Code)
 				}
 			} else {
-				if err == nil {
-					suite.Require().NotNil(result)
+				suite.Require().NoError(err)
+				suite.Require().NotNil(result)
 
-					// Verify uint256 return
-					unpacked, err := method.Outputs.Unpack(result)
-					suite.Require().NoError(err)
-					suite.Require().Len(unpacked, 1)
+				// Verify uint256 return
+				unpacked, err := method.Outputs.Unpack(result)
+				suite.Require().NoError(err)
+				suite.Require().Len(unpacked, 1)
 
-					amount, ok := unpacked[0].(*big.Int)
-					suite.Require().True(ok)
-					suite.Require().NotNil(amount)
+				amount, ok := unpacked[0].(*big.Int)
+				suite.Require().True(ok)
+				suite.Require().NotNil(amount)
+				if tt.expectedAmount != nil {
+					suite.Equal(tt.expectedAmount.String(), amount.String())
 				}
 			}
 		})
