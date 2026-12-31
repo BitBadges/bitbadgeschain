@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -84,4 +85,53 @@ func TestAllManagerSplitters_Pagination(t *testing.T) {
 	allRes, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{})
 	require.NoError(t, err)
 	require.Len(t, allRes.ManagerSplitters, 5)
+}
+
+func TestAllManagerSplitters_PaginationCap(t *testing.T) {
+	app := bitbadgesapp.Setup(false)
+	ctx := app.BaseApp.NewContext(false)
+	wctx := sdk.WrapSDKContext(ctx)
+	k := app.ManagerSplitterKeeper
+
+	// Seed 105 manager splitters with distinct canonical addresses.
+	for i := 1; i <= 105; i++ {
+		bz := make([]byte, 20)
+		bz[18] = byte(i >> 8)
+		bz[19] = byte(i & 0xff)
+		addr := sdk.AccAddress(bz).String()
+		require.NoError(t, k.SetManagerSplitterInStore(ctx, &types.ManagerSplitter{
+			Address: addr,
+			Admin:   addr,
+		}))
+	}
+
+	// Nil pagination caps at 100 and avoids CountTotal=true by default.
+	nilRes, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{})
+	require.NoError(t, err)
+	require.Len(t, nilRes.ManagerSplitters, 100)
+	require.Equal(t, uint64(0), nilRes.Pagination.Total)
+	require.NotEmpty(t, nilRes.Pagination.NextKey)
+
+	// Limit=0 and Limit>100 are capped to 100 without mutating caller PageRequest.
+	for _, limit := range []uint64{0, 500, math.MaxUint64} {
+		pageReq := &query.PageRequest{Limit: limit}
+		res, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{
+			Pagination: pageReq,
+		})
+		require.NoError(t, err)
+		require.Len(t, res.ManagerSplitters, 100)
+		require.NotEmpty(t, res.Pagination.NextKey)
+		require.Equal(t, limit, pageReq.Limit, "caller PageRequest must not be mutated")
+	}
+
+	// Remaining 5 items are reachable via NextKey.
+	page2, err := k.AllManagerSplitters(wctx, &types.QueryAllManagerSplittersRequest{
+		Pagination: &query.PageRequest{
+			Key:   nilRes.Pagination.NextKey,
+			Limit: 500,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, page2.ManagerSplitters, 5)
+	require.Empty(t, page2.Pagination.NextKey)
 }

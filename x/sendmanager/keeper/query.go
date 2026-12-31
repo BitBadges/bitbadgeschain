@@ -2,10 +2,13 @@ package keeper
 
 import (
 	"context"
+	"errors"
 
 	sdkerrors "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	errortypes "github.com/cosmos/cosmos-sdk/types/errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/bitbadges/bitbadgeschain/x/sendmanager/types"
 )
@@ -46,6 +49,9 @@ func (q queryServer) Balance(ctx context.Context, req *types.QueryBalanceRequest
 	// Use sendmanager's GetBalanceWithAliasRouting which handles both standard coins and alias denoms
 	balance, err := q.k.GetBalanceWithAliasRouting(sdkCtx, address, req.Denom)
 	if err != nil {
+		if errors.Is(err, types.ErrInvalidRequest) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 		return nil, err
 	}
 

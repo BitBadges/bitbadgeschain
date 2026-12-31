@@ -43,6 +43,21 @@ func (k Keeper) ManagerSplitter(c context.Context, req *types.QueryGetManagerSpl
 	return &types.QueryGetManagerSplitterResponse{ManagerSplitter: managerSplitter}, nil
 }
 
+const maxQueryPageLimit uint64 = 100
+
+func sanitizePageRequest(pageReq *query.PageRequest) *query.PageRequest {
+	if pageReq == nil {
+		return &query.PageRequest{
+			Limit: maxQueryPageLimit,
+		}
+	}
+	sanitized := *pageReq
+	if sanitized.Limit == 0 || sanitized.Limit > maxQueryPageLimit {
+		sanitized.Limit = maxQueryPageLimit
+	}
+	return &sanitized
+}
+
 func (k Keeper) AllManagerSplitters(c context.Context, req *types.QueryAllManagerSplittersRequest) (*types.QueryAllManagerSplittersResponse, error) {
 	if req == nil {
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
@@ -54,7 +69,7 @@ func (k Keeper) AllManagerSplitters(c context.Context, req *types.QueryAllManage
 	msStore := prefix.NewStore(storeAdapter, ManagerSplitterKey)
 
 	var managerSplitters []*types.ManagerSplitter
-	pageRes, err := query.Paginate(msStore, req.Pagination, func(_ []byte, value []byte) error {
+	pageRes, err := query.Paginate(msStore, sanitizePageRequest(req.Pagination), func(_ []byte, value []byte) error {
 		var ms types.ManagerSplitter
 		if err := k.cdc.Unmarshal(value, &ms); err != nil {
 			return err

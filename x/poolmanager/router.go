@@ -835,6 +835,14 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactBalancerPool(
 	swapModule types.PoolModuleI,
 	poolI types.PoolI,
 ) (*queryproto.EstimateTradeBasedOnPriceImpactResponse, error) {
+	if spotPrice.IsNil() || !spotPrice.IsPositive() || !spotPrice.IsInValidRange() {
+		return nil, status.Error(codes.InvalidArgument, "invalid spot price")
+	}
+	if adjustedMaxPriceImpact.IsNil() || !adjustedMaxPriceImpact.IsInValidRange() {
+		return nil, status.Error(codes.InvalidArgument, "invalid max price impact")
+	}
+	adjustedMaxPriceImpactBig := osmomath.BigDecFromDec(adjustedMaxPriceImpact)
+
 	tokenOut, err := swapModule.CalcOutAmtGivenIn(ctx, poolI, req.FromCoin, req.ToCoinDenom, types.ZeroDec)
 	if err != nil {
 		if errors.Is(err, gammtypes.ErrInvalidMathApprox) {
@@ -855,7 +863,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactBalancerPool(
 	// Validate if the trade as is respects the price impact, if it does re-estimate it with a swap fee and return
 	// the result.
 	priceDeviation := calculatePriceDeviation(req.FromCoin, tokenOut, spotPrice)
-	if priceDeviation.LTE(adjustedMaxPriceImpact) {
+	if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
 		tokenOut, err = swapModule.CalcOutAmtGivenIn(
 			ctx, poolI, req.FromCoin, req.ToCoinDenom, poolI.GetSpreadFactor(ctx),
 		)
@@ -919,7 +927,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactBalancerPool(
 		}
 
 		priceDeviation := calculatePriceDeviation(currFromCoin, tokenOut, spotPrice)
-		if priceDeviation.LTE(adjustedMaxPriceImpact) {
+		if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
 			lowAmount = midAmount.Add(osmomath.OneInt())
 		} else {
 			highAmount = midAmount.Sub(osmomath.OneInt())
@@ -959,6 +967,14 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 	swapModule types.PoolModuleI,
 	poolI types.PoolI,
 ) (*queryproto.EstimateTradeBasedOnPriceImpactResponse, error) {
+	if spotPrice.IsNil() || !spotPrice.IsPositive() || !spotPrice.IsInValidRange() {
+		return nil, status.Error(codes.InvalidArgument, "invalid spot price")
+	}
+	if adjustedMaxPriceImpact.IsNil() || !adjustedMaxPriceImpact.IsInValidRange() {
+		return nil, status.Error(codes.InvalidArgument, "invalid max price impact")
+	}
+	adjustedMaxPriceImpactBig := osmomath.BigDecFromDec(adjustedMaxPriceImpact)
+
 	var tokenOut sdk.Coin
 	var err error
 	err = osmoutils.ApplyFuncIfNoError(ctx, func(ctx sdk.Context) error {
@@ -976,10 +992,17 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 			OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
 		}, nil
 	} else if err == nil {
+		if tokenOut.IsZero() {
+			return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
+				InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
+				OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
+			}, nil
+		}
+
 		// Validate if the trade as is respects the price impact, if it does re-estimate it with a swap fee and return
 		// the result.
 		priceDeviation := calculatePriceDeviation(req.FromCoin, tokenOut, spotPrice)
-		if priceDeviation.LTE(adjustedMaxPriceImpact) {
+		if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
 			tokenOut, err = swapModule.CalcOutAmtGivenIn(
 				ctx, poolI, req.FromCoin, req.ToCoinDenom, poolI.GetSpreadFactor(ctx),
 			)
@@ -1036,8 +1059,15 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactStableSwapPool(
 			// and we should continue halving.
 			highAmount = midAmount.Sub(osmomath.OneInt())
 		} else {
+			if tokenOut.IsZero() {
+				return &queryproto.EstimateTradeBasedOnPriceImpactResponse{
+					InputCoin:  sdk.NewCoin(req.FromCoin.Denom, osmomath.ZeroInt()),
+					OutputCoin: sdk.NewCoin(req.ToCoinDenom, osmomath.ZeroInt()),
+				}, nil
+			}
+
 			priceDeviation := calculatePriceDeviation(currFromCoin, tokenOut, spotPrice)
-			if priceDeviation.LTE(adjustedMaxPriceImpact) {
+			if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
 				lowAmount = midAmount.Add(osmomath.OneInt())
 			} else {
 				highAmount = midAmount.Sub(osmomath.OneInt())
@@ -1079,6 +1109,14 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactConcentratedLiquidity(
 	swapModule types.PoolModuleI,
 	poolI types.PoolI,
 ) (*queryproto.EstimateTradeBasedOnPriceImpactResponse, error) {
+	if spotPrice.IsNil() || !spotPrice.IsPositive() || !spotPrice.IsInValidRange() {
+		return nil, status.Error(codes.InvalidArgument, "invalid spot price")
+	}
+	if adjustedMaxPriceImpact.IsNil() || !adjustedMaxPriceImpact.IsInValidRange() {
+		return nil, status.Error(codes.InvalidArgument, "invalid max price impact")
+	}
+	adjustedMaxPriceImpactBig := osmomath.BigDecFromDec(adjustedMaxPriceImpact)
+
 	tokenOut, err := swapModule.CalcOutAmtGivenIn(ctx, poolI, req.FromCoin, req.ToCoinDenom, types.ZeroDec)
 	// If there was no error we attempt to validate if the output is below the adjustedMaxPriceImpact.
 	if err == nil {
@@ -1092,7 +1130,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactConcentratedLiquidity(
 		}
 
 		priceDeviation := calculatePriceDeviation(req.FromCoin, tokenOut, spotPrice)
-		if priceDeviation.LTE(adjustedMaxPriceImpact) {
+		if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
 			tokenOut, err = swapModule.CalcOutAmtGivenIn(
 				ctx, poolI, req.FromCoin, req.ToCoinDenom, poolI.GetSpreadFactor(ctx),
 			)
@@ -1143,7 +1181,7 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactConcentratedLiquidity(
 			}
 
 			priceDeviation := calculatePriceDeviation(currFromCoin, tokenOut, spotPrice)
-			if priceDeviation.LTE(adjustedMaxPriceImpact) {
+			if priceDeviation.LTE(adjustedMaxPriceImpactBig) {
 				lowAmount = midAmount.Add(osmomath.OneInt())
 			} else {
 				highAmount = midAmount.Sub(osmomath.OneInt())
@@ -1178,8 +1216,9 @@ func (k Keeper) EstimateTradeBasedOnPriceImpactConcentratedLiquidity(
 // calculatePriceDeviation calculates the price deviation between the current trade price and the spot price.
 // We have an `Abs()` at the end of the priceDeviation equation as we cannot be sure if any pool types based on their
 // configurations trade out more tokens than given for a trade, it is added just in-case.
-func calculatePriceDeviation(currFromCoin, tokenOut sdk.Coin, spotPrice osmomath.Dec) osmomath.Dec {
-	currTradePrice := currFromCoin.Amount.ToLegacyDec().QuoInt(tokenOut.Amount)
-	priceDeviation := currTradePrice.Sub(spotPrice).Quo(spotPrice).Abs()
-	return priceDeviation
+// Arithmetic uses BigDec to prevent LegacyDec overflow on extreme input/price ratios.
+func calculatePriceDeviation(currFromCoin, tokenOut sdk.Coin, spotPrice osmomath.Dec) osmomath.BigDec {
+	currTradePrice := osmomath.BigDecFromSDKInt(currFromCoin.Amount).Quo(osmomath.BigDecFromSDKInt(tokenOut.Amount))
+	spotPriceBig := osmomath.BigDecFromDec(spotPrice)
+	return currTradePrice.Sub(spotPriceBig).Quo(spotPriceBig).Abs()
 }

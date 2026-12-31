@@ -162,6 +162,149 @@ func TestEstimateTradeBasedOnPriceImpactValidationAndOverflowSafety(t *testing.T
 		require.True(t, resp.InputCoin.Amount.IsPositive())
 		require.True(t, resp.OutputCoin.Amount.IsPositive())
 	})
+
+	// Largest valid LegacyDec (2^256 - 1e-18) with ExternalPrice > spotPrice (negative deviation) would
+	// overflow LegacyDec on MaxPriceImpact - priceDeviation; must return InvalidArgument without panicking.
+	ten18 := new(big.Int).Exp(big.NewInt(10), big.NewInt(osmomath.DecPrecision), nil)
+	maxLegacyDecRaw := new(big.Int).Sub(new(big.Int).Mul(new(big.Int).Lsh(big.NewInt(1), 256), ten18), big.NewInt(1))
+	maxValidDec := osmomath.NewDecFromBigIntWithPrec(maxLegacyDecRaw, osmomath.DecPrecision)
+	require.True(t, maxValidDec.IsInValidRange())
+	require.NotPanics(t, func() {
+		_, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewInt64Coin("uatom", 1000),
+			ToCoinDenom:    "uosmo",
+			ExternalPrice:  osmomath.NewDec(2),
+			MaxPriceImpact: maxValidDec,
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	// Out-of-range MaxPriceImpact must return InvalidArgument without panicking.
+	outOfRangeBig := new(big.Int).Lsh(big.NewInt(1), 320)
+	outOfRangeDec := osmomath.NewDecFromBigIntWithPrec(outOfRangeBig, osmomath.DecPrecision)
+	require.NotPanics(t, func() {
+		_, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewInt64Coin("uatom", 1000),
+			ToCoinDenom:    "uosmo",
+			MaxPriceImpact: outOfRangeDec,
+		})
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+	})
+
+	// Tiny ExternalPrice (1e-18) must not panic even with extreme negative MaxPriceImpact.
+	require.NotPanics(t, func() {
+		resp, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewInt64Coin("uatom", 1000),
+			ToCoinDenom:    "uosmo",
+			ExternalPrice:  osmomath.SmallestDec(),
+			MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+		})
+		require.NoError(t, err)
+		require.True(t, resp.InputCoin.Amount.IsZero())
+		require.True(t, resp.OutputCoin.Amount.IsZero())
+	})
+	require.NotPanics(t, func() {
+		resp, err := q.EstimateTradeBasedOnPriceImpact(s.Ctx, types.EstimateTradeBasedOnPriceImpactRequest{
+			PoolId:         pool,
+			FromCoin:       sdk.NewInt64Coin("uatom", 1000),
+			ToCoinDenom:    "uosmo",
+			ExternalPrice:  osmomath.SmallestDec(),
+			MaxPriceImpact: maxValidDec.Neg(),
+		})
+		require.NoError(t, err)
+		require.True(t, resp.InputCoin.Amount.IsZero())
+		require.True(t, resp.OutputCoin.Amount.IsZero())
+	})
+}
+
+type stubSwapModule struct {
+	types.PoolModuleI
+	pool      types.PoolI
+	spotPrice osmomath.BigDec
+	calcOutFn func(tokenIn sdk.Coin) (sdk.Coin, error)
+}
+
+func (m *stubSwapModule) GetPool(_ sdk.Context, _ uint64) (types.PoolI, error) {
+	return m.pool, nil
+}
+
+func (m *stubSwapModule) CalculateSpotPrice(_ sdk.Context, _ uint64, _, _ string) (osmomath.BigDec, error) {
+	return m.spotPrice, nil
+}
+
+func (m *stubSwapModule) CalcOutAmtGivenIn(_ sdk.Context, _ types.PoolI, tokenIn sdk.Coin, _ string, _ osmomath.Dec) (sdk.Coin, error) {
+	return m.calcOutFn(tokenIn)
+}
+
+func TestEstimateTradeBasedOnPriceImpactStableSwapZeroOut(t *testing.T) {
+	s := newIsolatedHelper(t)
+	stablePoolId := s.PrepareBasicStableswapPool()
+	stablePool, err := s.App.GammKeeper.GetPool(s.Ctx, stablePoolId)
+	require.NoError(t, err)
+
+	// Stableswap tokenOut == 0 on initial CalcOutAmtGivenIn must return zero trade without panicking.
+	stubZeroOutInitial := &stubSwapModule{
+		pool:      stablePool,
+		spotPrice: osmomath.OneBigDec(),
+		calcOutFn: func(tokenIn sdk.Coin) (sdk.Coin, error) {
+			return sdk.NewInt64Coin("uosmo", 0), nil
+		},
+	}
+	require.NotPanics(t, func() {
+		resp, err := s.App.PoolManagerKeeper.EstimateTradeBasedOnPriceImpactStableSwapPool(
+			s.Ctx,
+			types.EstimateTradeBasedOnPriceImpactRequest{
+				PoolId:         stablePoolId,
+				FromCoin:       sdk.NewInt64Coin("uatom", 100),
+				ToCoinDenom:    "uosmo",
+				MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+			},
+			osmomath.OneDec(),
+			osmomath.MustNewDecFromStr("0.05"),
+			stubZeroOutInitial,
+			stablePool,
+		)
+		require.NoError(t, err)
+		require.True(t, resp.InputCoin.Amount.IsZero())
+		require.True(t, resp.OutputCoin.Amount.IsZero())
+	})
+
+	// Stableswap tokenOut == 0 inside the binary search loop (after initial probe panics)
+	// must return zero trade without dividing by zero.
+	calls := 0
+	stubZeroOutInLoop := &stubSwapModule{
+		pool:      stablePool,
+		spotPrice: osmomath.OneBigDec(),
+		calcOutFn: func(tokenIn sdk.Coin) (sdk.Coin, error) {
+			calls++
+			if calls == 1 {
+				panic("input too large")
+			}
+			return sdk.NewInt64Coin("uosmo", 0), nil
+		},
+	}
+	require.NotPanics(t, func() {
+		resp, err := s.App.PoolManagerKeeper.EstimateTradeBasedOnPriceImpactStableSwapPool(
+			s.Ctx,
+			types.EstimateTradeBasedOnPriceImpactRequest{
+				PoolId:         stablePoolId,
+				FromCoin:       sdk.NewInt64Coin("uatom", 100),
+				ToCoinDenom:    "uosmo",
+				MaxPriceImpact: osmomath.MustNewDecFromStr("0.05"),
+			},
+			osmomath.OneDec(),
+			osmomath.MustNewDecFromStr("0.05"),
+			stubZeroOutInLoop,
+			stablePool,
+		)
+		require.NoError(t, err)
+		require.True(t, resp.InputCoin.Amount.IsZero())
+		require.True(t, resp.OutputCoin.Amount.IsZero())
+		require.GreaterOrEqual(t, calls, 2)
+	})
 }
 
 func TestTotalPoolLiquidityAndPoolListQueries(t *testing.T) {

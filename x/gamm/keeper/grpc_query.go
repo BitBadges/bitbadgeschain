@@ -85,6 +85,21 @@ func (q Querier) Pool(
 	return &types.QueryPoolResponse{Pool: any}, nil
 }
 
+const maxQueryPageLimit uint64 = 100
+
+func sanitizePageRequest(pageReq *query.PageRequest) *query.PageRequest {
+	if pageReq == nil {
+		return &query.PageRequest{
+			Limit: maxQueryPageLimit,
+		}
+	}
+	sanitized := *pageReq
+	if sanitized.Limit == 0 || sanitized.Limit > maxQueryPageLimit {
+		sanitized.Limit = maxQueryPageLimit
+	}
+	return &sanitized
+}
+
 // Pools checks existence of multiple pools and their poolWeights
 func (q Querier) Pools(
 	ctx context.Context,
@@ -99,7 +114,7 @@ func (q Querier) Pools(
 	poolStore := prefix.NewStore(store, types.KeyPrefixPools)
 
 	var anys []*codectypes.Any
-	pageRes, err := query.Paginate(poolStore, req.Pagination, func(_, value []byte) error {
+	pageRes, err := query.Paginate(poolStore, sanitizePageRequest(req.Pagination), func(_, value []byte) error {
 		poolI, err := q.Keeper.UnmarshalPool(value)
 		if err != nil {
 			return err
@@ -212,7 +227,7 @@ func (q Querier) PoolsWithFilter(ctx context.Context, req *types.QueryPoolsWithF
 	}
 
 	response := []*codectypes.Any{}
-	pageRes, err := query.FilteredPaginate(poolStore, req.Pagination, func(_, value []byte, accumulate bool) (bool, error) {
+	pageRes, err := query.FilteredPaginate(poolStore, sanitizePageRequest(req.Pagination), func(_, value []byte, accumulate bool) (bool, error) {
 		pool, err := q.Keeper.UnmarshalPool(value)
 		if err != nil {
 			return false, err

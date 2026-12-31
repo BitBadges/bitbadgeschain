@@ -225,6 +225,12 @@ func (im IBCModule) handleOwnershipQuery(
 	packet channeltypes.Packet,
 	query *types.OwnershipQueryPacket,
 ) ibcexported.Acknowledgement {
+	if query == nil {
+		return channeltypes.NewErrorAcknowledgement(
+			errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "ownership query cannot be nil"),
+		)
+	}
+
 	// Emit event for the incoming query
 	im.keeper.EmitICQRequestEvent(ctx, query)
 
@@ -251,6 +257,15 @@ func (im IBCModule) handleBulkOwnershipQuery(
 	packet channeltypes.Packet,
 	bulk *types.BulkOwnershipQueryPacket,
 ) ibcexported.Acknowledgement {
+	if bulk == nil {
+		return channeltypes.NewErrorAcknowledgement(
+			errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "bulk ownership query cannot be nil"),
+		)
+	}
+	if err := bulk.ValidateBasic(); err != nil {
+		return channeltypes.NewErrorAcknowledgement(err)
+	}
+
 	// Emit event for each query in the bulk request
 	for _, query := range bulk.Queries {
 		im.keeper.EmitICQRequestEvent(ctx, query)
@@ -281,6 +296,12 @@ func (im IBCModule) handleFullBalanceQuery(
 	packet channeltypes.Packet,
 	query *types.FullBalanceQueryPacket,
 ) ibcexported.Acknowledgement {
+	if query == nil {
+		return channeltypes.NewErrorAcknowledgement(
+			errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "full balance query cannot be nil"),
+		)
+	}
+
 	// Emit event for the incoming query
 	im.keeper.EmitFullBalanceQueryRequestEvent(ctx, query)
 
