@@ -9,6 +9,7 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 
 	"github.com/bitbadges/bitbadgeschain/third_party/osmoutils"
+	gammtypes "github.com/bitbadges/bitbadgeschain/x/gamm/types"
 	"github.com/bitbadges/bitbadgeschain/x/poolmanager/types"
 )
 
@@ -47,6 +48,10 @@ func (k Keeper) CreatePool(ctx sdk.Context, msg types.CreatePoolMsg) (uint64, er
 	if err := k.gammKeeper.ValidatePoolCreationAllowed(ctx, initialPoolLiquidity); err != nil {
 		return 0, err
 	}
+
+	// Mark the pool creation settlement phase so nested GAMM precompile queries
+	// cannot observe partially initialized pool state while initial liquidity transfers run.
+	ctx = gammtypes.WithPoolSettlementInProgress(ctx)
 
 	// createPoolZeroLiquidityNoCreationFee contains shared pool creation logic between this function (CreatePool) and
 	// CreateConcentratedPoolAsPoolManager. Despite the name, within this (CreatePool) function, we do charge a creation
