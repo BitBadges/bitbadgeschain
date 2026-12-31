@@ -11,6 +11,7 @@ import (
 
 	sdkerrors "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
+	appparams "github.com/bitbadges/bitbadgeschain/app/params"
 	"github.com/bitbadges/bitbadgeschain/pkg/bech32fast"
 	cmtmldsa65 "github.com/cometbft/cometbft/crypto/mldsa65"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -168,6 +169,24 @@ func ValidateCosmosWrapperPathDenom(denom string) error {
 		return sdkerrors.Wrapf(ErrInvalidRequest, "denom is not a valid bank denom: %s", denom)
 	}
 
+	return nil
+}
+
+// ValidateCosmosCoinBackedPathDenom validates that a cosmos coin backed path denom is a valid,
+// bank-transferable denomination.
+func ValidateCosmosCoinBackedPathDenom(denom string) error {
+	if denom == "" {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "ibc denom cannot be empty")
+	}
+	if err := sdk.ValidateDenom(denom); err != nil {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "invalid cosmos coin backed path denom %q: %v", denom, err)
+	}
+	if strings.HasPrefix(denom, "badgeslp:") {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "cosmos coin backed path denom cannot be an alias denom: %s", denom)
+	}
+	if denom == appparams.ExtendedCoinUnit {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "cosmos coin backed path denom cannot be the EVM extended denom: %s", denom)
+	}
 	return nil
 }
 

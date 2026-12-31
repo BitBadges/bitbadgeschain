@@ -244,6 +244,9 @@ func (k Keeper) HandleSpecialAddressBacking(
 	}
 
 	ibcDenom := denomInfo.Conversion.SideA.Denom
+	if err := sdk.ValidateDenom(ibcDenom); err != nil {
+		return sdkerrors.Wrapf(ErrInvalidConversion, "backed denom %s is not a valid bank denom: %v", ibcDenom, err)
+	}
 	conversionBalances := types.DeepCopyBalances(denomInfo.Conversion.SideB)
 	multiplier, err := k.calculateConversionMultiplier(ctx, transferBalances, conversionBalances)
 	if err != nil {

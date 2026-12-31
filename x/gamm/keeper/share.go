@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	errorsmod "cosmossdk.io/errors"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/bitbadges/bitbadgeschain/third_party/osmomath"
@@ -73,6 +74,10 @@ func (k Keeper) applyExitPoolStateChange(ctx sdk.Context, pool poolmanagertypes.
 // specified address returning an error upon failure. Shares are minted using
 // the x/gamm module account.
 func (k Keeper) MintPoolShareToAccount(ctx sdk.Context, pool poolmanagertypes.PoolI, addr sdk.AccAddress, amount osmomath.Int) error {
+	if amount.IsNil() || !amount.IsPositive() {
+		return errorsmod.Wrapf(types.ErrInvalidMathApprox, "cannot mint non-positive pool shares: %s", amount)
+	}
+
 	amt := sdk.NewCoins(sdk.NewCoin(types.GetPoolShareDenom(pool.GetId()), amount))
 
 	err := k.bankKeeper.MintCoins(ctx, types.ModuleName, amt)
@@ -90,6 +95,10 @@ func (k Keeper) MintPoolShareToAccount(ctx sdk.Context, pool poolmanagertypes.Po
 
 // BurnPoolShareFromAccount burns `amount` of the given pools shares held by `addr`.
 func (k Keeper) BurnPoolShareFromAccount(ctx sdk.Context, pool poolmanagertypes.PoolI, addr sdk.AccAddress, amount osmomath.Int) error {
+	if amount.IsNil() || !amount.IsPositive() {
+		return errorsmod.Wrapf(types.ErrInvalidMathApprox, "cannot burn non-positive pool shares: %s", amount)
+	}
+
 	amt := sdk.Coins{
 		sdk.NewCoin(types.GetPoolShareDenom(pool.GetId()), amount),
 	}

@@ -412,9 +412,9 @@ func (msg *MsgUniversalUpdateCollection) CheckAndCleanMsg(ctx sdk.Context, canCh
 			return sdkerrors.Wrapf(ErrInvalidRequest, "cosmos coin backed path conversion sideA cannot be nil")
 		}
 
-		// Validate ibc denom is not empty
-		if path.Conversion.SideA.Denom == "" {
-			return sdkerrors.Wrapf(ErrInvalidRequest, "ibc denom cannot be empty")
+		// Validate ibc denom is valid and bank-transferable
+		if err := ValidateCosmosCoinBackedPathDenom(path.Conversion.SideA.Denom); err != nil {
+			return err
 		}
 
 		// Validate ibcAmount is set and non-zero
