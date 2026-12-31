@@ -3,11 +3,17 @@ package v37
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	feemarketkeeper "github.com/cosmos/evm/x/feemarket/keeper"
+	evmkeeper "github.com/cosmos/evm/x/vm/keeper"
+	evmtypes "github.com/cosmos/evm/x/vm/types"
+	"github.com/ethereum/go-ethereum/common"
 
 	appparams "github.com/bitbadges/bitbadgeschain/app/params"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
@@ -18,6 +24,8 @@ const UpgradeName = "v37"
 // Keepers is the set of keepers the v37 upgrade handler needs.
 type Keepers struct {
 	Account      authkeeper.AccountKeeper
+	EVM          *evmkeeper.Keeper
+	FeeMarket    feemarketkeeper.Keeper
 	Tokenization *tokenizationkeeper.Keeper
 }
 
@@ -30,7 +38,93 @@ func CustomUpgradeHandlerLogic(ctx context.Context, k Keepers) error {
 	if err := EnsureMLDSA65AuthParams(sdkCtx, k.Account); err != nil {
 		return fmt.Errorf("v37: ensure ML-DSA-65 auth params: %w", err)
 	}
+	if err := AlignActiveStaticPrecompiles(sdkCtx, k.EVM); err != nil {
+		return fmt.Errorf("v37: align active static precompiles: %w", err)
+	}
+	if err := EnsureFeeMarketBaseFeeFloor(sdkCtx, k.FeeMarket); err != nil {
+		return fmt.Errorf("v37: ensure feemarket base fee floor: %w", err)
+	}
 	return nil
+}
+
+// AlignActiveStaticPrecompiles prunes any unregistered addresses from x/vm
+// Params.ActiveStaticPrecompiles so every active entry resolves to a registered
+// static precompile instance on the EVM keeper.
+// Idempotent: leaves an empty list untouched and preserves all registered entries.
+func AlignActiveStaticPrecompiles(ctx sdk.Context, ek *evmkeeper.Keeper) error {
+	if ek == nil {
+		return nil
+	}
+	evmParams := ek.GetParams(ctx)
+	if len(evmParams.ActiveStaticPrecompiles) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(evmParams.ActiveStaticPrecompiles))
+	filtered := make([]string, 0, len(evmParams.ActiveStaticPrecompiles))
+	for _, rawAddr := range evmParams.ActiveStaticPrecompiles {
+		if !common.IsHexAddress(rawAddr) {
+			continue
+		}
+		addr := common.HexToAddress(rawAddr)
+		if !hasRegisteredStaticPrecompile(ek, addr) {
+			continue
+		}
+		canonical := addr.Hex()
+		if _, exists := seen[canonical]; exists {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		filtered = append(filtered, canonical)
+	}
+	slices.Sort(filtered)
+
+	if slices.Equal(evmParams.ActiveStaticPrecompiles, filtered) {
+		return nil
+	}
+
+	evmParams.ActiveStaticPrecompiles = filtered
+	if err := evmParams.Validate(); err != nil {
+		return fmt.Errorf("validate x/vm params: %w", err)
+	}
+	return ek.SetParams(ctx, evmParams)
+}
+
+func hasRegisteredStaticPrecompile(evmKeeper *evmkeeper.Keeper, addr common.Address) (registered bool) {
+	if evmKeeper == nil {
+		return false
+	}
+	defer func() {
+		if recover() != nil {
+			registered = false
+		}
+	}()
+	probeParams := evmtypes.Params{
+		ActiveStaticPrecompiles: []string{addr.Hex()},
+	}
+	instance, found, err := evmKeeper.GetStaticPrecompileInstance(&probeParams, addr)
+	return err == nil && found && instance != nil
+}
+
+// EnsureFeeMarketBaseFeeFloor clamps x/feemarket Params.BaseFee up to
+// Params.MinGasPrice when EIP-1559 base fee is active and MinGasPrice is positive.
+// Idempotent: leaves NoBaseFee chains and base fees already at or above the floor untouched.
+func EnsureFeeMarketBaseFeeFloor(ctx sdk.Context, fk feemarketkeeper.Keeper) error {
+	if reflect.ValueOf(fk).IsZero() {
+		return nil
+	}
+	fmParams := fk.GetParams(ctx)
+	if fmParams.NoBaseFee || fmParams.MinGasPrice.IsNil() || !fmParams.MinGasPrice.IsPositive() {
+		return nil
+	}
+	if !fmParams.BaseFee.IsNil() && fmParams.BaseFee.GTE(fmParams.MinGasPrice) {
+		return nil
+	}
+	fmParams.BaseFee = fmParams.MinGasPrice
+	if err := fmParams.Validate(); err != nil {
+		return fmt.Errorf("validate x/feemarket params: %w", err)
+	}
+	return fk.SetParams(ctx, fmParams)
 }
 
 // BackfillVerifiedStandards delegates to TokenizationKeeper.BackfillVerifiedStandards.

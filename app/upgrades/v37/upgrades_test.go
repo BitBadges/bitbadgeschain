@@ -3,12 +3,19 @@ package v37_test
 import (
 	"encoding/binary"
 	"math"
+	"math/big"
 	"testing"
+	"time"
 
 	sdkmath "cosmossdk.io/math"
-	"github.com/stretchr/testify/require"
-
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
+	evmante "github.com/cosmos/evm/ante/evm"
+	feemarketkeeper "github.com/cosmos/evm/x/feemarket/keeper"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/stretchr/testify/require"
 
 	"github.com/bitbadges/bitbadgeschain/app"
 	appparams "github.com/bitbadges/bitbadgeschain/app/params"
@@ -16,7 +23,6 @@ import (
 	v37 "github.com/bitbadges/bitbadgeschain/app/upgrades/v37"
 	tokenizationkeeper "github.com/bitbadges/bitbadgeschain/x/tokenization/keeper"
 	tokenizationtypes "github.com/bitbadges/bitbadgeschain/x/tokenization/types"
-	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 )
 
 func TestEnsureMLDSA65AuthParams(t *testing.T) {
@@ -204,4 +210,144 @@ func TestBackfillVerifiedStandards(t *testing.T) {
 	nilCount, err := v37.BackfillVerifiedStandards(ctx, nil)
 	require.NoError(t, err)
 	require.Equal(t, 0, nilCount)
+}
+
+func TestAlignActiveStaticPrecompiles(t *testing.T) {
+	testApp := app.Setup(false)
+	ctx := testApp.NewContext(false)
+
+	keepers := v37.Keepers{
+		Account:      testApp.AccountKeeper,
+		EVM:          testApp.EVMKeeper,
+		FeeMarket:    testApp.FeeMarketKeeper,
+		Tokenization: testApp.TokenizationKeeper,
+	}
+
+	const unregisteredVesting = "0x0000000000000000000000000000000000000803"
+	registeredExpected := []string{
+		"0x0000000000000000000000000000000000000800",
+		"0x0000000000000000000000000000000000000801",
+		"0x0000000000000000000000000000000000000802",
+		"0x0000000000000000000000000000000000001001",
+		"0x0000000000000000000000000000000000001002",
+		"0x0000000000000000000000000000000000001003",
+	}
+
+	// Mainnet-like state: unregistered 0x...0803 alongside registered static precompiles.
+	evmParams := testApp.EVMKeeper.GetParams(ctx)
+	evmParams.ActiveStaticPrecompiles = append([]string{unregisteredVesting}, registeredExpected...)
+	require.NoError(t, testApp.EVMKeeper.SetParams(ctx, evmParams))
+
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+
+	afterMainnet := testApp.EVMKeeper.GetParams(ctx)
+	require.Equal(t, registeredExpected, afterMainnet.ActiveStaticPrecompiles)
+	for _, hexAddr := range afterMainnet.ActiveStaticPrecompiles {
+		addr := common.HexToAddress(hexAddr)
+		require.NotPanics(t, func() {
+			instance, found, err := testApp.EVMKeeper.GetStaticPrecompileInstance(&afterMainnet, addr)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.NotNil(t, instance)
+		})
+	}
+
+	// Idempotent: re-running keeps the exact registered slice intact.
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+	require.Equal(t, registeredExpected, testApp.EVMKeeper.GetParams(ctx).ActiveStaticPrecompiles)
+
+	// Testnet-like state: empty ActiveStaticPrecompiles remains empty (no unsolicited enabling).
+	emptyParams := testApp.EVMKeeper.GetParams(ctx)
+	emptyParams.ActiveStaticPrecompiles = nil
+	require.NoError(t, testApp.EVMKeeper.SetParams(ctx, emptyParams))
+
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+	require.Empty(t, testApp.EVMKeeper.GetParams(ctx).ActiveStaticPrecompiles)
+
+	// Nil EVM keeper is handled safely.
+	require.NoError(t, v37.AlignActiveStaticPrecompiles(ctx, nil))
+}
+
+func TestEnsureFeeMarketBaseFeeFloor(t *testing.T) {
+	testApp := app.Setup(false)
+	ctx := testApp.NewContext(false)
+
+	keepers := v37.Keepers{
+		Account:      testApp.AccountKeeper,
+		EVM:          testApp.EVMKeeper,
+		FeeMarket:    testApp.FeeMarketKeeper,
+		Tokenization: testApp.TokenizationKeeper,
+	}
+
+	// BaseFee < MinGasPrice (with NoBaseFee: false) -> clamped up to MinGasPrice.
+	fmParams := testApp.FeeMarketKeeper.GetParams(ctx)
+	fmParams.NoBaseFee = false
+	fmParams.MinGasPrice = sdkmath.LegacyNewDec(10)
+	fmParams.BaseFee = sdkmath.LegacyNewDec(1)
+	require.NoError(t, testApp.FeeMarketKeeper.SetParams(ctx, fmParams))
+
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+
+	clamped := testApp.FeeMarketKeeper.GetParams(ctx)
+	require.True(t, clamped.BaseFee.Equal(sdkmath.LegacyNewDec(10)), "expected BaseFee=10, got %s", clamped.BaseFee)
+	require.True(t, testApp.FeeMarketKeeper.GetBaseFee(ctx).Equal(sdkmath.LegacyNewDec(10)))
+
+	// Idempotent: re-running preserves MinGasPrice floor.
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+	require.True(t, testApp.FeeMarketKeeper.GetParams(ctx).BaseFee.Equal(sdkmath.LegacyNewDec(10)))
+
+	// BaseFee >= MinGasPrice -> preserved untouched.
+	aboveFloor := testApp.FeeMarketKeeper.GetParams(ctx)
+	aboveFloor.BaseFee = sdkmath.LegacyNewDec(25)
+	require.NoError(t, testApp.FeeMarketKeeper.SetParams(ctx, aboveFloor))
+
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+	require.True(t, testApp.FeeMarketKeeper.GetParams(ctx).BaseFee.Equal(sdkmath.LegacyNewDec(25)))
+
+	// NoBaseFee: true -> untouched even when BaseFee < MinGasPrice.
+	noBaseFeeParams := testApp.FeeMarketKeeper.GetParams(ctx)
+	noBaseFeeParams.NoBaseFee = true
+	noBaseFeeParams.MinGasPrice = sdkmath.LegacyNewDec(10)
+	noBaseFeeParams.BaseFee = sdkmath.LegacyNewDec(1)
+	require.NoError(t, testApp.FeeMarketKeeper.SetParams(ctx, noBaseFeeParams))
+
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, keepers))
+	require.True(t, testApp.FeeMarketKeeper.GetParams(ctx).BaseFee.Equal(sdkmath.LegacyNewDec(1)))
+
+	// Zero-value keeper is handled safely.
+	require.NoError(t, v37.EnsureFeeMarketBaseFeeFloor(ctx, feemarketkeeper.Keeper{}))
+}
+
+func TestNewMonoDecoratorUtils_GlobalMinGasPriceScaledTo18Decimals(t *testing.T) {
+	testApp := app.Setup(false)
+	ctx := testApp.NewContext(false).
+		WithBlockHeader(cmtproto.Header{Height: 10, Time: time.Unix(1700000000, 0)}).
+		WithMinGasPrices(sdk.NewDecCoins(sdk.NewDecCoinFromDec(appparams.BaseCoinUnit, sdkmath.LegacyNewDec(10))))
+
+	fmParams := testApp.FeeMarketKeeper.GetParams(ctx)
+	fmParams.NoBaseFee = false
+	fmParams.MinGasPrice = sdkmath.LegacyNewDec(10)
+	fmParams.BaseFee = sdkmath.LegacyNewDec(1)
+	require.NoError(t, testApp.FeeMarketKeeper.SetParams(ctx, fmParams))
+
+	require.NoError(t, v37.CustomUpgradeHandlerLogic(ctx, v37.Keepers{
+		Account:      testApp.AccountKeeper,
+		EVM:          testApp.EVMKeeper,
+		FeeMarket:    testApp.FeeMarketKeeper,
+		Tokenization: testApp.TokenizationKeeper,
+	}))
+
+	evmParams := testApp.EVMKeeper.GetParams(ctx)
+	updatedFMParams := testApp.FeeMarketKeeper.GetParams(ctx)
+
+	decUtils, err := evmante.NewMonoDecoratorUtils(ctx, testApp.EVMKeeper, &evmParams, &updatedFMParams)
+	require.NoError(t, err)
+
+	// BitBadges ubadge has 9 decimals, so 10 ubadge scales by 10^9 to 10_000_000_000 in 18-decimal EVM units.
+	expected18Dec := sdkmath.LegacyNewDec(10_000_000_000)
+	require.True(t, decUtils.GlobalMinGasPrice.Equal(expected18Dec),
+		"expected GlobalMinGasPrice=%s, got %s", expected18Dec, decUtils.GlobalMinGasPrice)
+	require.True(t, decUtils.MempoolMinGasPrice.Equal(expected18Dec),
+		"expected MempoolMinGasPrice=%s, got %s", expected18Dec, decUtils.MempoolMinGasPrice)
+	require.Equal(t, big.NewInt(10_000_000_000), decUtils.BaseFee)
 }
