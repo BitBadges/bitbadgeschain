@@ -1396,13 +1396,9 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 	return nil
 }
 
-// ValidateCollectionApprovalsWithInvariants validates collection approvals and checks invariants
-func ValidateCollectionApprovalsWithInvariants(ctx sdk.Context, collectionApprovals []*CollectionApproval, canChangeValues bool, collection *TokenCollection) error {
-	// First validate the basic collection approvals
-	if err := ValidateCollectionApprovals(ctx, collectionApprovals, canChangeValues); err != nil {
-		return err
-	}
-
+// validateCollectionApprovalsInvariantsOnly checks collection-level invariants on
+// approvals assuming ValidateCollectionApprovals has already succeeded.
+func validateCollectionApprovalsInvariantsOnly(collectionApprovals []*CollectionApproval, collection *TokenCollection) error {
 	// Check invariants if collection is provided
 	if collection != nil && collection.Invariants != nil {
 		if collection.Invariants.NoCustomOwnershipTimes {
@@ -1417,9 +1413,29 @@ func ValidateCollectionApprovalsWithInvariants(ctx sdk.Context, collectionApprov
 				}
 			}
 		}
+
+		// If cosmosCoinBackedPath is set, reject any approval whose FromListId statically includes Mint.
+		// Custom stored address list IDs are resolved and checked by the keeper's ValidateCollectionApprovalsWithInvariants.
+		if collection.Invariants.CosmosCoinBackedPath != nil {
+			for _, collectionApproval := range collectionApprovals {
+				if includesMint, known := StaticListIdIncludesMint(collectionApproval.FromListId); known && includesMint {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "collection approval %s FromListId %q cannot include Mint address when cosmosCoinBackedPath is set", collectionApproval.ApprovalId, collectionApproval.FromListId)
+				}
+			}
+		}
 	}
 
 	return nil
+}
+
+// ValidateCollectionApprovalsWithInvariants validates collection approvals and checks invariants
+func ValidateCollectionApprovalsWithInvariants(ctx sdk.Context, collectionApprovals []*CollectionApproval, canChangeValues bool, collection *TokenCollection) error {
+	// First validate the basic collection approvals
+	if err := ValidateCollectionApprovals(ctx, collectionApprovals, canChangeValues); err != nil {
+		return err
+	}
+
+	return validateCollectionApprovalsInvariantsOnly(collectionApprovals, collection)
 }
 
 func IsManualBalancesBasicallyNil(manualBalances []*ManualBalances) bool {

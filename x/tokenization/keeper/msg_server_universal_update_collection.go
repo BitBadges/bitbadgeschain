@@ -298,6 +298,10 @@ func (k msgServer) UniversalUpdateCollection(goCtx context.Context, msg *types.M
 
 			// Handle cosmos coin backed path - generate address
 			if msg.Invariants.CosmosCoinBackedPath != nil {
+				if collection.DefaultBalances != nil && len(collection.DefaultBalances.Balances) > 0 {
+					return nil, errorsmod.Wrapf(types.ErrInvalidRequest, "default balances must not contain token amounts when cosmosCoinBackedPath is set")
+				}
+
 				pathAddObject := msg.Invariants.CosmosCoinBackedPath
 				if pathAddObject.Conversion == nil || pathAddObject.Conversion.SideA == nil {
 					return nil, errorsmod.Wrap(ErrCosmosCoinBackedPathConversionNil, "")
