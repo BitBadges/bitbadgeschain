@@ -298,6 +298,36 @@ func (k Keeper) flushPendingHolderDelta(ctx sdk.Context, collectionId sdkmath.Ui
 	return nil
 }
 
+func (k Keeper) flushPendingMintState(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	pendingMintBalances *[]*types.Balance,
+	mintHolderDelta *int64,
+) error {
+	if len(*pendingMintBalances) == 0 && *mintHolderDelta == 0 {
+		return nil
+	}
+	if len(*pendingMintBalances) > 0 {
+		totalBalances, _, totalOldHadBalance, err := k.getBalanceOrApplyDefaultWithHolderState(ctx, collection, types.TotalAddress, true)
+		if err != nil {
+			return err
+		}
+		totalBalances.Balances, err = types.AddBalances(ctx, totalBalances.Balances, *pendingMintBalances)
+		if err != nil {
+			return err
+		}
+		if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, types.TotalAddress, totalBalances, totalOldHadBalance); err != nil {
+			return err
+		}
+	}
+	if err := k.applyMintCollectionStats(ctx, collection.CollectionId, *pendingMintBalances, *mintHolderDelta); err != nil {
+		return err
+	}
+	*pendingMintBalances = nil
+	*mintHolderDelta = 0
+	return nil
+}
+
 func (k Keeper) flushDeferredFromBalance(
 	ctx sdk.Context,
 	collection *types.TokenCollection,
@@ -415,7 +445,7 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			}
 		}
 
-		totalMinted := []*types.Balance{}
+		var pendingMintBalances []*types.Balance
 		isMintTransfer := types.IsMintAddress(transfer.From)
 		canCoalesceMintStats := isMintTransfer && !hasCustomCollectionChecker && !collectionMayReadOrAlias
 		var mintHolderDelta int64
@@ -583,14 +613,6 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				)
 			}
 
-			if types.IsMintAddress(recipientTransfer.From) {
-				copiedBalances := types.DeepCopyBalances(recipientTransfer.Balances)
-				totalMinted, err = types.AddBalances(ctx, totalMinted, copiedBalances)
-				if err != nil {
-					return err
-				}
-			}
-
 			// If from has unflushed deductions and this recipient's incoming approvals,
 			// custom approval checkers, or special path handling could read from's balance
 			// in KVStore or trigger a post-deduction reload, flush first.
@@ -599,6 +621,19 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				incomingApprovalsMayReadBalanceOrAliasTransfer(toUserBalance.IncomingApprovals) ||
 				k.hasCustomCheckerForIncomingApprovals(toUserBalance.IncomingApprovals, to)) {
 				if err := k.flushDeferredFromBalance(ctx, collection, transfer.From, fromUserBalance, &fromOldHadBalance, &fromDirty, canDeferFromWrite, &pendingHolderDelta); err != nil {
+					return err
+				}
+			}
+
+			// Flush coalesced mint totals and CollectionStats before recipient checkers
+			// whenever any checker or special path could observe TotalAddress or stats.
+			if isMintTransfer && (len(pendingMintBalances) > 0 || mintHolderDelta != 0) &&
+				(!canCoalesceMintStats ||
+					incomingApprovalsMayReadBalanceOrAliasTransfer(toUserBalance.IncomingApprovals) ||
+					k.hasCustomCheckerForIncomingApprovals(toUserBalance.IncomingApprovals, to) ||
+					toIsSpecial ||
+					len(k.customGlobalTransferCheckerProviders) > 0) {
+				if err := k.flushPendingMintState(ctx, collection, &pendingMintBalances, &mintHolderDelta); err != nil {
 					return err
 				}
 			}
@@ -670,7 +705,12 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				}
 			}
 
-			if canCoalesceMintStats && !hasAliasCoinTransfer && !toIsSpecial && !ranGlobalChecker && !eventTracking.RanCustomApprovalChecker {
+			if isMintTransfer {
+				copiedBalances := types.DeepCopyBalances(recipientTransfer.Balances)
+				pendingMintBalances, err = types.AddBalances(ctx, pendingMintBalances, copiedBalances)
+				if err != nil {
+					return err
+				}
 				if !k.isExcludedFromHolderCount(ctx, collection, to) {
 					toHasBalance := hasNonZeroBalance(toUserBalance)
 					if !toOldHadBalance && toHasBalance {
@@ -681,6 +721,11 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 				}
 				if err := k.setUserBalanceInStoreWithCollection(ctx, ConstructBalanceKey(to, collection.CollectionId), toUserBalance, false, collection); err != nil {
 					return err
+				}
+				if !canCoalesceMintStats || hasAliasCoinTransfer || toIsSpecial || ranGlobalChecker || eventTracking.RanCustomApprovalChecker {
+					if err := k.flushPendingMintState(ctx, collection, &pendingMintBalances, &mintHolderDelta); err != nil {
+						return err
+					}
 				}
 			} else if canDeferFromWrite && !hasAliasCoinTransfer && !toIsSpecial && !ranGlobalChecker && !eventTracking.RanCustomApprovalChecker {
 				if !k.isExcludedFromHolderCount(ctx, collection, to) {
@@ -749,24 +794,9 @@ func (k Keeper) handleTransfersInternalWithOpts(ctx sdk.Context, collection *typ
 			return err
 		}
 
-		// Handle the mint case here (total balances).
-		if types.IsMintAddress(transfer.From) {
-			// Get current Total and increment it
-			totalBalances, _, totalOldHadBalance, err := k.getBalanceOrApplyDefaultWithHolderState(ctx, collection, types.TotalAddress, true)
-			if err != nil {
-				return err
-			}
-			totalBalances.Balances, err = types.AddBalances(ctx, totalBalances.Balances, totalMinted)
-			if err != nil {
-				return err
-			}
-
-			if err := k.setBalanceForAddressWithKnownHolderState(ctx, collection, types.TotalAddress, totalBalances, totalOldHadBalance); err != nil {
-				return err
-			}
-
-			// Update circulating supply and coalesced holder count delta in one CollectionStats KV op
-			if err := k.applyMintCollectionStats(ctx, collection.CollectionId, totalMinted, mintHolderDelta); err != nil {
+		// Handle any remaining coalesced mint totals and stats.
+		if isMintTransfer {
+			if err := k.flushPendingMintState(ctx, collection, &pendingMintBalances, &mintHolderDelta); err != nil {
 				return err
 			}
 		}
@@ -908,7 +938,12 @@ func (k Keeper) handleTransferWithOpts(
 	}
 
 	if len(userApprovals) > 0 {
-		for _, userApproval := range userApprovals {
+		for i, userApproval := range userApprovals {
+			usedStart := 0
+			if eventTracking != nil && eventTracking.ApprovalsUsed != nil {
+				usedStart = len(*eventTracking.ApprovalsUsed)
+			}
+
 			newTransfer := &types.Transfer{
 				From:                                    from,
 				ToAddresses:                             []string{to},
@@ -952,6 +987,15 @@ func (k Keeper) handleTransferWithOpts(
 				err = k.DeductUserIncomingApprovals(ctx, collection, transferBalances, newTransfer, transferMetadata, toUserBalance, eventTracking, userApproval.UserApprovalSettings)
 				if err != nil {
 					return &types.UserBalanceStore{}, &types.UserBalanceStore{}, false, sdkerrors.Wrapf(err, "incoming approvals for %s", to)
+				}
+			}
+
+			// Prune single-use user approvals between split collection-approval slices so
+			// a subsequent slice in the same transfer cannot reuse an already-consumed approval.
+			if i < len(userApprovals)-1 && eventTracking != nil && eventTracking.ApprovalsUsed != nil && len(*eventTracking.ApprovalsUsed) > usedStart {
+				fromUserBalance, toUserBalance, err = k.HandleAutoDeletions(ctx, collection, fromUserBalance, toUserBalance, (*eventTracking.ApprovalsUsed)[usedStart:])
+				if err != nil {
+					return &types.UserBalanceStore{}, &types.UserBalanceStore{}, false, err
 				}
 			}
 		}

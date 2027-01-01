@@ -2063,10 +2063,12 @@ func IncrementBalances(
 		tokenIdOffsetReady bool
 		tokenIdOffset      sdkmath.Uint
 		overrideTokenValid bool
+		rewroteRanges      bool
 	)
 
 	for _, startBalance := range balances {
 		if recurringOwnershipTimes != nil && (!recurringOwnershipTimes.IntervalLength.IsNil() && !isUintZero(recurringOwnershipTimes.IntervalLength)) {
+			rewroteRanges = true
 			startTime := recurringOwnershipTimes.StartTime
 			intervalLength := recurringOwnershipTimes.IntervalLength
 			chargePeriodLength := recurringOwnershipTimes.ChargePeriodLength
@@ -2154,6 +2156,7 @@ func IncrementBalances(
 				time.End = newEnd
 			}
 		} else {
+			rewroteRanges = true
 			if allowOverrideTimestamp && !overrideTimestamp.IsNil() && overrideTimestamp.GT(zeroBalanceUint) {
 				if !overrideTimestamp.BigIntMut().IsUint64() {
 					return balances, errorsmod.Wrap(ErrOverflow, "override timestamp exceeds uint64 max")
@@ -2175,6 +2178,7 @@ func IncrementBalances(
 
 		// Handle token IDs override
 		if allowOverrideTokenIdsWithAnyValidTokenId {
+			rewroteRanges = true
 			if !overrideTokenValid {
 				// Verify that the token IDs are valid
 
@@ -2207,7 +2211,7 @@ func IncrementBalances(
 				overrideTokenValid = true
 			}
 
-			startBalance.TokenIds = overrideTokenIds
+			startBalance.TokenIds = DeepCopyRanges(overrideTokenIds)
 		} else {
 			if !tokenIdOffsetReady {
 				var err error
@@ -2229,6 +2233,16 @@ func IncrementBalances(
 				tokenId.Start = newStart
 				tokenId.End = newEnd
 			}
+		}
+	}
+
+	// Normalize overlapping (TokenId, OwnershipTime) rectangles when range rewrites
+	// can collapse previously disjoint StartBalances entries onto shared coordinates.
+	if len(balances) > 1 && rewroteRanges {
+		var err error
+		balances, err = HandleDuplicateTokenIds(ctx, balances, true)
+		if err != nil {
+			return balances, err
 		}
 	}
 
