@@ -65,6 +65,7 @@ func (k Keeper) DeductUserOutgoingApprovals(
 		"outgoing",
 		userApprovalSettings,
 		false,
+		nil,
 	)
 	return err
 }
@@ -137,6 +138,7 @@ func (k Keeper) DeductUserIncomingApprovals(
 		"incoming",
 		userApprovalSettings,
 		false,
+		nil,
 	)
 	return err
 }
@@ -160,6 +162,30 @@ func (k Keeper) DeductCollectionApprovalsAndGetUserApprovalsToCheck(
 		eventTracking,
 		approvalLevel,
 		nil, // no userApprovalSettings at collection level
+	)
+}
+
+func (k Keeper) deductCollectionApprovalsWithDefer(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	transfer *types.Transfer,
+	transferMetadata TransferMetadata,
+	eventTracking *EventTracking,
+	approvalLevel string,
+	deferredCoinTransfers *[]*types.CoinTransfer,
+) ([]*UserApprovalsToCheck, error) {
+	return k.deductAndGetUserApprovals(
+		ctx,
+		collection,
+		transfer.Balances,
+		transfer,
+		collection.CollectionApprovals,
+		transferMetadata,
+		eventTracking,
+		approvalLevel,
+		nil, // no userApprovalSettings at collection level
+		true,
+		deferredCoinTransfers,
 	)
 }
 

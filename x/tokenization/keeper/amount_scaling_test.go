@@ -258,10 +258,13 @@ func (suite *TestSuite) TestAmountScalingValidateBasicNonZeroIncrements() {
 	suite.Require().Error(err, "allowAmountScaling with non-zero incrementTokenIdsBy should be rejected")
 }
 
-// TestAmountScalingValidateBasicDurationFromTimestamp verifies rejection when durationFromTimestamp is set.
+// TestAmountScalingValidateBasicDurationFromTimestamp verifies that allowAmountScaling
+// is supported alongside durationFromTimestamp > 0 (when maxScalingMultiplier > 0) and
+// still rejects missing maxScalingMultiplier == 0.
 func (suite *TestSuite) TestAmountScalingValidateBasicDurationFromTimestamp() {
 	wctx := sdk.WrapSDKContext(suite.ctx)
 	collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	collectionsToCreate[0].Transfers = []*types.Transfer{}
 
 	approval := collectionsToCreate[0].CollectionApprovals[0]
 	approval.ApprovalCriteria.PredeterminedBalances = &types.PredeterminedBalances{
@@ -275,8 +278,9 @@ func (suite *TestSuite) TestAmountScalingValidateBasicDurationFromTimestamp() {
 			},
 			IncrementTokenIdsBy:       sdkmath.NewUint(0),
 			IncrementOwnershipTimesBy: sdkmath.NewUint(0),
-			DurationFromTimestamp:     sdkmath.NewUint(1000), // non-zero - should be rejected
+			DurationFromTimestamp:     sdkmath.NewUint(1000),
 			AllowAmountScaling:        true,
+			MaxScalingMultiplier:      sdkmath.NewUint(0), // zero - still rejected
 		},
 		OrderCalculationMethod: &types.PredeterminedOrderCalculationMethod{
 			UseOverallNumTransfers: true,
@@ -284,7 +288,12 @@ func (suite *TestSuite) TestAmountScalingValidateBasicDurationFromTimestamp() {
 	}
 
 	err := CreateCollections(suite, wctx, collectionsToCreate)
-	suite.Require().Error(err, "allowAmountScaling with non-zero durationFromTimestamp should be rejected")
+	suite.Require().Error(err, "allowAmountScaling with durationFromTimestamp and maxScalingMultiplier == 0 should be rejected")
+
+	// With maxScalingMultiplier > 0, allowAmountScaling + durationFromTimestamp > 0 is valid.
+	approval.ApprovalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier = sdkmath.NewUint(10)
+	err = CreateCollections(suite, wctx, collectionsToCreate)
+	suite.Require().NoError(err, "allowAmountScaling with durationFromTimestamp > 0 and maxScalingMultiplier > 0 should be allowed")
 }
 
 // TestAmountScalingValidateBasicAllowOverrideTimestamp verifies rejection when allowOverrideTimestamp is set.

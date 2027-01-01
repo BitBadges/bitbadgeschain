@@ -60,6 +60,27 @@ var (
 	}
 )
 
+func hasActiveRecurringOwnershipTimes(pb *types.PredeterminedBalances) bool {
+	if pb == nil || pb.IncrementedBalances == nil || pb.IncrementedBalances.RecurringOwnershipTimes == nil {
+		return false
+	}
+	rot := pb.IncrementedBalances.RecurringOwnershipTimes
+	return !rot.IntervalLength.IsNil() && !isUintZero(rot.IntervalLength)
+}
+
+func isRecurringIntervalTrackerSlot(pb *types.PredeterminedBalances, trackerType string) bool {
+	if !hasActiveRecurringOwnershipTimes(pb) {
+		return false
+	}
+	if isCustomChallengeOrderCalculation(pb, trackerType) {
+		return true
+	}
+	if pb.OrderCalculationMethod != nil && pb.OrderCalculationMethod.UseMerkleChallengeLeafIndex && trackerType == "to" {
+		return true
+	}
+	return false
+}
+
 // approvalCriteriaNeedsAtomicContext reports whether evaluating approvalCriteria
 // may perform any KVStore write, event emission, or eventTracking.CoinTransfers mutation
 // that must be rolled back if the approval later fails. Pure read-only criteria
@@ -80,6 +101,9 @@ func approvalCriteriaNeedsAtomicContext(c *types.ApprovalCriteria, hasCustomChec
 		c.SenderChecks != nil ||
 		c.RecipientChecks != nil ||
 		c.InitiatorChecks != nil {
+		return true
+	}
+	if hasActiveRecurringOwnershipTimes(c.PredeterminedBalances) {
 		return true
 	}
 	if c.ApprovalAmounts != nil {
@@ -135,6 +159,7 @@ func (k Keeper) DeductAndGetUserApprovals(
 		approvalLevel,
 		userApprovalSettings,
 		true,
+		nil,
 	)
 }
 
@@ -180,11 +205,14 @@ func (d *lazyTransferDigest) get(evalCtx sdk.Context) (string, error) {
 	return d.cachedDigest, nil
 }
 
-func rollbackApprovalAtomic(atomic *evmcompat.AtomicContext, eventTracking *EventTracking, coinTransfersStart int) {
+func rollbackApprovalAtomic(atomic *evmcompat.AtomicContext, eventTracking *EventTracking, coinTransfersStart int, nettingCreditsStart int) {
 	if atomic != nil {
 		atomic.Rollback()
 		if eventTracking != nil && eventTracking.CoinTransfers != nil {
 			*eventTracking.CoinTransfers = (*eventTracking.CoinTransfers)[:coinTransfersStart]
+		}
+		if eventTracking != nil && eventTracking.incomingNettingCredits != nil {
+			*eventTracking.incomingNettingCredits = (*eventTracking.incomingNettingCredits)[:nettingCreditsStart]
 		}
 	}
 }
@@ -200,6 +228,7 @@ func (k Keeper) deductAndGetUserApprovals(
 	approvalLevel string,
 	userApprovalSettings *types.UserApprovalSettings,
 	collectUserApprovals bool,
+	deferredCoinTransfers *[]*types.CoinTransfer,
 ) ([]*UserApprovalsToCheck, error) {
 	fromAddress := transferMetadata.From
 	toAddress := transferMetadata.To
@@ -399,8 +428,14 @@ func (k Keeper) deductAndGetUserApprovals(
 				cachedCtx = ctx
 			}
 			coinTransfersStart := 0
-			if atomic != nil && eventTracking != nil && eventTracking.CoinTransfers != nil {
-				coinTransfersStart = len(*eventTracking.CoinTransfers)
+			nettingCreditsStart := 0
+			if atomic != nil && eventTracking != nil {
+				if eventTracking.CoinTransfers != nil {
+					coinTransfersStart = len(*eventTracking.CoinTransfers)
+				}
+				if eventTracking.incomingNettingCredits != nil {
+					nettingCreditsStart = len(*eventTracking.incomingNettingCredits)
+				}
 			}
 
 			// Run all applicable checkers dynamically (includes basic validation and approval criteria).
@@ -416,21 +451,21 @@ func (k Keeper) deductAndGetUserApprovals(
 				} else {
 					errRec.add(isExplicitlyPrioritized, idx, fmt.Sprintf("%s: approval criteria check failed", checkerName))
 				}
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
 			}
 
 			// Get max balances allowed for this approvalCriteria element
 			transferBalancesToCheck, err := getBalancesForIdsFn(cachedCtx, approval.TokenIds, approval.OwnershipTimes, remainingBalances)
 			if err != nil {
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				return []*UserApprovalsToCheck{}, sdkerrors.Wrapf(err, "transfer disallowed: err fetching balances for transfer: attempting to transfer ID %s", approval.TokenIds[0].Start.String())
 			}
 
 			transferBalancesToCheck = types.FilterZeroBalances(transferBalancesToCheck)
 			if len(transferBalancesToCheck) == 0 {
 				errRec.add(isExplicitlyPrioritized, idx, "no balances to check")
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
 			}
 
@@ -445,14 +480,14 @@ func (k Keeper) deductAndGetUserApprovals(
 				if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, origBalancesCopy, false) {
 					errRec.add(isExplicitlyPrioritized, idx,
 						"predetermined balances require the full transfer to match this approval (no splitting)")
-					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 					continue
 				}
 			}
 
 			// Pre-compute scaling multiplier and scale coin transfers if applicable.
-			// Safe because allowAmountScaling requires zero increments,
-			// so startBalances is always the static 1x base.
+			// When durationFromTimestamp > 0 is combined with allowAmountScaling, compute
+			// the 1x base via IncrementBalances first so ownership times match the transfer window.
 			coinTransfersToExecute := approvalCriteria.CoinTransfers
 			if approvalCriteria.PredeterminedBalances != nil &&
 				!types.IsSequentialTransferBasicallyNil(approvalCriteria.PredeterminedBalances.IncrementedBalances) &&
@@ -461,7 +496,21 @@ func (k Keeper) deductAndGetUserApprovals(
 				if origBalancesCopy == nil {
 					origBalancesCopy = types.DeepCopyBalances(originalTransferBalances)
 				}
-				baseBalances := approvalCriteria.PredeterminedBalances.IncrementedBalances.StartBalances
+				inc := approvalCriteria.PredeterminedBalances.IncrementedBalances
+				baseBalances := inc.StartBalances
+				if !inc.DurationFromTimestamp.IsNil() && !isUintZero(inc.DurationFromTimestamp) {
+					var precalcOpts *types.PrecalculationOptions
+					if transfer.PrecalculateBalancesFromApproval != nil {
+						precalcOpts = transfer.PrecalculateBalancesFromApproval.PrecalculationOptions
+					}
+					var baseErr error
+					baseBalances, baseErr = types.IncrementBalances(cachedCtx, inc, zeroUint, precalcOpts, collection)
+					if baseErr != nil {
+						errRec.add(isExplicitlyPrioritized, idx, baseErr.Error())
+						rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
+						continue
+					}
+				}
 				scalingMultiplier, scalingErr := k.calculateConversionMultiplier(
 					cachedCtx,
 					origBalancesCopy,
@@ -469,21 +518,21 @@ func (k Keeper) deductAndGetUserApprovals(
 				)
 				if scalingErr != nil {
 					errRec.add(isExplicitlyPrioritized, idx, "amount scaling: transfer is not an evenly divisible multiple of the base balance")
-					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 					continue
 				}
 
 				// Enforce maxScalingMultiplier cap
-				maxMul := approvalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier
+				maxMul := inc.MaxScalingMultiplier
 				if maxMul.IsNil() || isUintZero(maxMul) {
 					errRec.add(isExplicitlyPrioritized, idx, "amount scaling: max scaling multiplier is not set")
-					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 					continue
 				}
 
 				if scalingMultiplier.GT(maxMul) {
 					errRec.add(isExplicitlyPrioritized, idx, "amount scaling: multiplier exceeds maximum allowed")
-					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 					continue
 				}
 
@@ -492,7 +541,7 @@ func (k Keeper) deductAndGetUserApprovals(
 					coinTransfersToExecute, scaleErr = scaleCoinTransfers(approvalCriteria.CoinTransfers, scalingMultiplier)
 					if scaleErr != nil {
 						errRec.add(isExplicitlyPrioritized, idx, scaleErr.Error())
-						rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+						rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 						continue
 					}
 				}
@@ -528,20 +577,40 @@ func (k Keeper) deductAndGetUserApprovals(
 					} else {
 						errRec.add(isExplicitlyPrioritized, idx, "VotingChallenges: approval criteria check failed")
 					}
-					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 					continue
 				}
 			}
 
-			// Handle coin transfers on cached context (scaled if applicable)
-			detErrMsg, err := k.ExecuteCoinTransfers(cachedCtx, coinTransfersToExecute, transferMetadata, eventTracking.CoinTransfers, collection, userApprovalSettings)
+			// Handle coin transfers on cached context (scaled if applicable).
+			// When collection-level deferral is requested (only when recipient has an
+			// overrideFromWithApproverAddress incoming coin transfer and this approval does
+			// not override incoming approvals), defer initiator-funded collection coinTransfers
+			// until after DeductUserIncomingApprovals executes for scoped netting.
+			var deferredForThisApproval []*types.CoinTransfer
+			immediateCoinTransfers := coinTransfersToExecute
+			if deferredCoinTransfers != nil && approvalLevel == "collection" && !approvalCriteria.OverridesToIncomingApprovals && len(coinTransfersToExecute) > 0 {
+				immediateCoinTransfers = nil
+				for _, ct := range coinTransfersToExecute {
+					if ct != nil && !ct.OverrideFromWithApproverAddress {
+						deferredForThisApproval = append(deferredForThisApproval, ct)
+					} else {
+						immediateCoinTransfers = append(immediateCoinTransfers, ct)
+					}
+				}
+			}
+			var nettingCreditsOut *[]incomingNettingCredit
+			if approvalLevel == "incoming" && eventTracking != nil {
+				nettingCreditsOut = eventTracking.incomingNettingCredits
+			}
+			detErrMsg, err := k.executeCoinTransfersInternal(cachedCtx, immediateCoinTransfers, transferMetadata, eventTracking.CoinTransfers, collection, userApprovalSettings, nettingCreditsOut)
 			if err != nil {
 				if detErrMsg != "" {
 					errRec.add(isExplicitlyPrioritized, idx, detErrMsg)
 				} else {
 					errRec.add(isExplicitlyPrioritized, idx, "coin transfer error")
 				}
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
 			}
 
@@ -560,7 +629,7 @@ func (k Keeper) deductAndGetUserApprovals(
 				} else {
 					errRec.add(isExplicitlyPrioritized, idx, "merkle challenge error")
 				}
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
 			}
 
@@ -580,7 +649,7 @@ func (k Keeper) deductAndGetUserApprovals(
 					} else {
 						errRec.add(isExplicitlyPrioritized, idx, "eth signature challenge error")
 					}
-					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 					continue
 				}
 			}
@@ -659,7 +728,7 @@ func (k Keeper) deductAndGetUserApprovals(
 				}
 			}
 			if failed {
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
 			}
 
@@ -667,7 +736,7 @@ func (k Keeper) deductAndGetUserApprovals(
 				transferBalancesToCheck = types.FilterZeroBalances(transferBalancesToCheck)
 				if len(transferBalancesToCheck) == 0 {
 					errRec.add(isExplicitlyPrioritized, idx, "no balances found for approval")
-					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 					continue
 				}
 
@@ -679,7 +748,7 @@ func (k Keeper) deductAndGetUserApprovals(
 					if !types.AreBalancesEqual(cachedCtx, transferBalancesToCheck, origBalancesCopy, false) {
 						errRec.add(isExplicitlyPrioritized, idx,
 							"predetermined balances require the full transfer to match this approval (no splitting)")
-						rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+						rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 						continue
 					}
 				}
@@ -710,7 +779,7 @@ func (k Keeper) deductAndGetUserApprovals(
 				}
 			}
 			if failed {
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
 			}
 
@@ -719,7 +788,7 @@ func (k Keeper) deductAndGetUserApprovals(
 			remainingBalances, err = types.SubtractBalances(cachedCtx, transferBalancesToCheck, remainingBalances)
 			if err != nil {
 				errRec.add(isExplicitlyPrioritized, idx, "error subtracting balances")
-				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
 			}
 			remainingDirty = true
@@ -734,12 +803,12 @@ func (k Keeper) deductAndGetUserApprovals(
 						if challenge.BindTransferPayload {
 							resetDigest, err = digestState.get(cachedCtx)
 							if err != nil {
-								rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+								rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 								return nil, sdkerrors.Wrapf(err, "failed to compute transfer digest for reset after execution on proposal %s", challenge.ProposalId)
 							}
 						}
 						if err := deleteAllVotesFn(k, cachedCtx, collection.CollectionId, approverAddress, approvalLevel, approval.ApprovalId, challenge.ProposalId, resetDigest, challenge.Voters); err != nil {
-							rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart)
+							rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 							return nil, sdkerrors.Wrapf(err, "failed to reset votes after execution for proposal %s", challenge.ProposalId)
 						}
 					}
@@ -750,6 +819,9 @@ func (k Keeper) deductAndGetUserApprovals(
 			// Write the cache back to the main context atomically
 			if writeCache != nil {
 				writeCache()
+			}
+			if deferredCoinTransfers != nil && len(deferredForThisApproval) > 0 {
+				*deferredCoinTransfers = append(*deferredCoinTransfers, deferredForThisApproval...)
 			}
 
 			if collectUserApprovals {
@@ -856,9 +928,11 @@ func (k Keeper) GetApprovalTrackerFromStoreAndResetIfNeeded(ctx sdk.Context, col
 	approvalTracker, found := k.GetApprovalTrackerFromStore(ctx, collectionId, addressForApproval, approvalId, amountTrackerId, level, trackerType, address)
 	if !found {
 		return types.ApprovalTracker{
-			Amounts:       []*types.Balance{},
-			NumTransfers:  sdkmath.NewUint(0),
-			LastUpdatedAt: sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli())),
+			Amounts:             []*types.Balance{},
+			NumTransfers:        sdkmath.NewUint(0),
+			LastUpdatedAt:       sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli())),
+			LastChargedInterval: zeroUint,
+			HasChargedInterval:  false,
 		}, nil
 	}
 
@@ -872,12 +946,12 @@ func (k Keeper) GetApprovalTrackerFromStoreAndResetIfNeeded(ctx sdk.Context, col
 // LastUpdatedAt) so an independent MaxNumTransfers ResetTimeIntervals check on the same
 // AmountTrackerId produces identical reset semantics.
 type cachedAmountsTracker struct {
-	loaded        bool
-	found         bool
-	rawTracker    types.ApprovalTracker
-	amountsReset  types.ApprovalTracker
-	currTally     []*types.Balance
-	amountsTrkID  string
+	loaded       bool
+	found        bool
+	rawTracker   types.ApprovalTracker
+	amountsReset types.ApprovalTracker
+	currTally    []*types.Balance
+	amountsTrkID string
 }
 
 // GetMaxPossible calculates the maximum possible transfer amounts based on approval criteria
@@ -951,9 +1025,11 @@ func (k Keeper) getMaxPossibleWithCache(
 	var amountsTrackerDetails types.ApprovalTracker
 	if !found {
 		amountsTrackerDetails = types.ApprovalTracker{
-			Amounts:       []*types.Balance{},
-			NumTransfers:  zeroUint,
-			LastUpdatedAt: types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+			Amounts:             []*types.Balance{},
+			NumTransfers:        zeroUint,
+			LastUpdatedAt:       types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+			LastChargedInterval: zeroUint,
+			HasChargedInterval:  false,
 		}
 	} else {
 		rawCopy := rawTracker
@@ -1161,8 +1237,10 @@ func (k Keeper) incrementApprovalsAndAssertWithinThresholdWithCache(
 	}
 
 	amountsActive := !isUintZero(approvedAmount)
+	recurringGuardActive := isRecurringIntervalTrackerSlot(approvalCriteria.PredeterminedBalances, trackerType)
 	maxNumActive := !isUintZero(maxNumTransfers) ||
-		isCustomChallengeOrderCalculation(approvalCriteria.PredeterminedBalances, trackerType)
+		isCustomChallengeOrderCalculation(approvalCriteria.PredeterminedBalances, trackerType) ||
+		recurringGuardActive
 	needToFetchApprovalTrackerDetails := amountsActive || maxNumActive
 
 	if !needToFetchApprovalTrackerDetails && approvalCriteria.PredeterminedBalances == nil {
@@ -1204,9 +1282,11 @@ func (k Keeper) incrementApprovalsAndAssertWithinThresholdWithCache(
 				hasRawAmounts = true
 				if !rawAmountsFound {
 					amountsTrackerDetails = types.ApprovalTracker{
-						Amounts:       []*types.Balance{},
-						NumTransfers:  zeroUint,
-						LastUpdatedAt: types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+						Amounts:             []*types.Balance{},
+						NumTransfers:        zeroUint,
+						LastUpdatedAt:       types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+						LastChargedInterval: zeroUint,
+						HasChargedInterval:  false,
 					}
 				} else {
 					rawCopy := rawAmountsTracker
@@ -1225,9 +1305,11 @@ func (k Keeper) incrementApprovalsAndAssertWithinThresholdWithCache(
 				// reset intervals independently against the pre-reset raw snapshot.
 				if !rawAmountsFound {
 					maxNumTransfersTrackerDetails = types.ApprovalTracker{
-						Amounts:       []*types.Balance{},
-						NumTransfers:  zeroUint,
-						LastUpdatedAt: types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+						Amounts:             []*types.Balance{},
+						NumTransfers:        zeroUint,
+						LastUpdatedAt:       types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli())),
+						LastChargedInterval: zeroUint,
+						HasChargedInterval:  false,
 					}
 				} else {
 					rawCopy := rawAmountsTracker
@@ -1267,6 +1349,27 @@ func (k Keeper) incrementApprovalsAndAssertWithinThresholdWithCache(
 	)
 	if err != nil {
 		return "", err
+	}
+
+	// Enforce native per-interval deduplication when recurringOwnershipTimes is active,
+	// even if maxNumTransfers is unconfigured or resets across chargePeriodLength + gracePeriodLength.
+	if recurringGuardActive {
+		now := types.NewUintFromU64(uint64(ctx.BlockTime().UnixMilli()))
+		targetInterval, _, _, intervalErr := types.ComputeRecurringInterval(
+			now,
+			approvalCriteria.PredeterminedBalances.IncrementedBalances.RecurringOwnershipTimes,
+		)
+		if intervalErr != nil {
+			return "outside charge period", intervalErr
+		}
+		if maxNumTransfersTrackerDetails.HasChargedInterval &&
+			!maxNumTransfersTrackerDetails.LastChargedInterval.IsNil() &&
+			targetInterval.LTE(maxNumTransfersTrackerDetails.LastChargedInterval) {
+			detErrMsg := fmt.Sprintf("recurring ownership interval %s has already been charged", targetInterval.String())
+			return detErrMsg, sdkerrors.Wrap(ErrDisallowedTransfer, detErrMsg)
+		}
+		maxNumTransfersTrackerDetails.LastChargedInterval = targetInterval
+		maxNumTransfersTrackerDetails.HasChargedInterval = true
 	}
 
 	// Handle amount approvals
@@ -1327,6 +1430,14 @@ func (k Keeper) incrementApprovalsAndAssertWithinThresholdWithCache(
 			mergedTracker.NumTransfers = maxNumTransfersTrackerDetails.NumTransfers
 			if maxNumTransfersTrackerDetails.LastUpdatedAt.GT(mergedTracker.LastUpdatedAt) {
 				mergedTracker.LastUpdatedAt = maxNumTransfersTrackerDetails.LastUpdatedAt
+			}
+			if maxNumTransfersTrackerDetails.HasChargedInterval {
+				if !mergedTracker.HasChargedInterval ||
+					mergedTracker.LastChargedInterval.IsNil() ||
+					maxNumTransfersTrackerDetails.LastChargedInterval.GT(mergedTracker.LastChargedInterval) {
+					mergedTracker.LastChargedInterval = maxNumTransfersTrackerDetails.LastChargedInterval
+					mergedTracker.HasChargedInterval = true
+				}
 			}
 
 			amountsStr, err := marshalBalancesJSON(mergedTracker.Amounts)

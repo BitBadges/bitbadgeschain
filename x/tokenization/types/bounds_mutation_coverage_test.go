@@ -696,10 +696,28 @@ func TestVerifyStandards_NegativeBranchesMutationCoverage(t *testing.T) {
 		}
 		require.True(t, testHasViolation(VerifyStandard(c, StandardSubscriptions), "SUBSCRIPTION_INVALID_COIN_TRANSFERS"))
 
-		// AllowAmountScaling enabled
+		// AllowAmountScaling enabled without maxScalingMultiplier
 		c = makeValidSubscription()
 		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.AllowAmountScaling = true
-		require.True(t, testHasViolation(VerifyStandard(c, StandardSubscriptions), "SUBSCRIPTION_AMOUNT_SCALING_FORBIDDEN"))
+		require.True(t, testHasViolation(VerifyStandard(c, StandardSubscriptions), "SUBSCRIPTION_INVALID_AMOUNT_SCALING"))
+
+		// AllowAmountScaling enabled with durationFromTimestamp > 0 and maxScalingMultiplier > 0 is valid (multi-seat)
+		c = makeValidSubscription()
+		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.AllowAmountScaling = true
+		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier = sdkmath.NewUint(50)
+		require.Empty(t, VerifyStandard(c, StandardSubscriptions))
+
+		// AllowAmountScaling enabled with recurringOwnershipTimes (no duration) is invalid
+		c = makeValidSubscription()
+		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.DurationFromTimestamp = sdkmath.ZeroUint()
+		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.AllowOverrideTimestamp = false
+		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.RecurringOwnershipTimes = &RecurringOwnershipTimes{
+			StartTime:      sdkmath.NewUint(1000),
+			IntervalLength: sdkmath.NewUint(500),
+		}
+		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.AllowAmountScaling = true
+		c.CollectionApprovals[0].ApprovalCriteria.PredeterminedBalances.IncrementedBalances.MaxScalingMultiplier = sdkmath.NewUint(50)
+		require.True(t, testHasViolation(VerifyStandard(c, StandardSubscriptions), "SUBSCRIPTION_INVALID_AMOUNT_SCALING"))
 
 		// Conflicting time methods (DurationFromTimestamp + RecurringOwnershipTimes)
 		c = makeValidSubscription()
