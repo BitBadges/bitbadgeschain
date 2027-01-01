@@ -37,7 +37,7 @@ func (c *AltTimeChecksChecker) Check(ctx sdk.Context, approval *types.Collection
 	// Get block time and apply timezone offset
 	blockTime := ctx.BlockTime()
 	localTime := blockTime.UTC()
-	if c.altTimeChecks.TimezoneOffsetMinutes.GT(sdkmath.NewUint(0)) {
+	if !c.altTimeChecks.TimezoneOffsetMinutes.IsNil() && c.altTimeChecks.TimezoneOffsetMinutes.GT(sdkmath.NewUint(0)) {
 		// Defense-in-depth: ValidateAltTimeChecks bounds this to ≤ 14*60
 		// minutes, but if a checker is ever constructed outside that path
 		// (e.g. corrupt migrated state), reject rather than panic or wrap.
@@ -115,7 +115,7 @@ func (c *AltTimeChecksChecker) Check(ctx sdk.Context, approval *types.Collection
 
 	// Check if current week of year falls within any offline weeks of year range (1-52)
 	if len(c.altTimeChecks.OfflineWeeksOfYear) > 0 {
-		_, isoWeek := localTime.ISOWeek()                                      // ISO 8601 week number (1-52/53)
+		_, isoWeek := localTime.ISOWeek() // ISO 8601 week number (1-52/53)
 		weekOfYear := sdkmath.NewUint(uint64(isoWeek))
 		detErrMsg := fmt.Sprintf("transfer denied: current UTC week of year %d falls within offline weeks of year", weekOfYear.Uint64())
 		found, err := types.SearchUintRangesForUint(weekOfYear, c.altTimeChecks.OfflineWeeksOfYear)

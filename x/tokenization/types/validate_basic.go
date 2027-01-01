@@ -36,6 +36,9 @@ var (
 	// Approval ID validation: only alphanumeric characters, hyphens, and underscores
 	reApprovalIdString = `^[a-zA-Z0-9_-]+$`
 	reApprovalId       = regexp.MustCompile(reApprovalIdString)
+
+	// Maximum user royalty basis points (100%)
+	maxRoyaltyPercentageUint = sdkmath.NewUint(10000)
 )
 
 func duplicateInStringArray(arr []string) bool {
@@ -734,6 +737,40 @@ func IsResetTimeIntervalBasicallyNil(resetTimeInterval *ResetTimeIntervals) bool
 		(resetTimeInterval.IntervalLength.IsNil() || isUintZero(resetTimeInterval.IntervalLength))
 }
 
+func hasPositiveMaxNumTransfersLimit(maxNumTransfers *MaxNumTransfers) bool {
+	if maxNumTransfers == nil {
+		return false
+	}
+	return (!maxNumTransfers.OverallMaxNumTransfers.IsNil() && !isUintZero(maxNumTransfers.OverallMaxNumTransfers)) ||
+		(!maxNumTransfers.PerToAddressMaxNumTransfers.IsNil() && !isUintZero(maxNumTransfers.PerToAddressMaxNumTransfers)) ||
+		(!maxNumTransfers.PerFromAddressMaxNumTransfers.IsNil() && !isUintZero(maxNumTransfers.PerFromAddressMaxNumTransfers)) ||
+		(!maxNumTransfers.PerInitiatedByAddressMaxNumTransfers.IsNil() && !isUintZero(maxNumTransfers.PerInitiatedByAddressMaxNumTransfers))
+}
+
+func ValidateResetTimeIntervals(resetTimeIntervals *ResetTimeIntervals) error {
+	if resetTimeIntervals == nil {
+		return nil
+	}
+	hasStartTime := !resetTimeIntervals.StartTime.IsNil() && !isUintZero(resetTimeIntervals.StartTime)
+	hasIntervalLength := !resetTimeIntervals.IntervalLength.IsNil() && !isUintZero(resetTimeIntervals.IntervalLength)
+	if hasStartTime != hasIntervalLength {
+		return sdkerrors.Wrapf(ErrInvalidRequest, "resetTimeIntervals must set both startTime and intervalLength or neither")
+	}
+	return nil
+}
+
+func ValidateOwnershipCheckParty(party string) error {
+	switch party {
+	case "", "initiator", "sender", "recipient", MintAddress:
+		return nil
+	default:
+		if err := ValidateAddress(party, false); err != nil {
+			return sdkerrors.Wrapf(ErrInvalidAddress, "invalid ownershipCheckParty %q: must be empty, initiator, sender, recipient, Mint, or a valid bech32 address", party)
+		}
+		return nil
+	}
+}
+
 func ApprovalAmountsIsBasicallyNil(approvalAmounts *ApprovalAmounts) bool {
 	return approvalAmounts == nil || ((approvalAmounts.OverallApprovalAmount.IsNil() || isUintZero(approvalAmounts.OverallApprovalAmount)) &&
 		(approvalAmounts.PerToAddressApprovalAmount.IsNil() || isUintZero(approvalAmounts.PerToAddressApprovalAmount)) &&
@@ -958,6 +995,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 					return sdkerrors.Wrapf(ErrInvalidRequest, "invalid to address")
 				}
 
+				if len(coinTransfer.Coins) == 0 {
+					return sdkerrors.Wrapf(ErrInvalidRequest, "coin transfer coins cannot be empty")
+				}
+
 				for _, coinToTransfer := range coinTransfer.Coins {
 					if coinToTransfer == nil {
 						return sdkerrors.Wrapf(ErrInvalidRequest, "coin to transfer is nil")
@@ -981,10 +1022,8 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				}
 			}
 
-			// This is a sanity check to preventt accidental unlimited approvals from the current address
-			// If they really do want a very, very large number, they can just set max transfers to a large number
-			// Validate that if maxNumTransfers is unlimited, coinTransfers cannot have overrideFromWithApproverAddress
-			if MaxNumTransfersIsBasicallyNil(approvalCriteria.MaxNumTransfers) {
+			// Require at least one positive MaxNumTransfers limit when overrideFromWithApproverAddress is set.
+			if !hasPositiveMaxNumTransfersLimit(approvalCriteria.MaxNumTransfers) {
 				for _, coinTransfer := range approvalCriteria.CoinTransfers {
 					if coinTransfer != nil && coinTransfer.OverrideFromWithApproverAddress {
 						return sdkerrors.Wrapf(ErrInvalidRequest, "overrideFromWithApproverAddress cannot be used when maxNumTransfers is unlimited (nothing set)")
@@ -1050,6 +1089,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 					return sdkerrors.Wrapf(ErrInvalidCollectionID, "mustOwnTokens collectionId exceeds uint64 range")
 				}
 				// CollectionId 0 is allowed — means "this collection" (self-reference, resolved at runtime)
+
+				if err := ValidateOwnershipCheckParty(mustOwnTokenBalance.OwnershipCheckParty); err != nil {
+					return sdkerrors.Wrapf(err, "invalid mustOwnTokens ownershipCheckParty")
+				}
 			}
 
 			// Validate dynamic store challenges and check for duplicate store IDs
@@ -1073,6 +1116,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				storeIdBI := challenge.StoreId.BigIntMut()
 				if !storeIdBI.IsUint64() {
 					return sdkerrors.Wrapf(ErrInvalidDynamicStoreID, "dynamic store challenge storeId exceeds uint64 range")
+				}
+
+				if err := ValidateOwnershipCheckParty(challenge.OwnershipCheckParty); err != nil {
+					return sdkerrors.Wrapf(err, "invalid dynamic store challenge ownershipCheckParty")
 				}
 
 				if storeIds != nil {
@@ -1143,6 +1190,10 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 
 			// Validate ApprovalAmounts: if amountTrackerId is empty/nil but other fields are set, throw error
 			if approvalCriteria.ApprovalAmounts != nil {
+				if err := ValidateResetTimeIntervals(approvalCriteria.ApprovalAmounts.ResetTimeIntervals); err != nil {
+					return sdkerrors.Wrapf(err, "invalid approvalAmounts resetTimeIntervals")
+				}
+
 				hasNonNilFields := (!approvalCriteria.ApprovalAmounts.OverallApprovalAmount.IsNil() && !isUintZero(approvalCriteria.ApprovalAmounts.OverallApprovalAmount)) ||
 					(!approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount.IsNil() && !isUintZero(approvalCriteria.ApprovalAmounts.PerToAddressApprovalAmount)) ||
 					(!approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount.IsNil() && !isUintZero(approvalCriteria.ApprovalAmounts.PerFromAddressApprovalAmount)) ||
@@ -1203,8 +1254,30 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 				}
 			}
 
+			if settings := approvalCriteria.UserApprovalSettings; settings != nil {
+				for _, denom := range settings.AllowedDenoms {
+					if err := sdk.ValidateDenom(denom); err != nil {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "invalid allowedDenom in userApprovalSettings: %s", err)
+					}
+				}
+				if royalties := settings.UserRoyalties; royalties != nil && !royalties.Percentage.IsNil() {
+					if royalties.Percentage.GT(maxRoyaltyPercentageUint) {
+						return sdkerrors.Wrapf(ErrInvalidRequest, "userRoyalties percentage cannot exceed 10000 (100%%), got %s", royalties.Percentage.String())
+					}
+					if !isUintZero(royalties.Percentage) {
+						if err := ValidateAddress(royalties.PayoutAddress, false); err != nil {
+							return sdkerrors.Wrapf(ErrInvalidAddress, "invalid userRoyalties payoutAddress: %s", err)
+						}
+					}
+				}
+			}
+
 			// Validate MaxNumTransfers: if amountTrackerId is empty/nil but other fields are set, throw error
 			if approvalCriteria.MaxNumTransfers != nil {
+				if err := ValidateResetTimeIntervals(approvalCriteria.MaxNumTransfers.ResetTimeIntervals); err != nil {
+					return sdkerrors.Wrapf(err, "invalid maxNumTransfers resetTimeIntervals")
+				}
+
 				hasNonNilFields := (!approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers.IsNil() && !isUintZero(approvalCriteria.MaxNumTransfers.OverallMaxNumTransfers)) ||
 					(!approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers.IsNil() && !isUintZero(approvalCriteria.MaxNumTransfers.PerToAddressMaxNumTransfers)) ||
 					(!approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers.IsNil() && !isUintZero(approvalCriteria.MaxNumTransfers.PerFromAddressMaxNumTransfers)) ||
@@ -1403,6 +1476,9 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 
 			// Validate AltTimeChecks
 			if approvalCriteria.AltTimeChecks != nil {
+				if canChangeValues && approvalCriteria.AltTimeChecks.TimezoneOffsetMinutes.IsNil() {
+					approvalCriteria.AltTimeChecks.TimezoneOffsetMinutes = zeroBalanceUint
+				}
 				if err := ValidateAltTimeChecks(approvalCriteria.AltTimeChecks); err != nil {
 					return sdkerrors.Wrapf(err, "invalid alt time checks")
 				}

@@ -238,8 +238,12 @@ func ethSignatureChallengeToSolidity(e *tokenizationtypes.ETHSignatureChallenge)
 	if e == nil {
 		return []interface{}{common.Address{}, "", "", ""}
 	}
-	// Convert Signer address to EVM format for Solidity
-	signerAddr := convertBech32ToEVMAddressForCriteria(e.Signer)
+	var signerAddr common.Address
+	if common.IsHexAddress(e.Signer) {
+		signerAddr = common.HexToAddress(e.Signer)
+	} else {
+		signerAddr = convertBech32ToEVMAddressForCriteria(e.Signer)
+	}
 	return []interface{}{signerAddr, e.ChallengeTrackerId, e.Uri, e.CustomData}
 }
 
