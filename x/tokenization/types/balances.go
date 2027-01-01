@@ -2033,6 +2033,116 @@ func compareSlices(slice1, slice2 []*UintRange) bool {
 	return compareUintRangesOrder(slice1, slice2) == 0
 }
 
+// ComputeRecurringInterval resolves the active recurring ownership interval at timestamp `now`.
+//
+// Two strictly disjoint windows are supported (enforced by chargePeriodLength + gracePeriodLength < intervalLength
+// whenever gracePeriodLength > 0):
+//   - Pre-charge window for target interval k: [start_k - chargePeriodLength, start_k)
+//     (includes interval 0 when now < startTime and now >= startTime - chargePeriodLength).
+//   - Post-expiry grace window for current interval k (only when gracePeriodLength > 0):
+//     [start_k, start_k + gracePeriodLength] inclusive.
+//
+// Returns (targetInterval, intervalStart, intervalEnd, nil) where intervalEnd = intervalStart + intervalLength - 1,
+// or ErrOutsideChargePeriod if `now` does not fall inside either window.
+func ComputeRecurringInterval(
+	now sdkmath.Uint,
+	rot *RecurringOwnershipTimes,
+) (targetInterval sdkmath.Uint, intervalStart sdkmath.Uint, intervalEnd sdkmath.Uint, err error) {
+	if rot == nil || rot.IntervalLength.IsNil() || isUintZero(rot.IntervalLength) {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrInvalidRequest, "recurring ownership times interval length must be positive")
+	}
+	if rot.StartTime.IsNil() || rot.ChargePeriodLength.IsNil() {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrUintUnititialized, "recurring ownership times has nil field")
+	}
+
+	startTime := rot.StartTime
+	intervalLength := rot.IntervalLength
+	chargePeriodLength := rot.ChargePeriodLength
+	gracePeriodLength := zeroBalanceUint
+	if !rot.GracePeriodLength.IsNil() {
+		gracePeriodLength = rot.GracePeriodLength
+	}
+
+	if !isUintZero(gracePeriodLength) {
+		combinedWindow, addErr := safeUintAdd(chargePeriodLength, gracePeriodLength)
+		if addErr != nil || combinedWindow.GTE(intervalLength) {
+			return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrInvalidRequest, "chargePeriodLength + gracePeriodLength must be strictly less than intervalLength")
+		}
+	}
+
+	// Handle pre-charge for interval 0 before startTime.
+	if now.LT(startTime) {
+		if chargePeriodLength.GT(startTime) {
+			return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
+		}
+		firstChargeTime := startTime.Sub(chargePeriodLength)
+		if now.GTE(firstChargeTime) && now.LT(startTime) {
+			endTime, endErr := safeUintAddSubOne(startTime, intervalLength)
+			if endErr != nil {
+				return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, endErr
+			}
+			return zeroBalanceUint, startTime, endTime, nil
+		}
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
+	}
+
+	// 1. Determine current interval index: currInterval = (now - startTime) / intervalLength.
+	currInterval := now.Sub(startTime).Quo(intervalLength)
+
+	// 2. Check post-expiry grace window for currInterval when gracePeriodLength > 0:
+	//    [currStart, currStart + gracePeriodLength] inclusive.
+	if !isUintZero(gracePeriodLength) {
+		currOffset, mulErr := safeUintMul(intervalLength, currInterval)
+		if mulErr != nil {
+			return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, mulErr
+		}
+		currStart, addErr := safeUintAdd(startTime, currOffset)
+		if addErr != nil {
+			return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, addErr
+		}
+		graceEnd, addErr := safeUintAdd(currStart, gracePeriodLength)
+		if addErr != nil {
+			return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, addErr
+		}
+		if now.GTE(currStart) && now.LTE(graceEnd) {
+			currEnd, endErr := safeUintAddSubOne(currStart, intervalLength)
+			if endErr != nil {
+				return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, endErr
+			}
+			return currInterval, currStart, currEnd, nil
+		}
+	}
+
+	// 3. Check pre-charge window for nextInterval = currInterval + 1:
+	//    [nextStart - chargePeriodLength, nextStart).
+	nextInterval, addErr := safeUintAdd(currInterval, oneBalanceUint)
+	if addErr != nil {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, addErr
+	}
+	intervalOffset, mulErr := safeUintMul(intervalLength, nextInterval)
+	if mulErr != nil {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, mulErr
+	}
+	newStartTime, addErr := safeUintAdd(startTime, intervalOffset)
+	if addErr != nil {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, addErr
+	}
+	newEndTime, endErr := safeUintAddSubOne(newStartTime, intervalLength)
+	if endErr != nil {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, endErr
+	}
+	if chargePeriodLength.GT(newStartTime) {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
+	}
+	chargeAfterTime := newStartTime.Sub(chargePeriodLength)
+
+	if now.GTE(chargeAfterTime) && now.LT(newStartTime) {
+		return nextInterval, newStartTime, newEndTime, nil
+	}
+
+	return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
+}
+
 func IncrementBalances(
 	ctx sdk.Context,
 	incrementedBalances *IncrementedBalances,
@@ -2058,6 +2168,9 @@ func IncrementBalances(
 	now := sdkmath.NewUint(uint64(ctx.BlockTime().UnixMilli()))
 
 	var (
+		recurringReady     bool
+		recurringStart     sdkmath.Uint
+		recurringEnd       sdkmath.Uint
 		timeOffsetReady    bool
 		timeOffset         sdkmath.Uint
 		tokenIdOffsetReady bool
@@ -2067,70 +2180,19 @@ func IncrementBalances(
 
 	for _, startBalance := range balances {
 		if recurringOwnershipTimes != nil && (!recurringOwnershipTimes.IntervalLength.IsNil() && !isUintZero(recurringOwnershipTimes.IntervalLength)) {
-			startTime := recurringOwnershipTimes.StartTime
-			intervalLength := recurringOwnershipTimes.IntervalLength
-			chargePeriodLength := recurringOwnershipTimes.ChargePeriodLength
-
-			// Pre: Assert outside charge periods
-			// Edge case: Handle first charge period (throws with negative interval number if we don't handle this)
-			if now.LT(startTime) {
-				if chargePeriodLength.GT(startTime) {
-					return balances, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
-				}
-
-				// Check within first charge period
-				firstChargeTime := startTime.Sub(chargePeriodLength)
-				if now.GTE(firstChargeTime) && now.LT(startTime) {
-					endTime, err := safeUintAddSubOne(startTime, intervalLength)
-					if err != nil {
-						return balances, err
-					}
-					startBalance.OwnershipTimes = []*UintRange{
-						{
-							Start: startTime,
-							End:   endTime,
-						},
-					}
-				} else {
-					return balances, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
-				}
-			} else {
-				// 1. Calculate what interval we are in
-				interval := now.Sub(startTime).Quo(intervalLength)
-				nextInterval, err := safeUintAdd(interval, oneBalanceUint)
+			if !recurringReady {
+				var err error
+				_, recurringStart, recurringEnd, err = ComputeRecurringInterval(now, recurringOwnershipTimes)
 				if err != nil {
 					return balances, err
 				}
-
-				// 2. Calculate the new intervals
-				intervalOffset, err := safeUintMul(intervalLength, nextInterval)
-				if err != nil {
-					return balances, err
-				}
-				newStartTime, err := safeUintAdd(startTime, intervalOffset)
-				if err != nil {
-					return balances, err
-				}
-				newEndTime, err := safeUintAddSubOne(newStartTime, intervalLength)
-				if err != nil {
-					return balances, err
-				}
-				if chargePeriodLength.GT(newStartTime) {
-					return balances, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
-				}
-				chargeAfterTime := newStartTime.Sub(chargePeriodLength)
-
-				// 3. Assert that we are in the charge period
-				if now.GTE(chargeAfterTime) && now.LT(newStartTime) {
-					startBalance.OwnershipTimes = []*UintRange{
-						{
-							Start: newStartTime,
-							End:   newEndTime,
-						},
-					}
-				} else {
-					return balances, errorsmod.Wrapf(ErrOutsideChargePeriod, "outside charge period")
-				}
+				recurringReady = true
+			}
+			startBalance.OwnershipTimes = []*UintRange{
+				{
+					Start: recurringStart,
+					End:   recurringEnd,
+				},
 			}
 		} else if durationFromTimestamp.IsNil() || isUintZero(durationFromTimestamp) {
 			if !timeOffsetReady {

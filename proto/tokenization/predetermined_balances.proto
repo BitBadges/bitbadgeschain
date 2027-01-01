@@ -18,8 +18,11 @@ message RecurringOwnershipTimes {
   string startTime = 1 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
   // The interval length in unix milliseconds.
   string intervalLength = 2 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
-  // Grace period length where you can charge the next interval (nextStartTime - chargePeriodLength) until (nextStartTime) = charge period
+  // Pre-charge window length in unix milliseconds before the next interval start: [nextStartTime - chargePeriodLength, nextStartTime).
   string chargePeriodLength = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Optional post-expiry grace period length in unix milliseconds during which a missed cycle may still be charged: [currStartTime, currStartTime + gracePeriodLength].
+  // Must satisfy chargePeriodLength + gracePeriodLength < intervalLength when > 0.
+  string gracePeriodLength = 4 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
 }
 
 // IncrementedBalances represents balances that are incremented by specific amounts, according to the order calculation method.
@@ -39,7 +42,8 @@ message IncrementedBalances {
   bool allowOverrideWithAnyValidToken = 7;
   // When true, the actual transfer can be any evenly divisible integer multiple (>=1x) of startBalances.
   // approvalCriteria.coinTransfers are scaled by the same multiplier.
-  // All other IncrementedBalances fields must be zero/false/nil when this is true.
+  // Compatible with durationFromTimestamp > 0 (and allowOverrideTimestamp when durationFromTimestamp > 0);
+  // mutually exclusive with incrementTokenIdsBy, incrementOwnershipTimesBy, allowOverrideWithAnyValidToken, and recurringOwnershipTimes.
   bool allowAmountScaling = 8;
   // Maximum allowed scaling multiplier. Must be > 0 when allowAmountScaling is true.
   // The chain rejects transfers where the computed multiplier exceeds this cap.

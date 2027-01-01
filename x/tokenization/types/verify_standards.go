@@ -2376,7 +2376,8 @@ func verifySpendableCredit(c *TokenCollection, cache *verifyStandardsCache) []St
 //   - overridesFromOutgoingApprovals == true, overridesToIncomingApprovals == false
 //   - !requireFromEqualsInitiatedBy, !requireToEqualsInitiatedBy, no merkleChallenges
 //   - predeterminedBalances.incrementedBalances: startBalances len 1 with amount == 1,
-//     incrementTokenIdsBy == 0, incrementOwnershipTimesBy == 0, !allowAmountScaling,
+//     incrementTokenIdsBy == 0, incrementOwnershipTimesBy == 0,
+//     allowAmountScaling optional when durationFromTimestamp > 0 (requires maxScalingMultiplier > 0),
 //     and EXACTLY ONE of (durationFromTimestamp > 0 with allowOverrideTimestamp == true)
 //     OR (recurringOwnershipTimes.intervalLength > 0) (mutually exclusive!)
 //   - if coinTransfers present: every transfer has !overrideFromWithApproverAddress,
@@ -2417,7 +2418,7 @@ func verifySubscriptions(c *TokenCollection, cache *verifyStandardsCache) []Stan
 	hasMissingOverrideTimestamp := false
 	hasInvalidIncrements := false
 	hasConflictingTimeMethods := false
-	hasAmountScaling := false
+	hasInvalidAmountScaling := false
 	hasInvalidCoinTransfers := false
 
 	for i, a := range c.CollectionApprovals {
@@ -2480,16 +2481,23 @@ func verifySubscriptions(c *TokenCollection, cache *verifyStandardsCache) []Stan
 		if uintIsPositive(inc.IncrementTokenIdsBy) || uintIsPositive(inc.IncrementOwnershipTimesBy) {
 			hasInvalidIncrements = true
 		}
-		if inc.AllowAmountScaling {
-			hasAmountScaling = true
-		}
 
 		hasDuration := uintIsPositive(inc.DurationFromTimestamp)
 		hasIncrement := uintIsPositive(inc.IncrementOwnershipTimesBy)
 		hasRecurring := inc.RecurringOwnershipTimes != nil &&
 			(uintIsPositive(inc.RecurringOwnershipTimes.StartTime) ||
 				uintIsPositive(inc.RecurringOwnershipTimes.IntervalLength) ||
-				uintIsPositive(inc.RecurringOwnershipTimes.ChargePeriodLength))
+				uintIsPositive(inc.RecurringOwnershipTimes.ChargePeriodLength) ||
+				uintIsPositive(inc.RecurringOwnershipTimes.GracePeriodLength))
+
+		if inc.AllowAmountScaling {
+			// Multi-seat subscriptions are supported alongside durationFromTimestamp > 0
+			// with maxScalingMultiplier > 0 (mutually exclusive with recurringOwnershipTimes
+			// and token-ID overrides).
+			if !hasDuration || hasRecurring || inc.AllowOverrideWithAnyValidToken || !uintIsPositive(inc.MaxScalingMultiplier) {
+				hasInvalidAmountScaling = true
+			}
+		}
 
 		activeMethods := 0
 		if hasDuration {
@@ -2595,13 +2603,13 @@ func verifySubscriptions(c *TokenCollection, cache *verifyStandardsCache) []Stan
 			Message: "subscription approval must use at most one ownership-time method (durationFromTimestamp, incrementOwnershipTimesBy, or recurringOwnershipTimes)",
 		})
 	}
-	if hasAmountScaling {
+	if hasInvalidAmountScaling {
 		if cache.isFailFast() {
 			return errStandardFailed
 		}
 		violations = append(violations, StandardViolation{
-			Code:    "SUBSCRIPTION_AMOUNT_SCALING_FORBIDDEN",
-			Message: "subscription faucet approvals must not enable allowAmountScaling",
+			Code:    "SUBSCRIPTION_INVALID_AMOUNT_SCALING",
+			Message: "subscription allowAmountScaling requires durationFromTimestamp > 0 (not recurringOwnershipTimes), allowOverrideWithAnyValidToken == false, and maxScalingMultiplier > 0",
 		})
 	}
 	if hasInvalidCoinTransfers {

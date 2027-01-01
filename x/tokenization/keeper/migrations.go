@@ -514,6 +514,14 @@ func (k Keeper) migrateV35ApprovalTrackerKeys(ctx sdk.Context, store storetypes.
 			if moved.LastUpdatedAt.GT(existing.LastUpdatedAt) {
 				merged.LastUpdatedAt = moved.LastUpdatedAt
 			}
+			if moved.HasChargedInterval {
+				if !merged.HasChargedInterval ||
+					merged.LastChargedInterval.IsNil() ||
+					moved.LastChargedInterval.GT(merged.LastChargedInterval) {
+					merged.LastChargedInterval = moved.LastChargedInterval
+					merged.HasChargedInterval = true
+				}
+			}
 		}
 
 		store.Set(rw.newKey, k.cdc.MustMarshal(&merged))

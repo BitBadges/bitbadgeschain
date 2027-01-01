@@ -74,5 +74,9 @@ message ApprovalTracker {
   repeated Balance amounts = 2;
   // Last updated at time.
   string lastUpdatedAt = 3 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Last recurring ownership interval index charged (0-indexed; valid when hasChargedInterval is true).
+  string lastChargedInterval = 4 [(gogoproto.customtype) = "Uint", (gogoproto.nullable) = false];
+  // Whether at least one recurring ownership interval has been charged on this tracker.
+  bool hasChargedInterval = 5;
 }
 

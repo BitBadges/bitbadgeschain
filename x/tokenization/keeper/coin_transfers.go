@@ -187,6 +187,20 @@ func validateParamsAllowedDenoms(coinTransfers []*types.CoinTransfer, allowedDen
 	return "", nil
 }
 
+// incomingNettingCredit records a post-royalty net coin transfer funded by transfer.To
+// via UserIncomingApproval (overrideFromWithApproverAddress == true) that may be netted
+// against matching deferred CollectionApproval.coinTransfers with identical (to, denom).
+type incomingNettingCredit struct {
+	to     string
+	denom  string
+	amount sdkmath.Int
+}
+
+type incomingNettingKey struct {
+	to    string
+	denom string
+}
+
 func (k Keeper) ExecuteCoinTransfers(
 	ctx sdk.Context,
 	coinTransfers []*types.CoinTransfer,
@@ -194,6 +208,26 @@ func (k Keeper) ExecuteCoinTransfers(
 	coinTransfersUsed *[]CoinTransfers,
 	collection *types.TokenCollection,
 	userApprovalSettings *types.UserApprovalSettings,
+) (string, error) {
+	return k.executeCoinTransfersInternal(
+		ctx,
+		coinTransfers,
+		transferMetadata,
+		coinTransfersUsed,
+		collection,
+		userApprovalSettings,
+		nil,
+	)
+}
+
+func (k Keeper) executeCoinTransfersInternal(
+	ctx sdk.Context,
+	coinTransfers []*types.CoinTransfer,
+	transferMetadata TransferMetadata,
+	coinTransfersUsed *[]CoinTransfers,
+	collection *types.TokenCollection,
+	userApprovalSettings *types.UserApprovalSettings,
+	incomingNettingCredits *[]incomingNettingCredit,
 ) (string, error) {
 	initiatedBy := transferMetadata.InitiatedBy
 	approverAddress := transferMetadata.ApproverAddress
@@ -455,6 +489,14 @@ func (k Keeper) ExecuteCoinTransfers(
 				}
 			}
 
+			var creditSink *[]incomingNettingCredit
+			if incomingNettingCredits != nil &&
+				approvalLevel == "incoming" &&
+				coinTransfer.OverrideFromWithApproverAddress &&
+				fromAddressStr == transferMetadata.To {
+				creditSink = incomingNettingCredits
+			}
+
 			err = k.sendCoinWithRoyaltyPredecoded(
 				ctx,
 				coin,
@@ -467,6 +509,7 @@ func (k Keeper) ExecuteCoinTransfers(
 				payoutAddressAcc,
 				payoutAddressStr,
 				coinTransfersUsed,
+				creditSink,
 			)
 			if err != nil {
 				// Extract a more descriptive error message if possible
@@ -497,6 +540,7 @@ func (k Keeper) sendCoinWithRoyaltyPredecoded(
 	payoutAddressAcc sdk.AccAddress,
 	payoutAddressStr string,
 	coinTransfersUsed *[]CoinTransfers,
+	incomingNettingCredits *[]incomingNettingCredit,
 ) error {
 	// Send royalty to payout address
 	if !royaltyAmountInt.IsZero() {
@@ -530,6 +574,15 @@ func (k Keeper) sendCoinWithRoyaltyPredecoded(
 			Amount: remainingAmount.String(),
 			Denom:  coin.Denom,
 		})
+
+		// Credit ONLY the actual post-royalty net amount received by ct.To.
+		if incomingNettingCredits != nil {
+			*incomingNettingCredits = append(*incomingNettingCredits, incomingNettingCredit{
+				to:     toAddressStr,
+				denom:  coin.Denom,
+				amount: remainingAmount,
+			})
+		}
 	}
 
 	return nil
@@ -571,7 +624,126 @@ func (k Keeper) sendCoinWithRoyalty(
 		payoutAddressAcc,
 		payoutAddressStr,
 		coinTransfersUsed,
+		nil,
 	)
+}
+
+// executeNettedCollectionCoinTransfers applies strictly scoped post-royalty credits from
+// UserIncomingApproval (overrideFromWithApproverAddress == true) against deferred
+// CollectionApproval.coinTransfers with matching (to, denom), then executes any remaining
+// unnetted shortfall from initiatedBy via ExecuteCoinTransfers.
+func (k Keeper) executeNettedCollectionCoinTransfers(
+	ctx sdk.Context,
+	deferredCoinTransfers []*types.CoinTransfer,
+	credits []incomingNettingCredit,
+	transferMetadata TransferMetadata,
+	coinTransfersUsed *[]CoinTransfers,
+	collection *types.TokenCollection,
+) (string, error) {
+	if len(deferredCoinTransfers) == 0 {
+		return "", nil
+	}
+	if collection == nil {
+		detErrMsg := "collection is nil"
+		return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+	}
+
+	// Fast path: no eligible incoming credits -> execute all deferred coin transfers directly.
+	if len(credits) == 0 {
+		return k.ExecuteCoinTransfers(ctx, deferredCoinTransfers, transferMetadata, coinTransfersUsed, collection, nil)
+	}
+
+	// Pre-validate structure, denoms, params allowlist, cyclic alias checks, and addresses
+	// across ALL deferred coinTransfers so netting can never bypass validation.
+	for _, ct := range deferredCoinTransfers {
+		if ct == nil {
+			detErrMsg := "coin transfer is nil"
+			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+		if len(ct.Coins) == 0 {
+			detErrMsg := "coin transfer cannot have empty coins slice"
+			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+		for _, coin := range ct.Coins {
+			if coin == nil {
+				detErrMsg := "coin in coin transfer is nil"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			if coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				detErrMsg := "coin transfer amount must be positive"
+				return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+			}
+			if err := sdk.ValidateDenom(coin.Denom); err != nil {
+				detErrMsg := fmt.Sprintf("invalid coin denom: %s", coin.Denom)
+				return detErrMsg, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
+			}
+		}
+	}
+	if detErrMsg, err := validateParamsAllowedDenoms(deferredCoinTransfers, k.GetAllowedDenoms(ctx)); err != nil {
+		return detErrMsg, err
+	}
+
+	available := make(map[incomingNettingKey]sdkmath.Int, len(credits))
+	for _, c := range credits {
+		if c.amount.IsNil() || !c.amount.IsPositive() {
+			continue
+		}
+		key := incomingNettingKey{to: c.to, denom: c.denom}
+		if prev, ok := available[key]; ok {
+			available[key] = prev.Add(c.amount)
+		} else {
+			available[key] = c.amount
+		}
+	}
+
+	initiatedBy := transferMetadata.InitiatedBy
+	unnetted := make([]*types.CoinTransfer, 0, len(deferredCoinTransfers))
+
+	for _, ct := range deferredCoinTransfers {
+		to := ct.To
+		if ct.OverrideToWithInitiator {
+			to = initiatedBy
+		} else if types.IsMintAddress(to) {
+			to = collection.MintEscrowAddress
+		}
+		_, toCanonical, err := bech32fast.AccAddressFromBech32WithCanonical(to)
+		if err != nil {
+			detErrMsg := fmt.Sprintf("invalid to address: %s", to)
+			return detErrMsg, sdkerrors.Wrapf(err, "invalid to address: %s", to)
+		}
+
+		var remainingCoins []*sdk.Coin
+		for _, coin := range ct.Coins {
+			key := incomingNettingKey{to: toCanonical, denom: coin.Denom}
+			if avail, ok := available[key]; ok && avail.IsPositive() {
+				if avail.GTE(coin.Amount) {
+					available[key] = avail.Sub(coin.Amount)
+					continue
+				}
+				shortfall := coin.Amount.Sub(avail)
+				available[key] = sdkmath.ZeroInt()
+				remainingCoin := sdk.NewCoin(coin.Denom, shortfall)
+				remainingCoins = append(remainingCoins, &remainingCoin)
+				continue
+			}
+			remainingCoins = append(remainingCoins, coin)
+		}
+
+		if len(remainingCoins) > 0 {
+			unnetted = append(unnetted, &types.CoinTransfer{
+				To:                              ct.To,
+				Coins:                           remainingCoins,
+				OverrideFromWithApproverAddress: ct.OverrideFromWithApproverAddress,
+				OverrideToWithInitiator:         ct.OverrideToWithInitiator,
+			})
+		}
+	}
+
+	if len(unnetted) == 0 {
+		return "", nil
+	}
+
+	return k.ExecuteCoinTransfers(ctx, unnetted, transferMetadata, coinTransfersUsed, collection, nil)
 }
 
 // scaleCoinTransfers multiplies all coin amounts by the given integer multiplier.

@@ -1297,7 +1297,15 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 								return sdkerrors.Wrapf(ErrUintUnititialized, "grace period length is uninitialized")
 							}
 
-							hasRecurring = !isUintZero(rot.StartTime) || !isUintZero(rot.IntervalLength) || !isUintZero(rot.ChargePeriodLength)
+							if canChangeValues && rot.GracePeriodLength.IsNil() {
+								rot.GracePeriodLength = zeroBalanceUint
+							}
+							gracePeriod := zeroBalanceUint
+							if !rot.GracePeriodLength.IsNil() {
+								gracePeriod = rot.GracePeriodLength
+							}
+
+							hasRecurring = !isUintZero(rot.StartTime) || !isUintZero(rot.IntervalLength) || !isUintZero(rot.ChargePeriodLength) || !isUintZero(gracePeriod)
 							if hasRecurring {
 								if isUintZero(rot.StartTime) {
 									return sdkerrors.Wrapf(ErrInvalidRequest, "start time must be positive when recurring ownership times is set")
@@ -1312,9 +1320,21 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 								}
 							}
 
-							// grace period cannot be longer than the interval length
-							if rot.ChargePeriodLength.GT(rot.IntervalLength) {
-								return sdkerrors.Wrapf(ErrInvalidRequest, "grace period length cannot be longer than or equal to the interval length")
+							// When gracePeriodLength == 0, preserve exact legacy validation (chargePeriodLength <= intervalLength).
+							// When gracePeriodLength > 0, require chargePeriodLength + gracePeriodLength < intervalLength (strict <)
+							// so pre-charge and post-expiry grace windows never overlap.
+							if isUintZero(gracePeriod) {
+								if rot.ChargePeriodLength.GT(rot.IntervalLength) {
+									return sdkerrors.Wrapf(ErrInvalidRequest, "grace period length cannot be longer than or equal to the interval length")
+								}
+							} else {
+								combinedWindow, addErr := safeUintAdd(rot.ChargePeriodLength, gracePeriod)
+								if addErr != nil {
+									return sdkerrors.Wrapf(ErrInvalidRequest, "chargePeriodLength + gracePeriodLength overflows uint64")
+								}
+								if combinedWindow.GTE(rot.IntervalLength) {
+									return sdkerrors.Wrapf(ErrInvalidRequest, "chargePeriodLength + gracePeriodLength must be strictly less than intervalLength")
+								}
 							}
 						}
 
@@ -1350,8 +1370,9 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							return sdkerrors.Wrapf(ErrInvalidRequest, "only one of increment token ids by, or allow override with any valid ID can be set")
 						}
 
-						// When amount scaling is enabled, startBalances is a static 1x base.
-						// All other fields must be zero/false/nil.
+						// When amount scaling is enabled, startBalances is a 1x base (optionally with
+						// durationFromTimestamp > 0 for per-seat quantity scaling). Increment-based modes,
+						// token ID overrides, and recurring ownership times remain mutually exclusive.
 						if sequentialTransfer.AllowAmountScaling {
 							if !isUintZero(sequentialTransfer.IncrementTokenIdsBy) {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires incrementTokenIdsBy == 0")
@@ -1359,11 +1380,8 @@ func ValidateCollectionApprovals(ctx sdk.Context, collectionApprovals []*Collect
 							if !isUintZero(sequentialTransfer.IncrementOwnershipTimesBy) {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires incrementOwnershipTimesBy == 0")
 							}
-							if !isUintZero(sequentialTransfer.DurationFromTimestamp) {
-								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires durationFromTimestamp == 0")
-							}
-							if sequentialTransfer.AllowOverrideTimestamp {
-								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires allowOverrideTimestamp == false")
+							if sequentialTransfer.AllowOverrideTimestamp && isApprovalDurationZero {
+								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires allowOverrideTimestamp == false when durationFromTimestamp == 0")
 							}
 							if sequentialTransfer.AllowOverrideWithAnyValidToken {
 								return sdkerrors.Wrapf(ErrInvalidRequest, "allowAmountScaling requires allowOverrideWithAnyValidToken == false")
@@ -1483,7 +1501,9 @@ func IsSequentialTransferBasicallyNil(incrementedBalances *IncrementedBalances) 
 		(incrementedBalances.RecurringOwnershipTimes.StartTime.IsNil() ||
 			isUintZero(incrementedBalances.RecurringOwnershipTimes.StartTime)) &&
 			(incrementedBalances.RecurringOwnershipTimes.IntervalLength.IsNil() ||
-				isUintZero(incrementedBalances.RecurringOwnershipTimes.IntervalLength))))
+				isUintZero(incrementedBalances.RecurringOwnershipTimes.IntervalLength)) &&
+			(incrementedBalances.RecurringOwnershipTimes.GracePeriodLength.IsNil() ||
+				isUintZero(incrementedBalances.RecurringOwnershipTimes.GracePeriodLength))))
 }
 
 func PredeterminedBalancesIsBasicallyNil(predeterminedBalances *PredeterminedBalances) bool {
@@ -2060,7 +2080,8 @@ func ValidatePredeterminedBalancesWithNoCustomOwnershipTimes(pb *PredeterminedBa
 		if rot := inc.RecurringOwnershipTimes; rot != nil {
 			if (!rot.StartTime.IsNil() && !rot.StartTime.IsZero()) ||
 				(!rot.IntervalLength.IsNil() && !rot.IntervalLength.IsZero()) ||
-				(!rot.ChargePeriodLength.IsNil() && !rot.ChargePeriodLength.IsZero()) {
+				(!rot.ChargePeriodLength.IsNil() && !rot.ChargePeriodLength.IsZero()) ||
+				(!rot.GracePeriodLength.IsNil() && !rot.GracePeriodLength.IsZero()) {
 				return sdkerrors.Wrapf(ErrInvalidRequest, "noCustomOwnershipTimes invariant is enabled: recurringOwnershipTimes cannot be configured")
 			}
 		}
