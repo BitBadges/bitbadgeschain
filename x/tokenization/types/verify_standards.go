@@ -3540,7 +3540,11 @@ func isValidPredictionMarketPairedMint(a *CollectionApproval, mintEscrowAddress 
 		return false
 	}
 	inc := pb.IncrementedBalances
-	if !inc.AllowAmountScaling || inc.AllowOverrideWithAnyValidToken || uintIsPositive(inc.IncrementTokenIdsBy) {
+	if !inc.AllowAmountScaling ||
+		inc.AllowOverrideWithAnyValidToken ||
+		uintIsPositive(inc.IncrementTokenIdsBy) ||
+		uintIsPositive(inc.DurationFromTimestamp) ||
+		inc.AllowOverrideTimestamp {
 		return false
 	}
 	return hasEqualPairedStartBalances(inc.StartBalances)

@@ -172,7 +172,7 @@ func (k Keeper) deductCollectionApprovalsWithDefer(
 	transferMetadata TransferMetadata,
 	eventTracking *EventTracking,
 	approvalLevel string,
-	deferredCoinTransfers *[]*types.CoinTransfer,
+	nettingCtx *incomingNettingContext,
 ) ([]*UserApprovalsToCheck, error) {
 	return k.deductAndGetUserApprovals(
 		ctx,
@@ -185,7 +185,7 @@ func (k Keeper) deductCollectionApprovalsWithDefer(
 		approvalLevel,
 		nil, // no userApprovalSettings at collection level
 		true,
-		deferredCoinTransfers,
+		nettingCtx,
 	)
 }
 

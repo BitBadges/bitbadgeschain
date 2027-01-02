@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"math/big"
+	"strings"
 	"time"
 
 	sdkmath "cosmossdk.io/math"
@@ -1398,4 +1399,917 @@ func (suite *TestSuite) TestMultiSeatScalingWithDurationFromTimestamp() {
 		}},
 	})
 	suite.Require().Error(err, "uint256 balance scaling overflow must be rejected cleanly")
+}
+
+// ============================================================================
+// Regression Tests: Per-Recipient Recurring Guard, Per-Slice Netting Isolation,
+// Narrow Deferral & Greedy Fallback, Tip Exclusion, and Migration Nil-Uint Guard
+// ============================================================================
+
+// TestRecurringIntervalGuard_PerRecipientScopingAcrossOrderCalculationMethods verifies
+// that LastChargedInterval is ALWAYS scoped strictly to the per-recipient ("to") tracker,
+// so two distinct subscribers (alice & charlie) renewing via the same keeper bot in the
+// same interval BOTH succeed regardless of OrderCalculationMethod (overall, from,
+// initiatedBy) and even when MaxNumTransfers is nil, while duplicate charges for the
+// same subscriber in the same interval are rejected.
+func (suite *TestSuite) TestRecurringIntervalGuard_PerRecipientScopingAcrossOrderCalculationMethods() {
+	keeperBot := sdk.AccAddress(bytes.Repeat([]byte{0x51}, 20)).String()
+
+	cases := []struct {
+		name               string
+		ocm                *types.PredeterminedOrderCalculationMethod
+		nilMaxNumTransfers bool
+	}{
+		{
+			name: "use_overall_num_transfers",
+			ocm:  &types.PredeterminedOrderCalculationMethod{UseOverallNumTransfers: true},
+		},
+		{
+			name: "use_per_from_address_num_transfers",
+			ocm:  &types.PredeterminedOrderCalculationMethod{UsePerFromAddressNumTransfers: true},
+		},
+		{
+			name: "use_per_initiated_by_address_num_transfers",
+			ocm:  &types.PredeterminedOrderCalculationMethod{UsePerInitiatedByAddressNumTransfers: true},
+		},
+		{
+			name:               "nil_max_num_transfers_with_overall_order",
+			ocm:                &types.PredeterminedOrderCalculationMethod{UseOverallNumTransfers: true},
+			nilMaxNumTransfers: true,
+		},
+	}
+
+	for i, tc := range cases {
+		colId := sdkmath.NewUint(uint64(i + 1))
+		suite.ctx = suite.ctx.WithBlockTime(time.UnixMilli(950))
+		wctx := sdk.WrapSDKContext(suite.ctx)
+
+		collectionsToCreate := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+		collectionsToCreate[0].Transfers = []*types.Transfer{}
+		mintApproval := collectionsToCreate[0].CollectionApprovals[0]
+		mintApproval.ApprovalId = "recurring-" + tc.name
+		mintApproval.ToListId = "All"
+		mintApproval.InitiatedByListId = "All"
+		var maxNum *types.MaxNumTransfers
+		if !tc.nilMaxNumTransfers {
+			maxNum = &types.MaxNumTransfers{}
+		}
+		mintApproval.ApprovalCriteria = &types.ApprovalCriteria{
+			OverridesFromOutgoingApprovals: true,
+			OverridesToIncomingApprovals:   true,
+			ApprovalAmounts:                &types.ApprovalAmounts{},
+			MaxNumTransfers:                maxNum,
+			PredeterminedBalances: &types.PredeterminedBalances{
+				IncrementedBalances: &types.IncrementedBalances{
+					StartBalances: []*types.Balance{{
+						Amount:         sdkmath.NewUint(1),
+						TokenIds:       GetOneUintRange(),
+						OwnershipTimes: GetFullUintRanges(),
+					}},
+					IncrementTokenIdsBy:       sdkmath.ZeroUint(),
+					IncrementOwnershipTimesBy: sdkmath.ZeroUint(),
+					DurationFromTimestamp:     sdkmath.ZeroUint(),
+					RecurringOwnershipTimes: &types.RecurringOwnershipTimes{
+						StartTime:          sdkmath.NewUint(1000),
+						IntervalLength:     sdkmath.NewUint(1000),
+						ChargePeriodLength: sdkmath.NewUint(100),
+						GracePeriodLength:  sdkmath.NewUint(200),
+					},
+				},
+				OrderCalculationMethod: tc.ocm,
+			},
+		}
+		suite.Require().NoError(CreateCollections(suite, wctx, collectionsToCreate), tc.name)
+
+		if tc.nilMaxNumTransfers {
+			// Verify directly with MaxNumTransfers == nil stored on collection approval.
+			col, err := GetCollection(suite, wctx, colId)
+			suite.Require().NoError(err, tc.name)
+			col.CollectionApprovals[0].ApprovalCriteria.MaxNumTransfers = nil
+			suite.Require().NoError(suite.app.TokenizationKeeper.SetCollectionInStore(suite.ctx, col, false), tc.name)
+		}
+
+		attemptMint := func(to string, atMilli int64, intervalStart, intervalEnd uint64) error {
+			suite.ctx = suite.ctx.WithBlockTime(time.UnixMilli(atMilli))
+			wctx = sdk.WrapSDKContext(suite.ctx)
+			return TransferTokens(suite, wctx, &types.MsgTransferTokens{
+				Creator:      keeperBot,
+				CollectionId: colId,
+				Transfers: []*types.Transfer{{
+					From:        "Mint",
+					ToAddresses: []string{to},
+					Balances: []*types.Balance{{
+						Amount:   sdkmath.NewUint(1),
+						TokenIds: GetOneUintRange(),
+						OwnershipTimes: []*types.UintRange{{
+							Start: sdkmath.NewUint(intervalStart),
+							End:   sdkmath.NewUint(intervalEnd),
+						}},
+					}},
+					PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+						{ApprovalId: mintApproval.ApprovalId, ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+					},
+					OnlyCheckPrioritizedCollectionApprovals: true,
+				}},
+			})
+		}
+
+		// Subscriber 1 (alice) renews in interval 0 via keeperBot.
+		suite.Require().NoError(attemptMint(alice, 950, 1000, 1999), tc.name+": alice interval 0")
+		// Subscriber 2 (charlie) renews in the SAME interval 0 via the SAME keeperBot -> MUST SUCCEED!
+		suite.Require().NoError(attemptMint(charlie, 960, 1000, 1999), tc.name+": charlie interval 0")
+		// Subscriber 3 (bob) renews in interval 0 grace window via the SAME keeperBot -> MUST SUCCEED!
+		suite.Require().NoError(attemptMint(bob, 1050, 1000, 1999), tc.name+": bob interval 0 grace")
+
+		// Duplicate renewal for alice in interval 0 grace window -> MUST FAIL!
+		err := attemptMint(alice, 1050, 1000, 1999)
+		suite.Require().Error(err, tc.name+": alice duplicate interval 0")
+		suite.Require().Contains(err.Error(), "already been charged")
+
+		// Duplicate renewal for charlie in interval 0 grace window -> MUST FAIL!
+		err = attemptMint(charlie, 1100, 1000, 1999)
+		suite.Require().Error(err, tc.name+": charlie duplicate interval 0")
+		suite.Require().Contains(err.Error(), "already been charged")
+
+		// Verify per-"to" tracker recorded interval 0 while shared slots did NOT set HasChargedInterval.
+		toTracker, found := suite.app.TokenizationKeeper.GetApprovalTrackerFromStore(
+			suite.ctx, colId, "", mintApproval.ApprovalId, "", "collection", "to", alice,
+		)
+		suite.Require().True(found, tc.name)
+		suite.Require().True(toTracker.HasChargedInterval, tc.name)
+		suite.Require().Equal(sdkmath.ZeroUint(), toTracker.LastChargedInterval, tc.name)
+
+		for _, sharedSlot := range []struct {
+			t    string
+			addr string
+		}{
+			{"overall", ""},
+			{"from", "Mint"},
+			{"initiatedBy", keeperBot},
+		} {
+			tr, ok := suite.app.TokenizationKeeper.GetApprovalTrackerFromStore(
+				suite.ctx, colId, "", mintApproval.ApprovalId, "", "collection", sharedSlot.t, sharedSlot.addr,
+			)
+			if ok {
+				suite.Require().False(tr.HasChargedInterval, "%s: shared slot %s must not record HasChargedInterval", tc.name, sharedSlot.t)
+			}
+		}
+
+		// Both subscribers succeed again in interval 1.
+		suite.Require().NoError(attemptMint(alice, 1950, 2000, 2999), tc.name+": alice interval 1")
+		suite.Require().NoError(attemptMint(charlie, 1960, 2000, 2999), tc.name+": charlie interval 1")
+	}
+}
+
+// TestIncomingNetting_PerSliceIsolationBlocksCrossCredit verifies that in a 2-approval
+// split transfer (Approval A costs 100 uusdc on ID 1 with a $0 incoming approval;
+// Approval B is free on ID 2 with a 100 uusdc incoming approval), slice 2's incoming
+// payment CANNOT cross-credit onto Approval A — both when incoming IDs are disjoint and
+// when slice 2 executes before slice 1 with overlapping incoming ID ranges.
+func (suite *TestSuite) TestIncomingNetting_PerSliceIsolationBlocksCrossCredit() {
+	suite.allowTestDenoms("ubadge", "uusdc")
+	wctx := sdk.WrapSDKContext(suite.ctx)
+
+	const usdcDenom = "uusdc"
+	const price = int64(100)
+
+	merchant := sdk.AccAddress(bytes.Repeat([]byte{0x52}, 20)).String()
+	keeperBot := sdk.AccAddress(bytes.Repeat([]byte{0x53}, 20)).String()
+	subscriber := alice
+
+	suite.fundDenom(subscriber, usdcDenom, 1_000_000)
+	suite.Require().True(suite.denomBalance(keeperBot, usdcDenom).IsZero())
+
+	id1 := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+	id2 := []*types.UintRange{{Start: sdkmath.NewUint(2), End: sdkmath.NewUint(2)}}
+	id12 := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(2)}}
+
+	// Collection 1: Approval A (ID 1, costs 100 uusdc) listed BEFORE Approval B (ID 2, free).
+	col1 := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	col1[0].Transfers = []*types.Transfer{}
+	col1[0].CollectionApprovals = []*types.CollectionApproval{
+		{
+			ApprovalId:        "col-paid-id1",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          id1,
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+				CoinTransfers: []*types.CoinTransfer{
+					{To: merchant, Coins: []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(price)}}},
+				},
+			},
+		},
+		{
+			ApprovalId:        "col-free-id2",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          id2,
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+			},
+		},
+	}
+	suite.Require().NoError(CreateCollections(suite, wctx, col1))
+
+	// Case A: Disjoint incoming approvals (in-free-id1 on ID 1 pays $0; in-paid-id2 on ID 2 pays 100 uusdc).
+	suite.Require().NoError(UpdateUserApprovals(suite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                 subscriber,
+		CollectionId:            sdkmath.NewUint(1),
+		UpdateIncomingApprovals: true,
+		IncomingApprovals: []*types.UserIncomingApproval{
+			{
+				ApprovalId:        "in-free-id1",
+				FromListId:        "Mint",
+				InitiatedByListId: keeperBot,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id1,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria:  &types.IncomingApprovalCriteria{},
+			},
+			{
+				ApprovalId:        "in-paid-id2",
+				FromListId:        "Mint",
+				InitiatedByListId: keeperBot,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id2,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(10),
+						AmountTrackerId:        "in-paid-id2-trk",
+					},
+					CoinTransfers: []*types.CoinTransfer{{
+						To:                              merchant,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(price)}},
+					}},
+				},
+			},
+		},
+	}))
+
+	subBefore := suite.denomBalance(subscriber, usdcDenom)
+	merchantBefore := suite.denomBalance(merchant, usdcDenom)
+
+	err := TransferTokens(suite, wctx, &types.MsgTransferTokens{
+		Creator:      keeperBot,
+		CollectionId: sdkmath.NewUint(1),
+		Transfers: []*types.Transfer{{
+			From:        "Mint",
+			ToAddresses: []string{subscriber},
+			Balances: []*types.Balance{
+				{Amount: sdkmath.NewUint(1), TokenIds: id1, OwnershipTimes: GetFullUintRanges()},
+				{Amount: sdkmath.NewUint(1), TokenIds: id2, OwnershipTimes: GetFullUintRanges()},
+			},
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+				{ApprovalId: "col-paid-id1", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+				{ApprovalId: "col-free-id2", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+				{ApprovalId: "in-free-id1", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+				{ApprovalId: "in-paid-id2", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+			},
+			OnlyCheckPrioritizedCollectionApprovals: true,
+			OnlyCheckPrioritizedIncomingApprovals:   true,
+		}},
+	})
+	suite.Require().Error(err, "disjoint slice 2 payment must never cross-credit slice 1 collection fee")
+	suite.Require().Contains(err.Error(), "insufficient")
+	suite.Require().Equal(subBefore, suite.denomBalance(subscriber, usdcDenom))
+	suite.Require().Equal(merchantBefore, suite.denomBalance(merchant, usdcDenom))
+
+	// Case B: Reversed collection order (free ID 2 runs FIRST, paid ID 1 runs SECOND) AND
+	// in-paid-id12 covers [1..2] so Approval A actually defers its 100 uusdc onto slice 2 while
+	// slice 1 (ID 2) executes in-paid-id12 first and produces 100 uusdc, and slice 2 (ID 1)
+	// executes in-free-id1 with $0 credits. Strict per-slice isolation MUST still reject!
+	col2 := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	col2[0].Transfers = []*types.Transfer{}
+	col2[0].CollectionApprovals = []*types.CollectionApproval{
+		{
+			ApprovalId:        "col-free-id2-first",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          id2,
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+			},
+		},
+		{
+			ApprovalId:        "col-paid-id1-second",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          id1,
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+				CoinTransfers: []*types.CoinTransfer{
+					{To: merchant, Coins: []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(price)}}},
+				},
+			},
+		},
+	}
+	suite.Require().NoError(CreateCollections(suite, wctx, col2))
+
+	suite.Require().NoError(UpdateUserApprovals(suite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                 subscriber,
+		CollectionId:            sdkmath.NewUint(2),
+		UpdateIncomingApprovals: true,
+		IncomingApprovals: []*types.UserIncomingApproval{
+			{
+				ApprovalId:        "in-free-id1",
+				FromListId:        "Mint",
+				InitiatedByListId: keeperBot,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id1,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria:  &types.IncomingApprovalCriteria{},
+			},
+			{
+				ApprovalId:        "in-paid-id12",
+				FromListId:        "Mint",
+				InitiatedByListId: keeperBot,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id12,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(10),
+						AmountTrackerId:        "in-paid-id12-trk",
+					},
+					CoinTransfers: []*types.CoinTransfer{{
+						To:                              merchant,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(price)}},
+					}},
+				},
+			},
+		},
+	}))
+
+	err = TransferTokens(suite, wctx, &types.MsgTransferTokens{
+		Creator:      keeperBot,
+		CollectionId: sdkmath.NewUint(2),
+		Transfers: []*types.Transfer{{
+			From:        "Mint",
+			ToAddresses: []string{subscriber},
+			Balances: []*types.Balance{
+				{Amount: sdkmath.NewUint(1), TokenIds: id1, OwnershipTimes: GetFullUintRanges()},
+				{Amount: sdkmath.NewUint(1), TokenIds: id2, OwnershipTimes: GetFullUintRanges()},
+			},
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+				{ApprovalId: "col-free-id2-first", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+				{ApprovalId: "col-paid-id1-second", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+				{ApprovalId: "in-free-id1", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+				{ApprovalId: "in-paid-id12", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+			},
+			OnlyCheckPrioritizedCollectionApprovals: true,
+			OnlyCheckPrioritizedIncomingApprovals:   true,
+		}},
+	})
+	suite.Require().Error(err, "earlier slice credits must never leak into a later slice's deferred coin transfers")
+	suite.Require().Contains(err.Error(), "insufficient")
+	suite.Require().Equal(subBefore, suite.denomBalance(subscriber, usdcDenom))
+	suite.Require().Equal(merchantBefore, suite.denomBalance(merchant, usdcDenom))
+}
+
+// TestIncomingNetting_StaleOrUnrelatedIncomingPreservesFallback verifies that stale,
+// unprioritized, or non-matching (expired TransferTimes, wrong FromListId/InitiatedByListId,
+// non-overlapping TokenIds, or different (to, denom)) incoming approvals do NOT defer
+// Approval 0 or interfere with greedy Approval 0 -> Approval 1 fallback.
+func (suite *TestSuite) TestIncomingNetting_StaleOrUnrelatedIncomingPreservesFallback() {
+	suite.allowTestDenoms("ubadge", "uusdc", "uother")
+	suite.ctx = suite.ctx.WithBlockTime(time.UnixMilli(5000))
+	wctx := sdk.WrapSDKContext(suite.ctx)
+
+	const usdcDenom = "uusdc"
+	const otherDenom = "uother"
+	const expensive = int64(1_000_000_000) // $1,000
+	const cheap = int64(10_000_000)        // $10
+
+	merchant := sdk.AccAddress(bytes.Repeat([]byte{0x54}, 20)).String()
+	otherRecipient := sdk.AccAddress(bytes.Repeat([]byte{0x55}, 20)).String()
+	initiator := sdk.AccAddress(bytes.Repeat([]byte{0x56}, 20)).String()
+	otherInitiator := sdk.AccAddress(bytes.Repeat([]byte{0x57}, 20)).String()
+	subscriber := alice
+
+	// Initiator has $10 + protocol fee (can afford Approval 1, CANNOT afford Approval 0).
+	suite.fundDenom(initiator, usdcDenom, cheap+cheap/keeper.ProtocolFeeDenominator)
+	suite.fundDenom(subscriber, usdcDenom, 2_000_000_000)
+	suite.fundDenom(subscriber, otherDenom, 2_000_000_000)
+
+	id1 := []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1)}}
+	id2 := []*types.UintRange{{Start: sdkmath.NewUint(2), End: sdkmath.NewUint(2)}}
+
+	col := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	col[0].Transfers = []*types.Transfer{}
+	col[0].CollectionApprovals = []*types.CollectionApproval{
+		{
+			ApprovalId:        "tier-expensive",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          id1,
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+				CoinTransfers: []*types.CoinTransfer{
+					{To: merchant, Coins: []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(expensive)}}},
+				},
+			},
+		},
+		{
+			ApprovalId:        "tier-cheap",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          id1,
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+				CoinTransfers: []*types.CoinTransfer{
+					{To: merchant, Coins: []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(cheap)}}},
+				},
+			},
+		},
+	}
+	suite.Require().NoError(CreateCollections(suite, wctx, col))
+
+	// Subscriber has multiple stale / unrelated approver-funded incoming approvals plus a free auto-approved incoming approval.
+	suite.Require().NoError(UpdateUserApprovals(suite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                 subscriber,
+		CollectionId:            sdkmath.NewUint(1),
+		UpdateIncomingApprovals: true,
+		IncomingApprovals: []*types.UserIncomingApproval{
+			{
+				// Stale: expired TransferTimes [1, 1000] while block time is 5000.
+				ApprovalId:        "stale-expired",
+				FromListId:        "Mint",
+				InitiatedByListId: initiator,
+				TransferTimes:     []*types.UintRange{{Start: sdkmath.NewUint(1), End: sdkmath.NewUint(1000)}},
+				TokenIds:          id1,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(10),
+						AmountTrackerId:        "stale-expired-trk",
+					},
+					CoinTransfers: []*types.CoinTransfer{{
+						To:                              merchant,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(expensive)}},
+					}},
+				},
+			},
+			{
+				// Unrelated: wrong InitiatedByListId.
+				ApprovalId:        "wrong-initiator",
+				FromListId:        "Mint",
+				InitiatedByListId: otherInitiator,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id1,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(10),
+						AmountTrackerId:        "wrong-initiator-trk",
+					},
+					CoinTransfers: []*types.CoinTransfer{{
+						To:                              merchant,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(expensive)}},
+					}},
+				},
+			},
+			{
+				// Unrelated: non-overlapping TokenIds (ID 2).
+				ApprovalId:        "wrong-token-id",
+				FromListId:        "Mint",
+				InitiatedByListId: initiator,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id2,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(10),
+						AmountTrackerId:        "wrong-token-id-trk",
+					},
+					CoinTransfers: []*types.CoinTransfer{{
+						To:                              merchant,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(expensive)}},
+					}},
+				},
+			},
+			{
+				// Unrelated: different recipient & different denom.
+				ApprovalId:        "wrong-key",
+				FromListId:        "Mint",
+				InitiatedByListId: initiator,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id1,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(10),
+						AmountTrackerId:        "wrong-key-trk",
+					},
+					CoinTransfers: []*types.CoinTransfer{{
+						To:                              otherRecipient,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: otherDenom, Amount: sdkmath.NewInt(1)}},
+					}},
+				},
+			},
+			{
+				// Unprioritized matching approval: must NOT trigger deferral when not in PrioritizedApprovals.
+				ApprovalId:        "unprioritized-matching",
+				FromListId:        "Mint",
+				InitiatedByListId: initiator,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id1,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria: &types.IncomingApprovalCriteria{
+					MaxNumTransfers: &types.MaxNumTransfers{
+						OverallMaxNumTransfers: sdkmath.NewUint(10),
+						AmountTrackerId:        "unprioritized-matching-trk",
+					},
+					CoinTransfers: []*types.CoinTransfer{{
+						To:                              merchant,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(expensive)}},
+					}},
+				},
+			},
+			{
+				// Active free incoming approval used for the actual transfer.
+				ApprovalId:        "accept-free",
+				FromListId:        "Mint",
+				InitiatedByListId: initiator,
+				TransferTimes:     GetFullUintRanges(),
+				TokenIds:          id1,
+				OwnershipTimes:    GetFullUintRanges(),
+				ApprovalCriteria:  &types.IncomingApprovalCriteria{},
+			},
+		},
+	}))
+
+	merchantBefore := suite.denomBalance(merchant, usdcDenom)
+	subBefore := suite.denomBalance(subscriber, usdcDenom)
+
+	// Prioritize Approval 0 ("tier-expensive") followed by Approval 1 ("tier-cheap"),
+	// plus the stale/wrong incoming approvals and "accept-free" (NOT "unprioritized-matching").
+	// Approval 0 must fail immediately and fall through cleanly to Approval 1!
+	colObj, err := GetCollection(suite, wctx, sdkmath.NewUint(1))
+	suite.Require().NoError(err)
+	tracking, err := suite.app.TokenizationKeeper.HandleTransfersEnriched(suite.ctx, colObj, []*types.Transfer{{
+		From:        "Mint",
+		ToAddresses: []string{subscriber},
+		Balances: []*types.Balance{{
+			Amount:         sdkmath.NewUint(1),
+			TokenIds:       id1,
+			OwnershipTimes: GetFullUintRanges(),
+		}},
+		PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+			{ApprovalId: "tier-expensive", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+			{ApprovalId: "tier-cheap", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+			{ApprovalId: "stale-expired", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+			{ApprovalId: "wrong-initiator", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+			{ApprovalId: "wrong-token-id", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+			{ApprovalId: "accept-free", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+		},
+		OnlyCheckPrioritizedCollectionApprovals: true,
+		OnlyCheckPrioritizedIncomingApprovals:   true,
+	}}, initiator)
+	suite.Require().NoError(err, "stale/unrelated incoming approvals must not break Approval 0 -> Approval 1 fallback")
+	suite.Require().Equal(merchantBefore.AddRaw(cheap), suite.denomBalance(merchant, usdcDenom))
+	suite.Require().Equal(subBefore, suite.denomBalance(subscriber, usdcDenom))
+	suite.Require().True(suite.denomBalance(initiator, usdcDenom).IsZero())
+	suite.Require().Len(tracking.AllApprovalsUsed, 2)
+	suite.Require().Equal("tier-cheap", tracking.AllApprovalsUsed[0].ApprovalId)
+	suite.Require().Equal("accept-free", tracking.AllApprovalsUsed[1].ApprovalId)
+}
+
+// TestIncomingNetting_SameKeyGreedyMultiApprovalFallback verifies that when
+// Approval 0 costs $1,000 to (merchant, uusdc), Approval 1 costs $10 to (merchant, uusdc),
+// the subscriber's active incoming approval pays $10 to (merchant, uusdc), and the
+// keeper has $0 principal (only 1x protocol fee), Approval 0 fails fast during the
+// affordability pre-check and falls through cleanly to Approval 1!
+func (suite *TestSuite) TestIncomingNetting_SameKeyGreedyMultiApprovalFallback() {
+	suite.allowTestDenoms("ubadge", "uusdc")
+	wctx := sdk.WrapSDKContext(suite.ctx)
+
+	const usdcDenom = "uusdc"
+	const expensive = int64(1_000_000_000) // $1,000
+	const cheap = int64(10_000_000)        // $10
+	const exactFee = cheap / keeper.ProtocolFeeDenominator
+
+	merchant := sdk.AccAddress(bytes.Repeat([]byte{0x58}, 20)).String()
+	keeperBot := sdk.AccAddress(bytes.Repeat([]byte{0x59}, 20)).String()
+	subscriber := alice
+
+	suite.fundDenom(subscriber, usdcDenom, 2_000_000_000)
+	// Keeper holds ONLY the 1x protocol fee for $10 (far less than $990 shortfall for Approval 0).
+	suite.fundDenom(keeperBot, usdcDenom, exactFee)
+
+	col := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	col[0].Transfers = []*types.Transfer{}
+	col[0].CollectionApprovals = []*types.CollectionApproval{
+		{
+			ApprovalId:        "plan-1000",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          GetOneUintRange(),
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+				CoinTransfers: []*types.CoinTransfer{
+					{To: merchant, Coins: []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(expensive)}}},
+				},
+			},
+		},
+		{
+			ApprovalId:        "plan-10",
+			FromListId:        "Mint",
+			ToListId:          "All",
+			InitiatedByListId: "All",
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          GetOneUintRange(),
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.ApprovalCriteria{
+				OverridesFromOutgoingApprovals: true,
+				OverridesToIncomingApprovals:   false,
+				CoinTransfers: []*types.CoinTransfer{
+					{To: merchant, Coins: []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(cheap)}}},
+				},
+			},
+		},
+	}
+	suite.Require().NoError(CreateCollections(suite, wctx, col))
+
+	suite.Require().NoError(UpdateUserApprovals(suite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                 subscriber,
+		CollectionId:            sdkmath.NewUint(1),
+		UpdateIncomingApprovals: true,
+		IncomingApprovals: []*types.UserIncomingApproval{{
+			ApprovalId:        "autopay-10",
+			FromListId:        "Mint",
+			InitiatedByListId: keeperBot,
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          GetOneUintRange(),
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.IncomingApprovalCriteria{
+				MaxNumTransfers: &types.MaxNumTransfers{
+					OverallMaxNumTransfers: sdkmath.NewUint(10),
+					AmountTrackerId:        "autopay-10-trk",
+				},
+				CoinTransfers: []*types.CoinTransfer{{
+					To:                              merchant,
+					OverrideFromWithApproverAddress: true,
+					Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(cheap)}},
+				}},
+			},
+		}},
+	}))
+
+	merchantBefore := suite.denomBalance(merchant, usdcDenom)
+	subBefore := suite.denomBalance(subscriber, usdcDenom)
+
+	colObj, err := GetCollection(suite, wctx, sdkmath.NewUint(1))
+	suite.Require().NoError(err)
+	tracking, err := suite.app.TokenizationKeeper.HandleTransfersEnriched(suite.ctx, colObj, []*types.Transfer{{
+		From:        "Mint",
+		ToAddresses: []string{subscriber},
+		Balances: []*types.Balance{{
+			Amount:         sdkmath.NewUint(1),
+			TokenIds:       GetOneUintRange(),
+			OwnershipTimes: GetFullUintRanges(),
+		}},
+		PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+			{ApprovalId: "plan-1000", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+			{ApprovalId: "plan-10", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+			{ApprovalId: "autopay-10", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+		},
+		OnlyCheckPrioritizedCollectionApprovals: true,
+		OnlyCheckPrioritizedIncomingApprovals:   true,
+	}}, keeperBot)
+	suite.Require().NoError(err, "Approval 0 ($1000) must fail fast and fall back cleanly to Approval 1 ($10)")
+	suite.Require().Equal(merchantBefore.AddRaw(cheap), suite.denomBalance(merchant, usdcDenom))
+	suite.Require().Equal(subBefore.SubRaw(cheap), suite.denomBalance(subscriber, usdcDenom))
+	suite.Require().True(suite.denomBalance(keeperBot, usdcDenom).IsZero())
+	suite.Require().Len(tracking.AllApprovalsUsed, 2)
+	suite.Require().Equal("plan-10", tracking.AllApprovalsUsed[0].ApprovalId)
+	suite.Require().Equal("autopay-10", tracking.AllApprovalsUsed[1].ApprovalId)
+}
+
+// TestIncomingNetting_OverrideToWithInitiatorTipNeverCreditsPrincipal verifies that
+// incoming coinTransfers with overrideToWithInitiator == true (keeper tips / fee
+// reimbursements) are NEVER credited against fixed-destination merchant principal,
+// even when initiatedBy == merchant.
+func (suite *TestSuite) TestIncomingNetting_OverrideToWithInitiatorTipNeverCreditsPrincipal() {
+	suite.allowTestDenoms("ubadge", "uusdc")
+	wctx := sdk.WrapSDKContext(suite.ctx)
+
+	const usdcDenom = "uusdc"
+	const price = int64(10_000_000) // $10
+	const part = int64(9_000_000)   // $9 fixed to merchant
+	const tip = int64(1_000_000)    // $1 keeper tip (overrideToWithInitiator: true)
+
+	merchant := sdk.AccAddress(bytes.Repeat([]byte{0x5a}, 20)).String()
+	subscriber := alice
+
+	suite.fundDenom(subscriber, usdcDenom, 100_000_000)
+	suite.Require().True(suite.denomBalance(merchant, usdcDenom).IsZero())
+
+	col := GetTransferableCollectionToCreateAllMintedToCreator(bob)
+	col[0].Transfers = []*types.Transfer{}
+	col[0].CollectionApprovals[0].ApprovalId = "merchant-plan"
+	col[0].CollectionApprovals[0].ToListId = "All"
+	col[0].CollectionApprovals[0].InitiatedByListId = "All"
+	col[0].CollectionApprovals[0].ApprovalCriteria = &types.ApprovalCriteria{
+		OverridesFromOutgoingApprovals: true,
+		OverridesToIncomingApprovals:   false,
+		CoinTransfers: []*types.CoinTransfer{
+			{To: merchant, Coins: []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(price)}}},
+		},
+	}
+	suite.Require().NoError(CreateCollections(suite, wctx, col))
+
+	// Case A: Incoming approval ONLY has a $10 overrideToWithInitiator tip (no fixed leg to merchant).
+	// When merchant initiates with $0 balance, tip must NOT trigger deferral/netting -> fails!
+	suite.Require().NoError(UpdateUserApprovals(suite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                 subscriber,
+		CollectionId:            sdkmath.NewUint(1),
+		UpdateIncomingApprovals: true,
+		IncomingApprovals: []*types.UserIncomingApproval{{
+			ApprovalId:        "tip-only",
+			FromListId:        "Mint",
+			InitiatedByListId: merchant,
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          GetOneUintRange(),
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.IncomingApprovalCriteria{
+				MaxNumTransfers: &types.MaxNumTransfers{
+					OverallMaxNumTransfers: sdkmath.NewUint(10),
+					AmountTrackerId:        "tip-only-trk",
+				},
+				CoinTransfers: []*types.CoinTransfer{{
+					OverrideFromWithApproverAddress: true,
+					OverrideToWithInitiator:         true,
+					Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(price)}},
+				}},
+			},
+		}},
+	}))
+
+	err := TransferTokens(suite, wctx, &types.MsgTransferTokens{
+		Creator:      merchant,
+		CollectionId: sdkmath.NewUint(1),
+		Transfers: []*types.Transfer{{
+			From:        "Mint",
+			ToAddresses: []string{subscriber},
+			Balances: []*types.Balance{{
+				Amount:         sdkmath.NewUint(1),
+				TokenIds:       GetOneUintRange(),
+				OwnershipTimes: GetFullUintRanges(),
+			}},
+			PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+				{ApprovalId: "merchant-plan", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+				{ApprovalId: "tip-only", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+			},
+			OnlyCheckPrioritizedCollectionApprovals: true,
+			OnlyCheckPrioritizedIncomingApprovals:   true,
+		}},
+	})
+	suite.Require().Error(err, "overrideToWithInitiator tip must never net against fixed-destination merchant principal")
+	suite.Require().Contains(err.Error(), "insufficient")
+
+	// Case B: Incoming approval sends $9 fixed to merchant + $1 overrideToWithInitiator tip.
+	// Deferral activates via the $9 fixed leg, but the $1 tip is NOT credited to sliceCredits,
+	// so the $1 unnetted shortfall MUST execute explicitly (total volume $11 -> 11_000 fee, not 10_000).
+	suite.Require().NoError(UpdateUserApprovals(suite, wctx, &types.MsgUpdateUserApprovals{
+		Creator:                 subscriber,
+		CollectionId:            sdkmath.NewUint(1),
+		UpdateIncomingApprovals: true,
+		IncomingApprovals: []*types.UserIncomingApproval{{
+			ApprovalId:        "fixed-plus-tip",
+			FromListId:        "Mint",
+			InitiatedByListId: merchant,
+			TransferTimes:     GetFullUintRanges(),
+			TokenIds:          GetOneUintRange(),
+			OwnershipTimes:    GetFullUintRanges(),
+			ApprovalCriteria: &types.IncomingApprovalCriteria{
+				MaxNumTransfers: &types.MaxNumTransfers{
+					OverallMaxNumTransfers: sdkmath.NewUint(10),
+					AmountTrackerId:        "fixed-plus-tip-trk",
+				},
+				CoinTransfers: []*types.CoinTransfer{
+					{
+						To:                              merchant,
+						OverrideFromWithApproverAddress: true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(part)}},
+					},
+					{
+						OverrideFromWithApproverAddress: true,
+						OverrideToWithInitiator:         true,
+						Coins:                           []*sdk.Coin{{Denom: usdcDenom, Amount: sdkmath.NewInt(tip)}},
+					},
+				},
+			},
+		}},
+	}))
+
+	poolBefore := suite.communityPoolDenom(usdcDenom)
+	colObj, err := GetCollection(suite, wctx, sdkmath.NewUint(1))
+	suite.Require().NoError(err)
+	tracking, err := suite.app.TokenizationKeeper.HandleTransfersEnriched(suite.ctx, colObj, []*types.Transfer{{
+		From:        "Mint",
+		ToAddresses: []string{subscriber},
+		Balances: []*types.Balance{{
+			Amount:         sdkmath.NewUint(1),
+			TokenIds:       GetOneUintRange(),
+			OwnershipTimes: GetFullUintRanges(),
+		}},
+		PrioritizedApprovals: []*types.ApprovalIdentifierDetails{
+			{ApprovalId: "merchant-plan", ApprovalLevel: "collection", ApproverAddress: "", Version: sdkmath.NewUint(0)},
+			{ApprovalId: "fixed-plus-tip", ApprovalLevel: "incoming", ApproverAddress: subscriber, Version: sdkmath.NewUint(0)},
+		},
+		OnlyCheckPrioritizedCollectionApprovals: true,
+		OnlyCheckPrioritizedIncomingApprovals:   true,
+	}}, merchant)
+	suite.Require().NoError(err)
+
+	// Verify the $1 unnetted shortfall executed from merchant -> merchant (not absorbed by the $1 tip).
+	foundShortfall := false
+	for _, ct := range tracking.AllCoinTransfers {
+		if !ct.IsProtocolFee && ct.From == merchant && ct.To == merchant && ct.Amount == "1000000" && ct.Denom == usdcDenom {
+			foundShortfall = true
+			break
+		}
+	}
+	suite.Require().True(foundShortfall, "unnetted $1 shortfall must execute explicitly because tip leg is not credited")
+	expectedFee := (part + tip + tip) / keeper.ProtocolFeeDenominator // 11_000
+	suite.Require().Equal(poolBefore.AddRaw(expectedFee), suite.communityPoolDenom(usdcDenom))
+}
+
+// TestMigrateV35ApprovalTrackerKeys_NilLastChargedIntervalNoPanic verifies that
+// merging two approval trackers during V35 canonical-address migration handles a nil
+// LastChargedInterval without panicking when HasChargedInterval is true.
+func (suite *TestSuite) TestMigrateV35ApprovalTrackerKeys_NilLastChargedIntervalNoPanic() {
+	k := suite.app.TokenizationKeeper
+	colId := sdkmath.OneUint()
+
+	// Seed canonical legacy-delimited key with an existing charged interval.
+	canonicalKey := "1-" + bob + "-plan--incoming-to-" + bob
+	upperKey := "1-" + strings.ToUpper(bob) + "-plan--incoming-to-" + strings.ToUpper(bob)
+
+	existing := types.ApprovalTracker{
+		Amounts:             []*types.Balance{},
+		NumTransfers:        sdkmath.NewUint(1),
+		LastUpdatedAt:       sdkmath.NewUint(100),
+		LastChargedInterval: sdkmath.NewUint(5),
+		HasChargedInterval:  true,
+	}
+	suite.Require().NoError(k.SetApprovalTrackerInStoreViaKey(suite.ctx, canonicalKey, existing))
+
+	// Seed non-canonical (uppercase) legacy-delimited key with HasChargedInterval == true
+	// and nil LastChargedInterval.
+	moved := types.ApprovalTracker{
+		Amounts:             []*types.Balance{},
+		NumTransfers:        sdkmath.NewUint(1),
+		LastUpdatedAt:       sdkmath.NewUint(200),
+		LastChargedInterval: sdkmath.Uint{},
+		HasChargedInterval:  true,
+	}
+	suite.Require().NoError(k.SetApprovalTrackerInStoreViaKey(suite.ctx, upperKey, moved))
+
+	suite.Require().NotPanics(func() {
+		suite.Require().NoError(k.MigrateV35CanonicalAddresses(suite.ctx))
+	})
+
+	merged, found := k.GetApprovalTrackerFromStore(suite.ctx, colId, bob, "plan", "", "incoming", "to", bob)
+	suite.Require().True(found)
+	suite.Require().True(merged.HasChargedInterval)
+	suite.Require().Equal(sdkmath.NewUint(5), merged.LastChargedInterval)
+	suite.Require().Equal(sdkmath.NewUint(2), merged.NumTransfers)
 }

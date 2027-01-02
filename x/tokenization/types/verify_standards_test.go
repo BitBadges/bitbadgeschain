@@ -2143,6 +2143,35 @@ func TestVerifyStandard_PredictionMarket(t *testing.T) {
 	v = types.VerifyStandard(&pmExtraUnpaired, types.StandardPredictionMarket)
 	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_INVALID_MINT_APPROVAL"))
 
+	// Paired mint with positive durationFromTimestamp or allowOverrideTimestamp must fail.
+	pmDuration := *valid
+	pmDuration.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	pmMintDur := *valid.CollectionApprovals[0]
+	pmMintDurCrit := *pmMintDur.ApprovalCriteria
+	pmMintDurPB := *pmMintDurCrit.PredeterminedBalances
+	pmMintDurInc := *pmMintDurPB.IncrementedBalances
+	pmMintDurInc.DurationFromTimestamp = sdkmath.NewUint(3600)
+	pmMintDurPB.IncrementedBalances = &pmMintDurInc
+	pmMintDurCrit.PredeterminedBalances = &pmMintDurPB
+	pmMintDur.ApprovalCriteria = &pmMintDurCrit
+	pmDuration.CollectionApprovals[0] = &pmMintDur
+	v = types.VerifyStandard(&pmDuration, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_MISSING_PAIRED_MINT"))
+
+	pmOverrideTs := *valid
+	pmOverrideTs.CollectionApprovals = append([]*types.CollectionApproval(nil), valid.CollectionApprovals...)
+	pmMintOvr := *valid.CollectionApprovals[0]
+	pmMintOvrCrit := *pmMintOvr.ApprovalCriteria
+	pmMintOvrPB := *pmMintOvrCrit.PredeterminedBalances
+	pmMintOvrInc := *pmMintOvrPB.IncrementedBalances
+	pmMintOvrInc.AllowOverrideTimestamp = true
+	pmMintOvrPB.IncrementedBalances = &pmMintOvrInc
+	pmMintOvrCrit.PredeterminedBalances = &pmMintOvrPB
+	pmMintOvr.ApprovalCriteria = &pmMintOvrCrit
+	pmOverrideTs.CollectionApprovals[0] = &pmMintOvr
+	v = types.VerifyStandard(&pmOverrideTs, types.StandardPredictionMarket)
+	require.True(t, hasViolationCode(v, "PREDICTION_MARKET_MISSING_PAIRED_MINT"))
+
 	// Archived Prediction Market must fail.
 	archivedPM := *valid
 	archivedPM.IsArchived = true

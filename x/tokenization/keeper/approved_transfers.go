@@ -30,10 +30,11 @@ func isUintZero(u sdkmath.Uint) bool {
 
 // The UserApprovalsToCheck struct is used to keep track of which incoming / outgoing approvals for which addresses we need to check.
 type UserApprovalsToCheck struct {
-	Address              string
-	Balances             []*types.Balance
-	Outgoing             bool
-	UserApprovalSettings *types.UserApprovalSettings
+	Address               string
+	Balances              []*types.Balance
+	Outgoing              bool
+	UserApprovalSettings  *types.UserApprovalSettings
+	DeferredCoinTransfers []*types.CoinTransfer
 }
 
 var (
@@ -69,16 +70,7 @@ func hasActiveRecurringOwnershipTimes(pb *types.PredeterminedBalances) bool {
 }
 
 func isRecurringIntervalTrackerSlot(pb *types.PredeterminedBalances, trackerType string) bool {
-	if !hasActiveRecurringOwnershipTimes(pb) {
-		return false
-	}
-	if isCustomChallengeOrderCalculation(pb, trackerType) {
-		return true
-	}
-	if pb.OrderCalculationMethod != nil && pb.OrderCalculationMethod.UseMerkleChallengeLeafIndex && trackerType == "to" {
-		return true
-	}
-	return false
+	return hasActiveRecurringOwnershipTimes(pb) && trackerType == "to"
 }
 
 // approvalCriteriaNeedsAtomicContext reports whether evaluating approvalCriteria
@@ -228,7 +220,7 @@ func (k Keeper) deductAndGetUserApprovals(
 	approvalLevel string,
 	userApprovalSettings *types.UserApprovalSettings,
 	collectUserApprovals bool,
-	deferredCoinTransfers *[]*types.CoinTransfer,
+	nettingCtx *incomingNettingContext,
 ) ([]*UserApprovalsToCheck, error) {
 	fromAddress := transferMetadata.From
 	toAddress := transferMetadata.To
@@ -583,21 +575,29 @@ func (k Keeper) deductAndGetUserApprovals(
 			}
 
 			// Handle coin transfers on cached context (scaled if applicable).
-			// When collection-level deferral is requested (only when recipient has an
-			// overrideFromWithApproverAddress incoming coin transfer and this approval does
-			// not override incoming approvals), defer initiator-funded collection coinTransfers
-			// until after DeductUserIncomingApprovals executes for scoped netting.
-			var deferredForThisApproval []*types.CoinTransfer
+			// When collection-level deferral is enabled and this approval does not override
+			// incoming approvals, defer only initiator-funded fixed-destination legs whose
+			// canonical (to, denom) matches an active, overlapping incoming approval credit,
+			// and verify affordability up-front so greedy multi-approval fallback advances cleanly.
+			var (
+				deferredForThisApproval []*types.CoinTransfer
+				maxMatchingCredit       map[incomingNettingKey]sdkmath.Int
+				maxToInitiator          map[string]sdkmath.Int
+			)
 			immediateCoinTransfers := coinTransfersToExecute
-			if deferredCoinTransfers != nil && approvalLevel == "collection" && !approvalCriteria.OverridesToIncomingApprovals && len(coinTransfersToExecute) > 0 {
-				immediateCoinTransfers = nil
-				for _, ct := range coinTransfersToExecute {
-					if ct != nil && !ct.OverrideFromWithApproverAddress {
-						deferredForThisApproval = append(deferredForThisApproval, ct)
-					} else {
-						immediateCoinTransfers = append(immediateCoinTransfers, ct)
-					}
-				}
+			if nettingCtx != nil && collectUserApprovals && approvalLevel == "collection" && !approvalCriteria.OverridesToIncomingApprovals && len(coinTransfersToExecute) > 0 {
+				maxMatchingCredit, maxToInitiator = k.computeMatchingIncomingCredits(
+					cachedCtx,
+					nettingCtx,
+					transferBalancesToCheck,
+					approvalUserSettings,
+					initiatedBy,
+				)
+				immediateCoinTransfers, deferredForThisApproval = partitionDeferredCollectionCoinTransfers(
+					coinTransfersToExecute,
+					collection,
+					maxMatchingCredit,
+				)
 			}
 			var nettingCreditsOut *[]incomingNettingCredit
 			if approvalLevel == "incoming" && eventTracking != nil {
@@ -612,6 +612,25 @@ func (k Keeper) deductAndGetUserApprovals(
 				}
 				rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
 				continue
+			}
+
+			if len(deferredForThisApproval) > 0 {
+				if affDetErrMsg, affErr := k.checkDeferredCoinTransfersAffordability(
+					cachedCtx,
+					deferredForThisApproval,
+					collection,
+					initiatedBy,
+					maxMatchingCredit,
+					maxToInitiator,
+				); affErr != nil {
+					if affDetErrMsg != "" {
+						errRec.add(isExplicitlyPrioritized, idx, affDetErrMsg)
+					} else {
+						errRec.add(isExplicitlyPrioritized, idx, "coin transfer error")
+					}
+					rollbackApprovalAtomic(atomic, eventTracking, coinTransfersStart, nettingCreditsStart)
+					continue
+				}
 			}
 
 			// Handle Merkle challenges on cached context
@@ -820,9 +839,6 @@ func (k Keeper) deductAndGetUserApprovals(
 			if writeCache != nil {
 				writeCache()
 			}
-			if deferredCoinTransfers != nil && len(deferredForThisApproval) > 0 {
-				*deferredCoinTransfers = append(*deferredCoinTransfers, deferredForThisApproval...)
-			}
 
 			if collectUserApprovals {
 				if !approvalCriteria.OverridesFromOutgoingApprovals {
@@ -836,10 +852,11 @@ func (k Keeper) deductAndGetUserApprovals(
 
 				if !approvalCriteria.OverridesToIncomingApprovals {
 					userApprovalsToCheck = append(userApprovalsToCheck, &UserApprovalsToCheck{
-						Address:              toAddress,
-						Balances:             transferBalancesToCheck,
-						Outgoing:             false,
-						UserApprovalSettings: approvalUserSettings,
+						Address:               toAddress,
+						Balances:              transferBalancesToCheck,
+						Outgoing:              false,
+						UserApprovalSettings:  approvalUserSettings,
+						DeferredCoinTransfers: deferredForThisApproval,
 					})
 				}
 			}
@@ -1431,7 +1448,7 @@ func (k Keeper) incrementApprovalsAndAssertWithinThresholdWithCache(
 			if maxNumTransfersTrackerDetails.LastUpdatedAt.GT(mergedTracker.LastUpdatedAt) {
 				mergedTracker.LastUpdatedAt = maxNumTransfersTrackerDetails.LastUpdatedAt
 			}
-			if maxNumTransfersTrackerDetails.HasChargedInterval {
+			if maxNumTransfersTrackerDetails.HasChargedInterval && !maxNumTransfersTrackerDetails.LastChargedInterval.IsNil() {
 				if !mergedTracker.HasChargedInterval ||
 					mergedTracker.LastChargedInterval.IsNil() ||
 					maxNumTransfersTrackerDetails.LastChargedInterval.GT(mergedTracker.LastChargedInterval) {

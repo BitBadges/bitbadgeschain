@@ -201,6 +201,537 @@ type incomingNettingKey struct {
 	denom string
 }
 
+type resolvedIncomingCoinLeg struct {
+	key    incomingNettingKey
+	amount sdkmath.Int
+}
+
+type incomingNettingCandidate struct {
+	approval        *types.UserIncomingApproval
+	nettableLegs    []resolvedIncomingCoinLeg
+	toInitiatorLegs []sdk.Coin
+}
+
+// incomingNettingContext holds the active, matching incoming approvals for a single
+// recipient transfer leg that contain approver-funded fixed-destination coinTransfers
+// eligible for scoped netting against deferred collection coinTransfers.
+type incomingNettingContext struct {
+	candidates []incomingNettingCandidate
+}
+
+// buildIncomingNettingContext inspects toUserBalance.IncomingApprovals and returns a
+// non-nil context only when at least one prioritized, active incoming approval matches
+// (TransferTimes, FromListId, InitiatedByListId, overlapping TokenIds/OwnershipTimes)
+// and contains an approver-funded fixed-destination coinTransfer
+// (overrideFromWithApproverAddress == true && !overrideToWithInitiator).
+func (k Keeper) buildIncomingNettingContext(
+	ctx sdk.Context,
+	collection *types.TokenCollection,
+	transfer *types.Transfer,
+	from string,
+	to string,
+	initiatedBy string,
+	incomingApprovals []*types.UserIncomingApproval,
+) *incomingNettingContext {
+	if len(incomingApprovals) == 0 || collection == nil || transfer == nil {
+		return nil
+	}
+
+	// Fast O(N) pre-scan with zero allocations when no approver-funded fixed-destination leg exists.
+	hasCandidateCT := false
+	for _, ap := range incomingApprovals {
+		if ap == nil || ap.ApprovalCriteria == nil {
+			continue
+		}
+		for _, ct := range ap.ApprovalCriteria.CoinTransfers {
+			if ct != nil && ct.OverrideFromWithApproverAddress && !ct.OverrideToWithInitiator && len(ct.Coins) > 0 {
+				hasCandidateCT = true
+				break
+			}
+		}
+		if hasCandidateCT {
+			break
+		}
+	}
+	if !hasCandidateCT {
+		return nil
+	}
+
+	// Approvals with CoinTransfers are never auto-scannable (CollectionApprovalIsAutoScannable == false),
+	// so only explicitly prioritized incoming approvals with matching versions can execute.
+	prioritized := buildPrioritizedApprovalsLookup(transfer.PrioritizedApprovals, "incoming", to)
+	if prioritized.count == 0 {
+		return nil
+	}
+
+	_, initiatedByCanonical, err := bech32fast.AccAddressFromBech32WithCanonical(initiatedBy)
+	if err != nil {
+		return nil
+	}
+
+	currTimeU64 := uint64(ctx.BlockTime().UnixMilli())
+	var candidates []incomingNettingCandidate
+
+	for _, ap := range incomingApprovals {
+		if ap == nil || ap.ApprovalCriteria == nil || len(ap.ApprovalCriteria.CoinTransfers) == 0 || len(ap.TokenIds) == 0 {
+			continue
+		}
+		pa, ok := prioritized.get(ap.ApprovalId)
+		if !ok || pa.Version.IsNil() || !pa.Version.Equal(ap.Version) {
+			continue
+		}
+		if ap.ApprovalCriteria.RequireFromEqualsInitiatedBy && from != initiatedBy {
+			continue
+		}
+		if ap.ApprovalCriteria.RequireFromDoesNotEqualInitiatedBy && from == initiatedBy {
+			continue
+		}
+		currTimeFound, timeErr := types.SearchUintRangesForUint64(currTimeU64, ap.TransferTimes)
+		if !currTimeFound || timeErr != nil {
+			continue
+		}
+		fromMatch, fromErr := k.CheckAddresses(ctx, ap.FromListId, from)
+		if fromErr != nil || !fromMatch {
+			continue
+		}
+		initMatch, initErr := k.CheckAddresses(ctx, ap.InitiatedByListId, initiatedBy)
+		if initErr != nil || !initMatch {
+			continue
+		}
+		overlapping, ovErr := types.GetBalancesForIds(ctx, ap.TokenIds, ap.OwnershipTimes, transfer.Balances)
+		if ovErr != nil || len(types.FilterZeroBalances(overlapping)) == 0 {
+			continue
+		}
+
+		cts := ap.ApprovalCriteria.CoinTransfers
+		if pb := ap.ApprovalCriteria.PredeterminedBalances; pb != nil &&
+			!types.IsSequentialTransferBasicallyNil(pb.IncrementedBalances) &&
+			pb.IncrementedBalances.AllowAmountScaling {
+			inc := pb.IncrementedBalances
+			baseBalances := inc.StartBalances
+			if !inc.DurationFromTimestamp.IsNil() && !isUintZero(inc.DurationFromTimestamp) {
+				var precalcOpts *types.PrecalculationOptions
+				if transfer.PrecalculateBalancesFromApproval != nil {
+					precalcOpts = transfer.PrecalculateBalancesFromApproval.PrecalculationOptions
+				}
+				computed, baseErr := types.IncrementBalances(ctx, inc, zeroUint, precalcOpts, collection)
+				if baseErr != nil {
+					continue
+				}
+				baseBalances = computed
+			}
+			mul, mulErr := k.calculateConversionMultiplier(ctx, transfer.Balances, baseBalances)
+			if mulErr != nil || inc.MaxScalingMultiplier.IsNil() || isUintZero(inc.MaxScalingMultiplier) || mul.GT(inc.MaxScalingMultiplier) {
+				continue
+			}
+			if mul.GT(oneUint) {
+				scaled, scaleErr := scaleCoinTransfers(cts, mul)
+				if scaleErr != nil {
+					continue
+				}
+				cts = scaled
+			}
+		}
+
+		var nettableLegs []resolvedIncomingCoinLeg
+		var toInitiatorLegs []sdk.Coin
+		for _, ct := range cts {
+			if ct == nil || !ct.OverrideFromWithApproverAddress || len(ct.Coins) == 0 {
+				continue
+			}
+			ctTo := ct.To
+			if ct.OverrideToWithInitiator {
+				ctTo = initiatedBy
+			} else if types.IsMintAddress(ctTo) {
+				ctTo = collection.MintEscrowAddress
+			}
+			_, toCanonical, toErr := bech32fast.AccAddressFromBech32WithCanonical(ctTo)
+			if toErr != nil {
+				continue
+			}
+			for _, coin := range ct.Coins {
+				if coin == nil || coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+					continue
+				}
+				if !ct.OverrideToWithInitiator {
+					nettableLegs = append(nettableLegs, resolvedIncomingCoinLeg{
+						key:    incomingNettingKey{to: toCanonical, denom: coin.Denom},
+						amount: coin.Amount,
+					})
+				}
+				if toCanonical == initiatedByCanonical {
+					toInitiatorLegs = append(toInitiatorLegs, sdk.NewCoin(coin.Denom, coin.Amount))
+				}
+			}
+		}
+
+		if len(nettableLegs) > 0 {
+			candidates = append(candidates, incomingNettingCandidate{
+				approval:        ap,
+				nettableLegs:    nettableLegs,
+				toInitiatorLegs: toInitiatorLegs,
+			})
+		}
+	}
+
+	if len(candidates) == 0 {
+		return nil
+	}
+	return &incomingNettingContext{candidates: candidates}
+}
+
+// computeMatchingIncomingCredits computes the per-(to, denom) post-royalty net credit
+// upper bound and per-denom transfers to initiatedBy from active incoming candidates
+// overlapping this specific collection approval's balance slice and UserApprovalSettings.
+func (k Keeper) computeMatchingIncomingCredits(
+	ctx sdk.Context,
+	nettingCtx *incomingNettingContext,
+	transferBalancesToCheck []*types.Balance,
+	userApprovalSettings *types.UserApprovalSettings,
+	initiatedBy string,
+) (map[incomingNettingKey]sdkmath.Int, map[string]sdkmath.Int) {
+	if nettingCtx == nil || len(nettingCtx.candidates) == 0 {
+		return nil, nil
+	}
+	if userApprovalSettings != nil && userApprovalSettings.DisableUserCoinTransfers {
+		return nil, nil
+	}
+
+	royaltyPercentage := royaltyZeroUint
+	royaltyPayoutCanonical := ""
+	if userApprovalSettings != nil && userApprovalSettings.UserRoyalties != nil {
+		if userApprovalSettings.UserRoyalties.Percentage.IsNil() || userApprovalSettings.UserRoyalties.Percentage.GT(royaltyDivisorUint) {
+			return nil, nil
+		}
+		royaltyPercentage = userApprovalSettings.UserRoyalties.Percentage
+		if royaltyPercentage.GT(royaltyZeroUint) && userApprovalSettings.UserRoyalties.PayoutAddress != "" {
+			if _, canonical, err := bech32fast.AccAddressFromBech32WithCanonical(userApprovalSettings.UserRoyalties.PayoutAddress); err == nil {
+				royaltyPayoutCanonical = canonical
+			}
+		}
+	}
+
+	_, initiatedByCanonical, _ := bech32fast.AccAddressFromBech32WithCanonical(initiatedBy)
+
+	var maxCredit map[incomingNettingKey]sdkmath.Int
+	var maxToInitiator map[string]sdkmath.Int
+
+	for _, cand := range nettingCtx.candidates {
+		if userApprovalSettings != nil && len(userApprovalSettings.AllowedDenoms) > 0 {
+			if _, err := validateUserAllowedDenoms(cand.approval.ApprovalCriteria.CoinTransfers, userApprovalSettings.AllowedDenoms); err != nil {
+				continue
+			}
+		}
+		ov, err := types.GetBalancesForIds(ctx, cand.approval.TokenIds, cand.approval.OwnershipTimes, transferBalancesToCheck)
+		if err != nil || len(types.FilterZeroBalances(ov)) == 0 {
+			continue
+		}
+
+		for _, leg := range cand.nettableLegs {
+			royaltyAmt := sdkmath.ZeroInt()
+			netAmt := leg.amount
+			if royaltyPercentage.GT(royaltyZeroUint) {
+				rAmt, remAmt, splitErr := CalculateRoyaltySplit(leg.amount, royaltyPercentage)
+				if splitErr != nil {
+					continue
+				}
+				royaltyAmt = rAmt
+				netAmt = remAmt
+			}
+			if netAmt.IsPositive() {
+				if maxCredit == nil {
+					maxCredit = make(map[incomingNettingKey]sdkmath.Int)
+				}
+				if prev, ok := maxCredit[leg.key]; ok {
+					maxCredit[leg.key] = prev.Add(netAmt)
+				} else {
+					maxCredit[leg.key] = netAmt
+				}
+			}
+			if royaltyAmt.IsPositive() && royaltyPayoutCanonical != "" && royaltyPayoutCanonical == initiatedByCanonical {
+				if maxToInitiator == nil {
+					maxToInitiator = make(map[string]sdkmath.Int)
+				}
+				if prev, ok := maxToInitiator[leg.key.denom]; ok {
+					maxToInitiator[leg.key.denom] = prev.Add(royaltyAmt)
+				} else {
+					maxToInitiator[leg.key.denom] = royaltyAmt
+				}
+			}
+		}
+
+		for _, coin := range cand.toInitiatorLegs {
+			netAmt := coin.Amount
+			if royaltyPercentage.GT(royaltyZeroUint) {
+				_, remAmt, splitErr := CalculateRoyaltySplit(coin.Amount, royaltyPercentage)
+				if splitErr != nil {
+					continue
+				}
+				netAmt = remAmt
+			}
+			if netAmt.IsPositive() {
+				if maxToInitiator == nil {
+					maxToInitiator = make(map[string]sdkmath.Int)
+				}
+				if prev, ok := maxToInitiator[coin.Denom]; ok {
+					maxToInitiator[coin.Denom] = prev.Add(netAmt)
+				} else {
+					maxToInitiator[coin.Denom] = netAmt
+				}
+			}
+		}
+	}
+
+	return maxCredit, maxToInitiator
+}
+
+// partitionDeferredCollectionCoinTransfers splits collection coinTransfers into those
+// that must execute immediately and those whose canonical (to, denom) matches an active
+// incoming netting credit (strictly fixed-destination, initiator-funded legs).
+func partitionDeferredCollectionCoinTransfers(
+	coinTransfers []*types.CoinTransfer,
+	collection *types.TokenCollection,
+	maxMatchingCredit map[incomingNettingKey]sdkmath.Int,
+) (immediate []*types.CoinTransfer, deferred []*types.CoinTransfer) {
+	if len(coinTransfers) == 0 || len(maxMatchingCredit) == 0 {
+		return coinTransfers, nil
+	}
+
+	hasAnyDeferred := false
+	for _, ct := range coinTransfers {
+		if ct == nil || ct.OverrideFromWithApproverAddress || ct.OverrideToWithInitiator || len(ct.Coins) == 0 {
+			continue
+		}
+		to := ct.To
+		if types.IsMintAddress(to) {
+			to = collection.MintEscrowAddress
+		}
+		_, toCanonical, err := bech32fast.AccAddressFromBech32WithCanonical(to)
+		if err != nil {
+			continue
+		}
+		for _, coin := range ct.Coins {
+			if coin == nil || coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				continue
+			}
+			if avail, ok := maxMatchingCredit[incomingNettingKey{to: toCanonical, denom: coin.Denom}]; ok && avail.IsPositive() {
+				hasAnyDeferred = true
+				break
+			}
+		}
+		if hasAnyDeferred {
+			break
+		}
+	}
+	if !hasAnyDeferred {
+		return coinTransfers, nil
+	}
+
+	for _, ct := range coinTransfers {
+		if ct == nil || ct.OverrideFromWithApproverAddress || ct.OverrideToWithInitiator || len(ct.Coins) == 0 {
+			immediate = append(immediate, ct)
+			continue
+		}
+		to := ct.To
+		if types.IsMintAddress(to) {
+			to = collection.MintEscrowAddress
+		}
+		_, toCanonical, err := bech32fast.AccAddressFromBech32WithCanonical(to)
+		if err != nil {
+			immediate = append(immediate, ct)
+			continue
+		}
+
+		var immCoins []*sdk.Coin
+		var defCoins []*sdk.Coin
+		for _, coin := range ct.Coins {
+			if coin != nil && !coin.Amount.IsNil() && coin.Amount.IsPositive() {
+				if avail, ok := maxMatchingCredit[incomingNettingKey{to: toCanonical, denom: coin.Denom}]; ok && avail.IsPositive() {
+					defCoins = append(defCoins, coin)
+					continue
+				}
+			}
+			immCoins = append(immCoins, coin)
+		}
+
+		if len(defCoins) == 0 {
+			immediate = append(immediate, ct)
+		} else if len(immCoins) == 0 {
+			deferred = append(deferred, ct)
+		} else {
+			immediate = append(immediate, &types.CoinTransfer{
+				To:                              ct.To,
+				Coins:                           immCoins,
+				OverrideFromWithApproverAddress: ct.OverrideFromWithApproverAddress,
+				OverrideToWithInitiator:         ct.OverrideToWithInitiator,
+			})
+			deferred = append(deferred, &types.CoinTransfer{
+				To:                              ct.To,
+				Coins:                           defCoins,
+				OverrideFromWithApproverAddress: ct.OverrideFromWithApproverAddress,
+				OverrideToWithInitiator:         ct.OverrideToWithInitiator,
+			})
+		}
+	}
+
+	return immediate, deferred
+}
+
+// checkDeferredCoinTransfersAffordability verifies that initiatedBy's current spendable
+// balance plus matching incoming netting credits can cover the deferred coinTransfers.
+// Returning an insufficient-balance error here lets greedy multi-approval fallback
+// advance cleanly from an unaffordable approval to a subsequent affordable approval.
+func (k Keeper) checkDeferredCoinTransfersAffordability(
+	ctx sdk.Context,
+	deferred []*types.CoinTransfer,
+	collection *types.TokenCollection,
+	initiatedBy string,
+	maxMatchingCredit map[incomingNettingKey]sdkmath.Int,
+	maxToInitiator map[string]sdkmath.Int,
+) (string, error) {
+	if len(deferred) == 0 || k.bankKeeper == nil {
+		return "", nil
+	}
+	initiatedByAcc, _, err := bech32fast.AccAddressFromBech32WithCanonical(initiatedBy)
+	if err != nil {
+		return "", nil
+	}
+
+	remCredit := make(map[incomingNettingKey]sdkmath.Int, len(maxMatchingCredit))
+	for key, val := range maxMatchingCredit {
+		remCredit[key] = val
+	}
+
+	neededByDenom := make(map[string]sdkmath.Int)
+	for _, ct := range deferred {
+		if ct == nil {
+			continue
+		}
+		to := ct.To
+		if types.IsMintAddress(to) {
+			to = collection.MintEscrowAddress
+		}
+		_, toCanonical, toErr := bech32fast.AccAddressFromBech32WithCanonical(to)
+		if toErr != nil {
+			continue
+		}
+		for _, coin := range ct.Coins {
+			if coin == nil || coin.Amount.IsNil() || !coin.Amount.IsPositive() {
+				continue
+			}
+			if CheckStartsWithAliasDenom(coin.Denom) {
+				continue
+			}
+			shortfall := coin.Amount
+			key := incomingNettingKey{to: toCanonical, denom: coin.Denom}
+			if avail, ok := remCredit[key]; ok && avail.IsPositive() {
+				if avail.GTE(shortfall) {
+					remCredit[key] = avail.Sub(shortfall)
+					shortfall = sdkmath.ZeroInt()
+				} else {
+					shortfall = shortfall.Sub(avail)
+					remCredit[key] = sdkmath.ZeroInt()
+				}
+			}
+			if shortfall.IsPositive() {
+				if prev, ok := neededByDenom[coin.Denom]; ok {
+					neededByDenom[coin.Denom] = prev.Add(shortfall)
+				} else {
+					neededByDenom[coin.Denom] = shortfall
+				}
+			}
+		}
+	}
+
+	if len(neededByDenom) == 0 {
+		return "", nil
+	}
+
+	spendable := k.bankKeeper.SpendableCoins(ctx, initiatedByAcc)
+	// Iterate deterministically over deferred slice order.
+	for _, ct := range deferred {
+		if ct == nil {
+			continue
+		}
+		for _, coin := range ct.Coins {
+			if coin == nil {
+				continue
+			}
+			needed, ok := neededByDenom[coin.Denom]
+			if !ok || !needed.IsPositive() {
+				continue
+			}
+			avail := spendable.AmountOf(coin.Denom)
+			if extra, hasExtra := maxToInitiator[coin.Denom]; hasExtra && extra.IsPositive() {
+				avail = avail.Add(extra)
+			}
+			if avail.LT(needed) {
+				detErrMsg := fmt.Sprintf("insufficient %s balance to complete transfer", formatDenomForDisplay(coin.Denom))
+				return detErrMsg, sdkerrors.Wrap(types.ErrUnderflow, detErrMsg)
+			}
+		}
+	}
+
+	return "", nil
+}
+
+// validateCoinTransfersAliasCyclesAndDepth rejects coinTransfers with badgeslp: denoms
+// that reference the same collection or any collection active in the transfer call stack,
+// and enforces MaxTransferRecursionDepth.
+func validateCoinTransfersAliasCyclesAndDepth(
+	ctx sdk.Context,
+	coinTransfers []*types.CoinTransfer,
+	collection *types.TokenCollection,
+) (string, error) {
+	var (
+		loadedStack bool
+		callStack   transferCallStack
+	)
+	colIDIsU64 := !collection.CollectionId.IsNil() && collection.CollectionId.BigIntMut().IsUint64()
+	var colIDU64 uint64
+	if colIDIsU64 {
+		colIDU64 = collection.CollectionId.BigIntMut().Uint64()
+	}
+	for _, coinTransfer := range coinTransfers {
+		if coinTransfer == nil {
+			continue
+		}
+		for _, coin := range coinTransfer.Coins {
+			if coin != nil && CheckStartsWithAliasDenom(coin.Denom) {
+				denomCollectionId, err := ParseDenomCollectionId(coin.Denom)
+				if err == nil {
+					if colIDIsU64 && denomCollectionId == colIDU64 {
+						targetColId := sdkmath.NewUint(denomCollectionId)
+						detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+					}
+					if !colIDIsU64 {
+						targetColId := sdkmath.NewUint(denomCollectionId)
+						if targetColId.Equal(collection.CollectionId) {
+							detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+							return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+						}
+					}
+					if !loadedStack {
+						callStack = getTransferCallStack(ctx)
+						loadedStack = true
+					}
+					if callStack.containsUint64(denomCollectionId) {
+						targetColId := sdkmath.NewUint(denomCollectionId)
+						detErrMsg := fmt.Sprintf("coinTransfer denom %s re-enters active collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+					}
+					if callStack.depth >= MaxTransferRecursionDepth {
+						detErrMsg := fmt.Sprintf("coinTransfer denom %s would exceed maximum transfer recursion depth %d", coin.Denom, MaxTransferRecursionDepth)
+						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+					}
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
 func (k Keeper) ExecuteCoinTransfers(
 	ctx sdk.Context,
 	coinTransfers []*types.CoinTransfer,
@@ -326,48 +857,8 @@ func (k Keeper) executeCoinTransfersInternal(
 	// Reject coinTransfers with badgeslp: denoms that reference the same collection or any
 	// collection already active in the transfer call stack (preventing 1-hop and multi-hop re-entrancy),
 	// and enforce max transfer recursion depth.
-	var (
-		loadedStack bool
-		callStack   transferCallStack
-	)
-	colIDIsU64 := !collection.CollectionId.IsNil() && collection.CollectionId.BigIntMut().IsUint64()
-	var colIDU64 uint64
-	if colIDIsU64 {
-		colIDU64 = collection.CollectionId.BigIntMut().Uint64()
-	}
-	for _, coinTransfer := range coinTransfers {
-		for _, coin := range coinTransfer.Coins {
-			if coin != nil && CheckStartsWithAliasDenom(coin.Denom) {
-				denomCollectionId, err := ParseDenomCollectionId(coin.Denom)
-				if err == nil {
-					if colIDIsU64 && denomCollectionId == colIDU64 {
-						targetColId := sdkmath.NewUint(denomCollectionId)
-						detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
-						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-					}
-					if !colIDIsU64 {
-						targetColId := sdkmath.NewUint(denomCollectionId)
-						if targetColId.Equal(collection.CollectionId) {
-							detErrMsg := fmt.Sprintf("coinTransfer denom %s references the same collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
-							return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-						}
-					}
-					if !loadedStack {
-						callStack = getTransferCallStack(ctx)
-						loadedStack = true
-					}
-					if callStack.containsUint64(denomCollectionId) {
-						targetColId := sdkmath.NewUint(denomCollectionId)
-						detErrMsg := fmt.Sprintf("coinTransfer denom %s re-enters active collection %s — cyclic alias transfers are not allowed", coin.Denom, targetColId.String())
-						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-					}
-					if callStack.depth >= MaxTransferRecursionDepth {
-						detErrMsg := fmt.Sprintf("coinTransfer denom %s would exceed maximum transfer recursion depth %d", coin.Denom, MaxTransferRecursionDepth)
-						return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
-					}
-				}
-			}
-		}
+	if detErrMsg, err := validateCoinTransfersAliasCyclesAndDepth(ctx, coinTransfers, collection); err != nil {
+		return detErrMsg, err
 	}
 
 	// Enforce allowed denoms from params. If the allowlist is non-empty, every coin denom
@@ -493,6 +984,7 @@ func (k Keeper) executeCoinTransfersInternal(
 			if incomingNettingCredits != nil &&
 				approvalLevel == "incoming" &&
 				coinTransfer.OverrideFromWithApproverAddress &&
+				!coinTransfer.OverrideToWithInitiator &&
 				fromAddressStr == transferMetadata.To {
 				creditSink = incomingNettingCredits
 			}
@@ -648,18 +1140,27 @@ func (k Keeper) executeNettedCollectionCoinTransfers(
 		return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 	}
 
-	// Fast path: no eligible incoming credits -> execute all deferred coin transfers directly.
-	if len(credits) == 0 {
-		return k.ExecuteCoinTransfers(ctx, deferredCoinTransfers, transferMetadata, coinTransfersUsed, collection, nil)
-	}
-
-	// Pre-validate structure, denoms, params allowlist, cyclic alias checks, and addresses
-	// across ALL deferred coinTransfers so netting can never bypass validation.
+	// Defensively reject nil entries and approver-funded (mint escrow) coinTransfers
+	// regardless of whether credits are present, as only initiator-funded legs may be deferred.
 	for _, ct := range deferredCoinTransfers {
 		if ct == nil {
 			detErrMsg := "coin transfer is nil"
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
 		}
+		if ct.OverrideFromWithApproverAddress {
+			detErrMsg := "deferred collection coin transfer cannot set overrideFromWithApproverAddress"
+			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
+		}
+	}
+
+	// Fast path: no eligible incoming credits -> execute all deferred coin transfers directly.
+	if len(credits) == 0 {
+		return k.ExecuteCoinTransfers(ctx, deferredCoinTransfers, transferMetadata, coinTransfersUsed, collection, nil)
+	}
+
+	// Pre-validate structure, denoms, cyclic alias checks, params allowlist, and addresses
+	// across ALL deferred coinTransfers so netting can never bypass validation.
+	for _, ct := range deferredCoinTransfers {
 		if len(ct.Coins) == 0 {
 			detErrMsg := "coin transfer cannot have empty coins slice"
 			return detErrMsg, sdkerrors.Wrap(types.ErrInvalidRequest, detErrMsg)
@@ -678,6 +1179,9 @@ func (k Keeper) executeNettedCollectionCoinTransfers(
 				return detErrMsg, sdkerrors.Wrapf(types.ErrInvalidRequest, "invalid coin denom: %s", err)
 			}
 		}
+	}
+	if detErrMsg, err := validateCoinTransfersAliasCyclesAndDepth(ctx, deferredCoinTransfers, collection); err != nil {
+		return detErrMsg, err
 	}
 	if detErrMsg, err := validateParamsAllowedDenoms(deferredCoinTransfers, k.GetAllowedDenoms(ctx)); err != nil {
 		return detErrMsg, err
@@ -710,6 +1214,12 @@ func (k Keeper) executeNettedCollectionCoinTransfers(
 		if err != nil {
 			detErrMsg := fmt.Sprintf("invalid to address: %s", to)
 			return detErrMsg, sdkerrors.Wrapf(err, "invalid to address: %s", to)
+		}
+
+		// Fixed-destination incoming credits never net against overrideToWithInitiator legs.
+		if ct.OverrideToWithInitiator {
+			unnetted = append(unnetted, ct)
+			continue
 		}
 
 		var remainingCoins []*sdk.Coin

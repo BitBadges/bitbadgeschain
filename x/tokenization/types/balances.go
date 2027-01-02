@@ -2048,6 +2048,9 @@ func ComputeRecurringInterval(
 	now sdkmath.Uint,
 	rot *RecurringOwnershipTimes,
 ) (targetInterval sdkmath.Uint, intervalStart sdkmath.Uint, intervalEnd sdkmath.Uint, err error) {
+	if now.IsNil() {
+		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrUintUnititialized, "recurring ownership times current timestamp is nil")
+	}
 	if rot == nil || rot.IntervalLength.IsNil() || isUintZero(rot.IntervalLength) {
 		return zeroBalanceUint, zeroBalanceUint, zeroBalanceUint, errorsmod.Wrapf(ErrInvalidRequest, "recurring ownership times interval length must be positive")
 	}

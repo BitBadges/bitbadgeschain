@@ -197,6 +197,11 @@ func TestComputeRecurringInterval_PreChargeAndGraceWindows(t *testing.T) {
 		require.Equal(t, sdkmath.NewUint(2000), start)
 		require.Equal(t, sdkmath.NewUint(2999), end)
 	})
+
+	t.Run("nil_now_returns_error_without_panic", func(t *testing.T) {
+		_, _, _, err := ComputeRecurringInterval(sdkmath.Uint{}, rot)
+		require.Error(t, err)
+	})
 }
 
 func TestValidateCollectionApprovals_AllowAmountScalingWithDuration(t *testing.T) {

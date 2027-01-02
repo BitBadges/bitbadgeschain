@@ -215,20 +215,6 @@ func incomingApprovalsMayReadBalanceOrAliasTransfer(approvals []*types.UserIncom
 	return false
 }
 
-func hasIncomingApproverFundedCoinTransfer(approvals []*types.UserIncomingApproval) bool {
-	for _, ap := range approvals {
-		if ap == nil || ap.ApprovalCriteria == nil {
-			continue
-		}
-		for _, ct := range ap.ApprovalCriteria.CoinTransfers {
-			if ct != nil && ct.OverrideFromWithApproverAddress && len(ct.Coins) > 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // HandleTransfersEnriched is like HandleTransfers but also returns accumulated tracking data
 // for use in enriched Msg responses.
 func (k Keeper) HandleTransfersEnriched(ctx sdk.Context, collection *types.TokenCollection, transfers []*types.Transfer, initiatedBy string) (*TransferTrackingResult, error) {
@@ -926,22 +912,20 @@ func (k Keeper) handleTransferWithOpts(
 	transferBalances := types.DeepCopyBalances(transferForRecipient.Balances)
 
 	// Enable scoped UserIncomingApproval -> CollectionApproval coin-transfer netting
-	// only when the recipient actually has an incoming approval with an approver-funded
-	// coinTransfer (overrideFromWithApproverAddress == true). Wrap the full collection +
-	// user-approval + deferred-coin-transfer sequence in an AtomicContext so any failure
-	// (e.g., unnetted shortfall) rolls back user debits and tracker mutations atomically.
-	canNetIncoming := hasIncomingApproverFundedCoinTransfer(toUserBalance.IncomingApprovals)
+	// only when the recipient has at least one active, matching incoming approval with
+	// an approver-funded fixed-destination coinTransfer. Wrap the full collection +
+	// user-approval + per-slice deferred-coin-transfer sequence in an AtomicContext so
+	// any failure (e.g., unnetted shortfall) rolls back user debits and tracker mutations atomically.
+	nettingCtx := k.buildIncomingNettingContext(ctx, collection, transferForRecipient, from, to, initiatedBy, toUserBalance.IncomingApprovals)
+	canNetIncoming := nettingCtx != nil
 	var (
-		nettingAtomic     *evmcompat.AtomicContext
-		execCtx           sdk.Context
-		deferredCoinXfers []*types.CoinTransfer
-		nettingCredits    []incomingNettingCredit
+		nettingAtomic *evmcompat.AtomicContext
+		execCtx       sdk.Context
 	)
 	if canNetIncoming {
 		nettingAtomic = evmcompat.NewAtomicContext(ctx)
 		execCtx = nettingAtomic.Ctx()
 		if eventTracking != nil {
-			eventTracking.incomingNettingCredits = &nettingCredits
 			defer func() {
 				eventTracking.incomingNettingCredits = nil
 			}()
@@ -966,7 +950,7 @@ func (k Keeper) handleTransferWithOpts(
 
 	var userApprovals []*UserApprovalsToCheck
 	if canNetIncoming {
-		userApprovals, err = k.deductCollectionApprovalsWithDefer(execCtx, collection, transferForRecipient, transferMetadata, eventTracking, "collection", &deferredCoinXfers)
+		userApprovals, err = k.deductCollectionApprovalsWithDefer(execCtx, collection, transferForRecipient, transferMetadata, eventTracking, "collection", nettingCtx)
 	} else {
 		userApprovals, err = k.DeductCollectionApprovalsAndGetUserApprovalsToCheck(execCtx, collection, transferForRecipient, transferMetadata, eventTracking, "collection")
 	}
@@ -1020,30 +1004,44 @@ func (k Keeper) handleTransferWithOpts(
 				transferMetadata.ApproverAddress = to
 				transferMetadata.ApprovalLevel = "incoming"
 
+				// Strictly isolate incoming netting credits per slice so one collection approval's
+				// deferred coinTransfers can only net against credits produced while satisfying
+				// that exact slice's incoming approvals.
+				var sliceCredits []incomingNettingCredit
+				if len(userApproval.DeferredCoinTransfers) > 0 && eventTracking != nil {
+					eventTracking.incomingNettingCredits = &sliceCredits
+				}
 				err = k.DeductUserIncomingApprovals(execCtx, collection, transferBalances, newTransfer, transferMetadata, toUserBalance, eventTracking, userApproval.UserApprovalSettings)
+				if eventTracking != nil {
+					eventTracking.incomingNettingCredits = nil
+				}
 				if err != nil {
 					rollbackNetting()
 					return &types.UserBalanceStore{}, &types.UserBalanceStore{}, false, sdkerrors.Wrapf(err, "incoming approvals for %s", to)
 				}
-			}
-		}
-	}
 
-	if canNetIncoming && len(deferredCoinXfers) > 0 {
-		detErrMsg, netErr := k.executeNettedCollectionCoinTransfers(
-			execCtx,
-			deferredCoinXfers,
-			nettingCredits,
-			collectionTransferMetadata,
-			eventTracking.CoinTransfers,
-			collection,
-		)
-		if netErr != nil {
-			rollbackNetting()
-			if detErrMsg != "" {
-				return &types.UserBalanceStore{}, &types.UserBalanceStore{}, false, sdkerrors.Wrapf(netErr, "collection transferability error: %s", detErrMsg)
+				if len(userApproval.DeferredCoinTransfers) > 0 {
+					var coinTransfersOut *[]CoinTransfers
+					if eventTracking != nil {
+						coinTransfersOut = eventTracking.CoinTransfers
+					}
+					detErrMsg, netErr := k.executeNettedCollectionCoinTransfers(
+						execCtx,
+						userApproval.DeferredCoinTransfers,
+						sliceCredits,
+						collectionTransferMetadata,
+						coinTransfersOut,
+						collection,
+					)
+					if netErr != nil {
+						rollbackNetting()
+						if detErrMsg != "" {
+							return &types.UserBalanceStore{}, &types.UserBalanceStore{}, false, sdkerrors.Wrapf(netErr, "collection transferability error: %s", detErrMsg)
+						}
+						return &types.UserBalanceStore{}, &types.UserBalanceStore{}, false, sdkerrors.Wrapf(netErr, "collection transferability error")
+					}
+				}
 			}
-			return &types.UserBalanceStore{}, &types.UserBalanceStore{}, false, sdkerrors.Wrapf(netErr, "collection transferability error")
 		}
 	}
 
